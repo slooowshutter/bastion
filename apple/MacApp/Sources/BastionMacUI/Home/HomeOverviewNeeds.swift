@@ -253,9 +253,26 @@ private struct HomeAgentRow: View {
         .accessibilityIdentifier(HomeOverviewID.button("\(item.id).open"))
     }
 
-    /// The web's "Set aside": the item goes to the end of the list, as the page's "Later".
-    private var setAside: some View {
-        NotionButton("Set aside", kind: .ghost, small: true) { model.setAside(item) }
+    @ViewBuilder private var setAside: some View {
+        if reviewIsOpen == nil, model.page == .overview, model.layout() == .notion,
+           item.agent.lastTurn?.eligibleFailure != nil, model.titleProject == nil,
+           model.needsYou.projectID == nil || model.needsYou.projectID == item.agent.project?.id,
+           let failure = AtWorkFailure(item.agent, in: model, duringDraw: true) {
+            NotionButton("Review failure", small: true) {
+                guard model.activeAtWorkMenu == nil, model.page == .overview, model.layout() == .notion,
+                      model.titleProject == nil,
+                      model.needsYou.projectID == nil || model.needsYou.projectID == item.agent.project?.id,
+                      AtWorkFailure(item.agent, in: model) == failure,
+                      let (current, drawn, live, _) = model.currentAgent(item.agent, target: failure.target),
+                      drawn == item.agent, live == item.agent, model.needsYouItems.contains(item),
+                      current.asks.contains(item) else { return }
+                model.pickNeedsYou(item.id)
+                model.page = .needsYou
+            }
+            .accessibilityIdentifier(HomeOverviewID.button("\(item.id).reviewFailure"))
+        }
+        NotionButton("Later", kind: .ghost, small: true) { model.setAside(item) }
+            .help("Move to the end of this list without changing the failure on the Mac")
             .accessibilityIdentifier(HomeOverviewID.button("\(item.id).setAside"))
     }
 
@@ -300,7 +317,10 @@ private struct HomeTestRow: View {
                 } else {
                     // "Starting…" is narrower than "Start the dev server": "Works" moves under the pointer, so it
                     // takes no click while the server starts, and waits its delay anew once the button settles.
-                    NotionButton("Works", kind: .ghost, small: true) { _ = work.answer(test, .works) }
+                    NotionButton("Works", kind: .ghost, small: true) {
+                        guard model.currentWorkCard(key, token: token) else { return }
+                        _ = work.answer(test, .works)
+                    }
                         .disabled(!model.needsYouArmed(key) || work.starting.contains(key) || !work.canAnswer(test))
                         .help(model.needsYouWaitNote(key) ?? "")
                         .accessibilityIdentifier(HomeOverviewID.button("\(key).works"))
@@ -356,12 +376,18 @@ private struct HomeToDoRow: View {
                 } else {
                     switch todo.kind {
                     case .setup:
-                        NotionButton("Try again", small: true) { _ = work.retry(todo) }
+                        NotionButton("Try again", small: true) {
+                            guard model.currentWorkCard(key, token: token) else { return }
+                            _ = work.retry(todo)
+                        }
                             .disabled(!armed)
                             .help(model.needsYouWaitNote(key) ?? "")
                             .accessibilityIdentifier(HomeOverviewID.button("\(key).retry"))
                     case .update:
-                        NotionButton("Update…", small: true) { _ = work.update(todo) }
+                        NotionButton("Update…", small: true) {
+                            guard model.currentWorkCard(key, token: token) else { return }
+                            _ = work.update(todo)
+                        }
                             .disabled(!armed)
                             .help(model.needsYouWaitNote(key) ?? "")
                             .accessibilityIdentifier(HomeOverviewID.button("\(key).update"))
@@ -657,8 +683,8 @@ private struct HomeDrawn<Content: View>: View {
 
     var body: some View {
         content(token)
-            .onAppear { model.noteNeedsYouShown(key, card: card, token: token) }
-            .onChange(of: card) { _, card in model.noteNeedsYouShown(key, card: card, token: token) }
+            .onAppear { model.noteNeedsYouShown(key, card: card, token: token, on: .overview) }
+            .onChange(of: card) { _, card in model.noteNeedsYouShown(key, card: card, token: token, on: .overview) }
             .onDisappear { model.forgetNeedsYouShown(key, token: token) }
     }
 }

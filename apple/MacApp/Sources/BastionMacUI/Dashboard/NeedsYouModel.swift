@@ -86,6 +86,7 @@ final class NeedsYouModel {
         var card: NeedsYouCard
         var token: UUID
         var since: TimeInterval
+        var workPage: DashboardPageID?
     }
 
     /// The monotonic clock of the delays and holds: a change of the Mac's time moves nothing. A test gives its own.
@@ -259,6 +260,7 @@ extension DashboardModel {
         guard allowsDashboardAction, !needsYou.windowHidden, !needsYou.cover.covered,
               needsYou.inView.contains(key), let shown = needsYou.shown[key], card == nil || card == shown.card
         else { return false }
+        if let origin = shown.workPage, !showsWorkCards(on: origin) { return false }
         if needsYouAnswer(key).sending || !needsYouProjectAllows(key) { return false }
         // A millionth of a second of slack: a clock moved by the delay itself has waited it.
         return needsYou.uptime() - shown.since + 1e-6 >= NeedsYouModel.armDelay
@@ -276,10 +278,29 @@ extension DashboardModel {
         if needsYou.picked != id { needsYou.picked = id }
     }
 
+    private func showsWorkCards(on origin: DashboardPageID) -> Bool {
+        guard page == origin, artifacts == nil else { return false }
+        return page == .needsYou || (page == .overview && titleProject == nil && layout() == .notion)
+    }
+
+    func currentWorkCard(_ key: String, token: UUID) -> Bool {
+        guard let shown = needsYou.shown[key], shown.token == token, let origin = shown.workPage else { return false }
+        return showsWorkCards(on: origin)
+    }
+
     /// The card `key`, drawn in front with `token`, shows `card`: its buttons take a click after the delay, when the
     /// page draws again. A card drawn anew (another token: the tab crossed 820 wide, a group was maximized) or other
     /// words under the same key start the delay again.
-    func noteNeedsYouShown(_ key: String, card: NeedsYouCard, token: UUID) {
+    func noteNeedsYouShown(_ key: String, card: NeedsYouCard, token: UUID, on origin: DashboardPageID? = nil) {
+        // The retiring page can finish drawing the same item after its replacement.
+        let workPage: DashboardPageID?
+        switch card {
+        case .test, .todo, .chief:
+            guard let origin, showsWorkCards(on: origin) else { return }
+            workPage = origin
+        case .approval, .notice:
+            workPage = nil
+        }
         if let shown = needsYou.shown[key], shown.card == card, shown.token == token { return }
         if needsYou.shown[key]?.token != token {
             needsYou.places[key] = nil
@@ -288,7 +309,7 @@ extension DashboardModel {
             needsYou.watched[key] = nil
             needsYou.inView.remove(key)
         }
-        restartNeedsYouDelay(key, card: card, token: token)
+        restartNeedsYouDelay(key, card: card, token: token, workPage: workPage)
     }
 
     /// The buttons of the card `key` (drawn with `token`) are at `place` in the scrolled content: a card that moved
@@ -301,9 +322,10 @@ extension DashboardModel {
         restartNeedsYouDelay(key, card: shown.card, token: token)
     }
 
-    private func restartNeedsYouDelay(_ key: String, card: NeedsYouCard, token: UUID) {
-        let now = needsYou.uptime()
-        needsYou.shown[key] = NeedsYouModel.Shown(card: card, token: token, since: now)
+    private func restartNeedsYouDelay(_ key: String, card: NeedsYouCard, token: UUID, workPage: DashboardPageID? = nil) {
+        let previous = needsYou.shown[key]
+        let origin = previous?.token == token ? previous?.workPage : workPage
+        needsYou.shown[key] = NeedsYouModel.Shown(card: card, token: token, since: needsYou.uptime(), workPage: origin)
         scheduleNeedsYouRedraw(after: NeedsYouModel.armDelay)
         // The buttons look off at once: the page draws again on the next turn (this comes from a view's update).
         Task { [weak self] in self?.objectWillChange.send() }
@@ -545,12 +567,14 @@ extension DashboardModel {
             return isToday(done.at, now: now)
         }
         needsYou.later = needsYou.later.filter(items.contains)
-        needsYou.shown = needsYou.shown.filter { keys.contains($0.key) }
-        needsYou.places = needsYou.places.filter { keys.contains($0.key) }
-        needsYou.seen = needsYou.seen.filter { keys.contains($0.key) }
-        needsYou.watched = needsYou.watched.filter { keys.contains($0.key) }
-        needsYou.inView = needsYou.inView.filter(keys.contains)
-        needsYou.tooTall = needsYou.tooTall.filter(keys.contains)
+        // The agent queue knows nothing about mounted work cards. Their own tokens retire them.
+        let drawn = keys.union(needsYou.shown.compactMap { $0.value.workPage == nil ? nil : $0.key })
+        needsYou.shown = needsYou.shown.filter { drawn.contains($0.key) }
+        needsYou.places = needsYou.places.filter { drawn.contains($0.key) }
+        needsYou.seen = needsYou.seen.filter { drawn.contains($0.key) }
+        needsYou.watched = needsYou.watched.filter { drawn.contains($0.key) }
+        needsYou.inView = needsYou.inView.filter(drawn.contains)
+        needsYou.tooTall = needsYou.tooTall.filter(drawn.contains)
     }
 
     /// One redraw `after` seconds (the end of a delay or of a hold), each once, in their order, 50 ms past it so the

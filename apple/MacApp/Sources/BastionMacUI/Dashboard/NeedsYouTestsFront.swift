@@ -181,16 +181,22 @@ private struct NeedsYouTestCardView: View {
                             }
                             NeedsYouOwnButton(
                                 title: "Send the note", look: look, style: .solid, isOn: armed && hasNote, id: NeedsYouID.button("test.send")
-                            ) { _ = work.answer(test, .doesNotWork, note: work.notes[key] ?? "") }
+                            ) {
+                                guard model.currentWorkCard(key, token: token) else { return }
+                                _ = work.answer(test, .doesNotWork, note: work.notes[key] ?? "")
+                            }
                             .keyboardShortcut(noteFocused ? KeyboardShortcut(.return, modifiers: .command) : nil)
                         } else {
                             NeedsYouOwnButton(title: "Later", look: look, style: .plain, isOn: armed, id: NeedsYouID.button("test.later")) {
+                                guard model.currentWorkCard(key, token: token) else { return }
                                 _ = work.answer(test, .later)
                             }
                             NeedsYouOwnButton(title: "Does not work", look: look, style: .soft, isOn: armed, id: NeedsYouID.button("test.notWorking")) {
+                                guard model.currentWorkCard(key, token: token) else { return }
                                 work.openNote(test)
                             }
                             NeedsYouOwnButton(title: "Works", look: look, style: .solid, isOn: armed, id: NeedsYouID.button("test.works")) {
+                                guard model.currentWorkCard(key, token: token) else { return }
                                 _ = work.answer(test, .works)
                             }
                         }
@@ -421,10 +427,12 @@ private struct NeedsYouToDoCardView: View {
                                 work.openWorkspace(todo.hostID, workspaceID)
                             }
                             NeedsYouOwnButton(title: "Try again", look: look, style: .solid, isOn: armed, id: NeedsYouID.button("todo.retry")) {
+                                guard model.currentWorkCard(key, token: token) else { return }
                                 _ = work.retry(todo)
                             }
                         case .update:
                             NeedsYouOwnButton(title: "Update…", look: look, style: .solid, isOn: armed, id: NeedsYouID.button("todo.update")) {
+                                guard model.currentWorkCard(key, token: token) else { return }
                                 _ = work.update(todo)
                             }
                         }
@@ -696,8 +704,8 @@ struct NeedsYouOwnDrawn<Content: View>: View {
 
     var body: some View {
         content(token)
-            .onAppear { model.noteNeedsYouShown(key, card: card, token: token) }
-            .onChange(of: card) { _, card in model.noteNeedsYouShown(key, card: card, token: token) }
+            .onAppear { model.noteNeedsYouShown(key, card: card, token: token, on: .needsYou) }
+            .onChange(of: card) { _, card in model.noteNeedsYouShown(key, card: card, token: token, on: .needsYou) }
             .onDisappear { model.forgetNeedsYouShown(key, token: token) }
     }
 }

@@ -52,6 +52,10 @@ struct AgentsSetAsideTarget: Equatable {
             guard duringDraw || model.needsYou.picked == item.id,
                   model.needsYou.projectID == nil || model.needsYou.projectID == agent.project?.id else { return nil }
             selection = model.needsYou.failureVisit
+        case .overview:
+            guard model.layout() == .classic, model.titleProject == nil,
+                  model.inbox.contains(agent) else { return nil }
+            selection = model.overviewVisit
         default: return nil
         }
         self.failure = failure

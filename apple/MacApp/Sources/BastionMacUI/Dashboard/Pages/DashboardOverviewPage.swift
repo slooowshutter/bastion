@@ -782,6 +782,11 @@ private struct InboxItem: View {
                     .padding(.horizontal, 14)
                     .padding(.bottom, 10)
             }
+            if agent.lastTurn?.eligibleFailure != nil {
+                AgentsSetAside(model: model, agent: agent)
+                    .padding(.horizontal, 14)
+                    .padding(.bottom, 10)
+            }
             if let item = model.inboxApproval(for: agent), let visit = item.follow?.visit, let key = item.frontKey {
                 let expanded = review == visit
                 Button {

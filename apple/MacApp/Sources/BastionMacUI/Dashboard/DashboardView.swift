@@ -29,15 +29,8 @@ struct DashboardView: View {
             VStack(spacing: 0) {
                 DashboardHeader(model: model, width: proxy.size.width, notion: AppearanceSettings.current.layout == .notion,
                                 focus: $headerFocus)
-                Group {
-                    if let page = model.artifacts {
-                        DashboardArtifactsPage(model: model, page: page)
-                            .id(ObjectIdentifier(page))
-                    } else {
-                        DashboardPage.of(model.page).view(model)
-                    }
-                }
-                .frame(maxWidth: .infinity, maxHeight: .infinity)
+                currentPage
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
             }
             .frame(width: proxy.size.width, height: proxy.size.height, alignment: .top)
         }
@@ -54,6 +47,13 @@ struct DashboardView: View {
         .onReceive(NotificationCenter.default.publisher(for: AppearanceSettings.layoutDidChange)) { _ in
             layoutChanges += 1
         }
+    }
+
+    private var currentPage: AnyView {
+        if let page = model.artifacts {
+            return AnyView(DashboardArtifactsPage(model: model, page: page).id(ObjectIdentifier(page)))
+        }
+        return DashboardPage.of(model.page).view(model)
     }
 }
 
