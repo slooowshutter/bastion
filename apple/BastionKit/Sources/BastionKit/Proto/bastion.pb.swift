@@ -13824,6 +13824,27 @@ public nonisolated struct BNUsageWorkspaceModel: Sendable {
   public init() {}
 }
 
+/// A day can contain several model rows for a single measured turn.
+public nonisolated struct BNUsageDayCoverage: Sendable {
+  // SwiftProtobuf.Message conformance is added in an extension below. See the
+  // `Message` and `Message+*Additions` files in the SwiftProtobuf library for
+  // methods supported on all messages.
+
+  public var day: String = String()
+
+  public var rows: UInt64 = 0
+
+  /// Model rows with a recorded charge, including zero.
+  public var reported: UInt64 = 0
+
+  /// Distinct turns with a recorded duration, including zero.
+  public var timedTurns: UInt64 = 0
+
+  public var unknownFields = SwiftProtobuf.UnknownStorage()
+
+  public init() {}
+}
+
 public nonisolated struct BNUsageReport: Sendable {
   // SwiftProtobuf.Message conformance is added in an extension below. See the
   // `Message` and `Message+*Additions` files in the SwiftProtobuf library for
@@ -13839,6 +13860,9 @@ public nonisolated struct BNUsageReport: Sendable {
 
   /// Optional complete list for WORKSPACE alone. Absence means unknown.
   public var workspaceModels: [BNUsageWorkspaceModel] = []
+
+  /// Only for DAY alone. In returned row order or entirely absent.
+  public var dayCoverage: [BNUsageDayCoverage] = []
 
   public var unknownFields = SwiftProtobuf.UnknownStorage()
 
@@ -39267,9 +39291,54 @@ nonisolated extension BNUsageWorkspaceModel: SwiftProtobuf.Message, SwiftProtobu
   }
 }
 
+nonisolated extension BNUsageDayCoverage: SwiftProtobuf.Message, SwiftProtobuf._MessageImplementationBase, SwiftProtobuf._ProtoNameProviding {
+  public static let protoMessageName: String = _protobuf_package + ".UsageDayCoverage"
+  public static let _protobuf_nameMap = SwiftProtobuf._NameMap(bytecode: "\0\u{1}day\0\u{1}rows\0\u{1}reported\0\u{3}timed_turns\0")
+
+  public mutating func decodeMessage<D: SwiftProtobuf.Decoder>(decoder: inout D) throws {
+    while let fieldNumber = try decoder.nextFieldNumber() {
+      // The use of inline closures is to circumvent an issue where the compiler
+      // allocates stack space for every case branch when no optimizations are
+      // enabled. https://github.com/apple/swift-protobuf/issues/1034
+      switch fieldNumber {
+      case 1: try { try decoder.decodeSingularStringField(value: &self.day) }()
+      case 2: try { try decoder.decodeSingularUInt64Field(value: &self.rows) }()
+      case 3: try { try decoder.decodeSingularUInt64Field(value: &self.reported) }()
+      case 4: try { try decoder.decodeSingularUInt64Field(value: &self.timedTurns) }()
+      default: break
+      }
+    }
+  }
+
+  public func traverse<V: SwiftProtobuf.Visitor>(visitor: inout V) throws {
+    if !self.day.isEmpty {
+      try visitor.visitSingularStringField(value: self.day, fieldNumber: 1)
+    }
+    if self.rows != 0 {
+      try visitor.visitSingularUInt64Field(value: self.rows, fieldNumber: 2)
+    }
+    if self.reported != 0 {
+      try visitor.visitSingularUInt64Field(value: self.reported, fieldNumber: 3)
+    }
+    if self.timedTurns != 0 {
+      try visitor.visitSingularUInt64Field(value: self.timedTurns, fieldNumber: 4)
+    }
+    try unknownFields.traverse(visitor: &visitor)
+  }
+
+  public static func ==(lhs: BNUsageDayCoverage, rhs: BNUsageDayCoverage) -> Bool {
+    if lhs.day != rhs.day {return false}
+    if lhs.rows != rhs.rows {return false}
+    if lhs.reported != rhs.reported {return false}
+    if lhs.timedTurns != rhs.timedTurns {return false}
+    if lhs.unknownFields != rhs.unknownFields {return false}
+    return true
+  }
+}
+
 nonisolated extension BNUsageReport: SwiftProtobuf.Message, SwiftProtobuf._MessageImplementationBase, SwiftProtobuf._ProtoNameProviding {
   public static let protoMessageName: String = _protobuf_package + ".UsageReport"
-  public static let _protobuf_nameMap = SwiftProtobuf._NameMap(bytecode: "\0\u{1}rows\0\u{1}cut\0\u{3}price_coverage\0\u{3}workspace_models\0")
+  public static let _protobuf_nameMap = SwiftProtobuf._NameMap(bytecode: "\0\u{1}rows\0\u{1}cut\0\u{3}price_coverage\0\u{3}workspace_models\0\u{3}day_coverage\0")
 
   public mutating func decodeMessage<D: SwiftProtobuf.Decoder>(decoder: inout D) throws {
     while let fieldNumber = try decoder.nextFieldNumber() {
@@ -39281,6 +39350,7 @@ nonisolated extension BNUsageReport: SwiftProtobuf.Message, SwiftProtobuf._Messa
       case 2: try { try decoder.decodeSingularBoolField(value: &self.cut) }()
       case 3: try { try decoder.decodeRepeatedMessageField(value: &self.priceCoverage) }()
       case 4: try { try decoder.decodeRepeatedMessageField(value: &self.workspaceModels) }()
+      case 5: try { try decoder.decodeRepeatedMessageField(value: &self.dayCoverage) }()
       default: break
       }
     }
@@ -39299,6 +39369,9 @@ nonisolated extension BNUsageReport: SwiftProtobuf.Message, SwiftProtobuf._Messa
     if !self.workspaceModels.isEmpty {
       try visitor.visitRepeatedMessageField(value: self.workspaceModels, fieldNumber: 4)
     }
+    if !self.dayCoverage.isEmpty {
+      try visitor.visitRepeatedMessageField(value: self.dayCoverage, fieldNumber: 5)
+    }
     try unknownFields.traverse(visitor: &visitor)
   }
 
@@ -39307,6 +39380,7 @@ nonisolated extension BNUsageReport: SwiftProtobuf.Message, SwiftProtobuf._Messa
     if lhs.cut != rhs.cut {return false}
     if lhs.priceCoverage != rhs.priceCoverage {return false}
     if lhs.workspaceModels != rhs.workspaceModels {return false}
+    if lhs.dayCoverage != rhs.dayCoverage {return false}
     if lhs.unknownFields != rhs.unknownFields {return false}
     return true
   }

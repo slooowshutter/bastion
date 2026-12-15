@@ -2992,6 +2992,16 @@ message UsageWorkspaceModel {
   uint64 turns = 3;
 }
 
+// A day can contain several model rows for a single measured turn.
+message UsageDayCoverage {
+  string day = 1;
+  uint64 rows = 2;
+  // Model rows with a recorded charge, including zero.
+  uint64 reported = 3;
+  // Distinct turns with a recorded duration, including zero.
+  uint64 timed_turns = 4;
+}
+
 message UsageReport {
   repeated UsageRow rows = 1;
   // More rows than USAGE_ROWS_MAX.
@@ -3000,6 +3010,8 @@ message UsageReport {
   repeated UsagePriceCoverage price_coverage = 3;
   // Optional complete list for WORKSPACE alone. Absence means unknown.
   repeated UsageWorkspaceModel workspace_models = 4;
+  // Only for DAY alone. In returned row order or entirely absent.
+  repeated UsageDayCoverage day_coverage = 5;
 }
 
 message LimitHistory {
