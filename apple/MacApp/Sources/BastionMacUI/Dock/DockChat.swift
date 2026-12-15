@@ -44,9 +44,7 @@ final class DockChatHost: ChatHost {
     /// a tab that goes behind then is no doing of the person, and the panes
     /// follow when the controller places them.
     var isSyncing = false
-    /// Card A925. The state of each chat that is not idle
-    /// (`ChatController.dot(of:)`), as the controller gave it at its last
-    /// render: the mark on its tab.
+    /// Marks for the tabs only. The controller's dots also drive unread counts and notifications.
     private var marks: [String: AgentDot] = [:]
 
     init(chats: [(id: String, title: String)], style: StyleModel) {
@@ -103,20 +101,39 @@ final class DockChatHost: ChatHost {
         return panel
     }
 
-    /// Card A925. Each chat's tab shows the state of its chat, as the
-    /// workspaces list shows it for the workspace: the web's `DockTab`
-    /// draws its `StateMark` after the title.
     private func showMarks() {
         marks = [:]
         if let chat, let selection = chat.selection() {
+            var candidates: [String: BNChat] = [:]
             for record in chat.chats(ofWorkspace: selection.workspace.workspaceID, onHost: selection.hostID) {
                 let dot = chat.dot(of: record)
                 if dot != .idle { marks[record.chatID] = dot }
+                if dot == .idle || dot == .unread, record.hasLastTurn, record.lastTurn.status == .failed,
+                   !record.failureSetAside, chat.slots[record.chatID] == nil,
+                   chat.heldState(ofChat: record.chatID, onHost: selection.hostID) == nil {
+                    candidates[record.chatID] = record
+                }
             }
+            if !candidates.isEmpty { markFailures(candidates, in: selection, chat: chat) }
         }
         guard let dock else { return }
         for view in views {
             dock.setMark(marks[view.chatID], of: Self.panelID(view.chatID))
+        }
+    }
+
+    /// The tab list can include newly created chats absent from the host snapshot.
+    /// Match its exact records and verify the snapshot once for all candidate tabs.
+    private func markFailures(_ candidates: [String: BNChat], in selection: WorkSelection, chat: ChatController) {
+        let hosts = chat.currentHosts()
+        guard let host = hosts.first(where: { $0.chip.id == selection.hostID }),
+              host.work.workspaces.contains(selection.workspace),
+              let project = selection.project, project.projectID == selection.workspace.projectID,
+              host.work.projects.contains(project) else { return }
+        let turns = DashboardLastTurn.read(hosts, chat: chat)
+        for record in host.work.chats where candidates[record.chatID] == record {
+            guard let turn = turns[record.chatID], turn.unopened, !turn.setAside, turn.outcome.status == .failed else { continue }
+            marks[record.chatID] = .error
         }
     }
 

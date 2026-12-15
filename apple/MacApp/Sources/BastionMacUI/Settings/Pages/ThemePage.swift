@@ -32,7 +32,8 @@ private struct ThemePageView: View {
             VStack(alignment: .leading, spacing: 0) {
                 HStack(spacing: SettingsMetrics.titleSpacing) {
                     Text("Theme").font(tokens.ui(SettingsMetrics.pageTitleFont, .medium)).foregroundStyle(Color(tokens.text))
-                    Text(model.headerNote).font(tokens.ui(SettingsMetrics.noteFont)).foregroundStyle(Color(tokens.soft))
+                    Text(model.themeSummary).font(tokens.ui(SettingsMetrics.noteFont)).foregroundStyle(Color(tokens.soft))
+                        .lineLimit(1).help(model.themeSummary)
                     Spacer(minLength: 0)
                     ResetButton(model: model)
                 }
@@ -86,6 +87,15 @@ struct ThemeRowList: View {
     let rows: [ThemeRow]
     let headings: Bool
 
+    private func reset(_ label: String, action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            Text(verbatim: label).text(model.tokens, SettingsMetrics.noteFont)
+                .foregroundStyle(Color(model.tokens.soft))
+        }
+        .buttonStyle(.plain)
+        .disabled(model.style.previewID != nil)
+    }
+
     /// The rows in runs of one group, in order.
     private var groups: [(name: String?, rows: [ThemeRow])] {
         var groups: [(name: String?, rows: [ThemeRow])] = []
@@ -103,7 +113,18 @@ struct ThemeRowList: View {
         VStack(alignment: .leading, spacing: 0) {
             ForEach(Array(groups.enumerated()), id: \.offset) { _, group in
                 if headings, let name = group.name {
-                    SettingsHeading(title: name, tokens: model.tokens) { EmptyView() }
+                    SettingsHeading(title: name, tokens: model.tokens) {
+                        if group.rows.first?.field == .codePreset {
+                            if !model.style.settings.codeColors.isEmpty {
+                                reset("Reset code colors") { model.style.resetCodeOverrides() }
+                                    .help("Use the selected code preset’s colors")
+                            }
+                        } else if model.isChanged(theme: model.theme.id) {
+                            let theme = model.theme
+                            reset("Reset \(theme.name)") { model.resetAppearance(of: theme.id) }
+                                .help("Reset panels and colors for \(theme.name)")
+                        }
+                    }
                 }
                 ForEach(group.rows) { row in
                     ThemeRowView(model: model, row: row).settingsRow(row.id, model: model)
