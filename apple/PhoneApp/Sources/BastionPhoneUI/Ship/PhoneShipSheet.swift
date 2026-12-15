@@ -992,7 +992,9 @@ struct PhoneShipSheet: View {
         Task {
             defer { pushing = false }
             do {
-                let request = BNPushBranch.with { $0.workspaceID = target.workspace.id.workspaceID; $0.force = force }
+                var request = BNPushBranch()
+                request.workspaceID = target.workspace.id.workspaceID
+                request.force = force
                 try await target.send(.pushBranch(request), on: source) {
                     visit == writeVisit && writeTarget == target && !formOpen
                 }
@@ -1275,12 +1277,12 @@ struct PhoneShipDraft: Equatable, Sendable {
     var draft = false
 
     func request(for workspace: String) -> BNCreatePullRequest {
-        .with {
-            $0.workspaceID = workspace
-            $0.title = title.trimmingCharacters(in: .whitespacesAndNewlines)
-            $0.body = body
-            $0.draft = draft
-        }
+        var request = BNCreatePullRequest()
+        request.workspaceID = workspace
+        request.title = title.trimmingCharacters(in: .whitespacesAndNewlines)
+        request.body = body
+        request.draft = draft
+        return request
     }
 }
 
