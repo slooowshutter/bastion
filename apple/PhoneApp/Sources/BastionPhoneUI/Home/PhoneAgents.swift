@@ -247,6 +247,7 @@ struct PhoneAgentsScreen: View {
     @State private var agentOrder = PhoneAgentsOrder()
     @FocusState private var agentFocus: PhoneAgentDetails.Target?
     @State private var projectVisit = UUID()
+    @State private var detailVisit = UUID()
     @State private var layout = PhoneProjectLayout.list
     @State private var drill: PhoneProjectDashboard.Drill?
     @State private var displayedMonth: Date?
@@ -383,7 +384,8 @@ struct PhoneAgentsScreen: View {
                         }
                     }
                     PhoneAgentDetailView(agent: agent, family: family, access: access,
-                                         openProject: projectAction(target, details: details), inspect: { next in
+                                         openProject: projectAction(target, details: details),
+                                         openProjectTools: projectToolsAction(family?.id, details: details), inspect: { next in
                         guard inspecting == target, let live = controls?.details(in: home),
                               let current = PhoneAgentFamily(target, in: live), current.id == family?.id,
                               current.members.contains(where: { $0.target == next.target }) else {
@@ -430,15 +432,17 @@ struct PhoneAgentsScreen: View {
         .onChange(of: presentation?.order, initial: true) { _, order in
             agentOrder = order ?? PhoneAgentsOrder()
         }
+        .onChange(of: inspecting) { detailVisit = UUID() }
+        .onChange(of: phase) { if phase != .active { detailVisit = UUID() } }
         .sheet(item: $tools) { target in
-            if let toolsModel, tools == target, target == toolTarget(target.project) {
+            if let toolsModel, tools == target, currentTools(target) {
                 target.sheet(in: home, model: toolsModel) {
-                    tools == target && projectVisit == target.visit && page == .projects && phase == .active
+                    tools == target && currentTools(target)
                 }
             }
         }
         .onChange(of: tools.map { target in
-            toolTarget(target.project) != target || !groups.contains { $0.project == target.project }
+            !currentTools(target) || (target.agent == nil && !groups.contains { $0.project == target.project })
         }) { _, expired in
             if expired == true { tools = nil }
         }
@@ -478,6 +482,25 @@ struct PhoneAgentsScreen: View {
         return PhoneProjectTools(project, in: home, model: toolsModel, visit: projectVisit)
     }
 
+    private func currentTools(_ target: PhoneProjectTools) -> Bool {
+        guard let agent = target.agent else { return toolTarget(target.project) == target }
+        return agentTools(agent) == target
+    }
+
+    private func agentTools(_ agent: PhoneAgentFamily.ID, details: PhoneAgentDetails? = nil) -> PhoneProjectTools? {
+        guard page == .agents, phase == .active, !unavailable, inspecting == agent.target,
+              selection == nil || selection?.wrappedValue == agent.target, let controls, let toolsModel else { return nil }
+        return filter.projectTools(for: agent, in: home, controls: controls, model: toolsModel, visit: detailVisit, details: details)
+    }
+
+    private func projectToolsAction(_ agent: PhoneAgentFamily.ID?, details: PhoneAgentDetails) -> (@MainActor () -> Void)? {
+        guard let agent, let target = agentTools(agent, details: details) else { return nil }
+        return {
+            guard tools == nil, currentTools(target) else { return }
+            tools = target
+        }
+    }
+
     private func current(_ target: PhoneAgentDetails.Target, details: PhoneAgentDetails) -> PhoneAgentDetails.Agent? {
         guard let agent = details.current(target), includes(agent.row) else { return nil }
         return agent
@@ -488,7 +511,7 @@ struct PhoneAgentsScreen: View {
             return nil
         }
         return {
-            guard inspecting == target, phase == .active, !unavailable,
+            guard inspecting == target, phase == .active, !unavailable, tools == nil,
                   selection == nil || selection?.wrappedValue == target,
                   filter.currentProject(for: target, in: home, details: controls.details(in: home), controls: controls) == project
             else { return }

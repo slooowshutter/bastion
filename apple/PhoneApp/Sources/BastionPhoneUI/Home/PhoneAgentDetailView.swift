@@ -122,6 +122,7 @@ struct PhoneAgentDetailView: View {
     let family: PhoneAgentFamily?
     let access: PhoneToolAccess.Source?
     var openProject: (@MainActor () -> Void)?
+    var openProjectTools: (@MainActor () -> Void)?
     let inspect: @MainActor (PhoneAgentDetails.Agent) -> Void
     let open: @MainActor () -> Void
     @Environment(PhoneAgentControls.self) private var controls: PhoneAgentControls?
@@ -148,6 +149,24 @@ struct PhoneAgentDetailView: View {
             if showing == nil || showing != access?.id { information }
         }
         .navigationTitle("Agent details")
+        .toolbar {
+            if let openProject, let openProjectTools, showing == nil {
+                ToolbarItem(placement: .primaryAction) {
+                    Menu {
+                        Button("Open project", action: openProject)
+                        Button(action: openProjectTools) {
+                            Label("Tools on \(agent.machine)", systemImage: "wrench.and.screwdriver")
+                        }
+                        .accessibilityHint("Shows this Mac’s server status without changing access")
+                        .accessibilityIdentifier("inspect.project.tools")
+                    } label: {
+                        Label("Project actions", systemImage: "ellipsis.circle")
+                    }
+                    .accessibilityValue(Text(verbatim: agent.project))
+                    .accessibilityIdentifier("inspect.project.actions")
+                }
+            }
+        }
         #if os(iOS)
         .navigationBarTitleDisplayMode(.inline)
         #endif
