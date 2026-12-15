@@ -56,7 +56,7 @@ extension BNVaultPool {
             if let azureResource { return "Only for the Azure resource at \(azureResource)." }
             return "Only for this Azure resource."
         case "elevenlabs" where !isInactiveBackupList:
-            return "Each ElevenLabs alternative needs Text to Speech access. Grant Voices Read to list voices and ElevenAgents Write for Talk through ElevenAgents."
+            return "Each ElevenLabs alternative needs Text to Speech access. Grant Voices Read to list voices and ElevenAgents Write for Talk through ElevenAgents. For previews and speech, Bastion may try the key that listed the voice first."
         case "elevenlabs", "openrouter":
             return "Only for \(name)."
         case _ where name.lowercased() == "azure speech":
@@ -117,7 +117,7 @@ struct VaultPools: View {
     var body: some View {
         VStack(alignment: .leading, spacing: VaultMetrics.underSpacing) {
             SettingsHeading(title: "API key priority", tokens: tokens) { EmptyView() }
-            note("Use the arrows to set priority. Supported services try the top key first. Replace or remove the original in its provider or Vault row above.")
+            note("Use the arrows to set priority. Supported services can try the next key if the provider refuses a request before work starts. Replace or remove the original in its provider or Vault row above.")
             if feed.facts.host?.isReady != true {
                 note("Connect to this machine to change its keys.")
             }

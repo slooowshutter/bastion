@@ -1,5 +1,22 @@
 import SwiftUI
 
+extension PhoneKeyPriorities.Group {
+    var priorityHelp: String {
+        switch use {
+        case .provider where name == "ElevenLabs":
+            "Keys are listed in priority order. For previews and speech, Bastion may try the key that listed the voice first."
+        case .provider:
+            "Keys are listed in priority order."
+        case .legacySpeech:
+            "Available only if legacy speech is enabled and no Microsoft Azure provider is configured."
+        case .stored:
+            "Storage only. Bastion doesn’t select keys from this custom list automatically."
+        case .inactive:
+            "Inactive backups are kept in the Vault and won’t be used."
+        }
+    }
+}
+
 struct PhoneKeyPrioritiesSheet: View {
     let reader: PhoneKeyPrioritiesRead
     let model: PhoneModel
@@ -90,16 +107,7 @@ struct PhoneKeyPrioritiesRows: View {
             } header: {
                 Text(verbatim: report.heading(for: group, at: index)).textCase(nil).privacySensitive()
             } footer: {
-                switch group.use {
-                case .provider:
-                    Text("Keys are listed in priority order.")
-                case .legacySpeech:
-                    Text("Available only if legacy speech is enabled and no Microsoft Azure provider is configured.")
-                case .stored:
-                    Text("Storage only. Bastion doesn’t select keys from this custom list automatically.")
-                case .inactive:
-                    Text("Inactive backups are kept in the Vault and won’t be used.")
-                }
+                Text(verbatim: group.priorityHelp)
             }
         }
     }
