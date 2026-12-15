@@ -102,7 +102,11 @@ private struct SettingsSide: View {
                     .focused($searching)
                     .background(alignment: .leading) {
                         if model.query.isEmpty {
-                            Text("Search").font(tokens.ui(SettingsMetrics.searchFont)).foregroundStyle(Color(tokens.soft)).allowsHitTesting(false)
+                            Text("Search")
+                                .font(tokens.ui(SettingsMetrics.searchFont))
+                                .foregroundStyle(Color(tokens.soft))
+                                .allowsHitTesting(false)
+                                .accessibilityHidden(true)
                         }
                     }
                     .accessibilityLabel("Search settings")
