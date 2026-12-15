@@ -37,15 +37,20 @@ extension PaletteController {
         let generation = rowGeneration
         func row(_ label: String, run: @escaping @MainActor (PaletteController, DockWindowController) -> Void)
             -> (items: [PaletteItem], note: String?) {
-            let item = PaletteItem(key: "show.local", label: label, run: { [weak self, weak owner] in
-                guard let self, let owner, self.owner === owner, self.rowGeneration == generation,
+            let current: @MainActor () -> Bool = { [weak self, weak owner, text] in
+                guard let self, let owner, self.owner === owner, owner.palette === self, self.rowGeneration == generation,
+                      self.text.utf8.elementsEqual(text.utf8),
                       let card = self.card, let window = owner.window, window === card.window,
                       !owner.root.hasSheet, window.attachedSheet == nil, NSApp.modalWindow == nil,
                       owner.work?.selected == selection,
                       (owner.dashboard?.model.layout() ?? AppearanceSettings.current.layout) == layout
-                else { return }
+                else { return false }
+                return true
+            }
+            let item = PaletteItem(key: "show.local", label: label, run: { [weak self, weak owner] in
+                guard let self, let owner, current() else { return }
                 run(self, owner)
-            })
+            }, contentAvailable: current)
             return ([item], nil)
         }
         if target == "chat:command-center" {

@@ -63,8 +63,15 @@ extension PaletteController {
         let visit = board.model.overviewVisit
         let registration = board.model.appGeneration
         let selection = app.work.selected
-        let current: @MainActor () -> Bool = { [weak app, weak owner, weak board] in
-            guard let app, let owner, let board, board.belongs(to: owner), owner.dashboard === board,
+        let sidebar = (owner.workShell?.view.list as? WorkPanelView)?.sidebar
+        let workspaceVisit = sidebar?.workspaceVisit
+        let organization = sidebar?.organization?.id
+        // Restoring focus can open and close a second palette before close() returns.
+        let current: @MainActor () -> Bool = { [weak self, weak app, weak owner, weak board, weak sidebar, rowGeneration] in
+            guard let self, let app, let owner, self.owner === owner, owner.palette === self, self.rowGeneration == rowGeneration,
+                  (owner.workShell?.view.list as? WorkPanelView)?.sidebar === sidebar,
+                  sidebar?.workspaceVisit == workspaceVisit, sidebar?.organization?.id == organization,
+                  let board, board.belongs(to: owner), owner.dashboard === board,
                   (app.host as? DockAppHost)?.controller === owner, board.model.registeredApp() === app,
                   board.model.appGeneration == registration, board.model.overviewVisit == visit,
                   board.model.talkDestination == destination, board.model.page == .overview,
@@ -75,9 +82,10 @@ extension PaletteController {
             return suggested?() != false
         }
         guard current() else { return nil }
-        let available: @MainActor () -> Bool = { [weak self, weak owner, weak card, rowGeneration] in
-            guard let self, let owner, self.owner === owner, let card, self.card === card, self.rowGeneration == rowGeneration,
+        let available: @MainActor () -> Bool = { [weak self, weak owner, weak card] in
+            guard let self, let owner, let card, self.card === card,
                   let window = card.window, window === owner.window, window.contentView === owner.root, !window.isMiniaturized,
+                  card.field.isEnabled, card.field.stringValue.utf8.elementsEqual(self.text.utf8),
                   !card.field.isHiddenOrHasHiddenAncestor, !card.list.isHiddenOrHasHiddenAncestor, !PageCover.isCovered(card.scroll),
                   let responder = window.firstResponder,
                   (responder as? NSTextView)?.delegate === card.field || (responder as? NSView)?.isDescendant(of: card) == true

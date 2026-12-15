@@ -497,8 +497,14 @@ final class PaletteListView: NSView {
               !isHiddenOrHasHiddenAncestor, !visibleRect.isEmpty, card.field.isEnabled, !card.field.isHidden,
               card.field.stringValue.utf8.elementsEqual(controller.text.utf8),
               items.indices.contains(index), items[index].contentAvailable?() != false else { return nil }
-        if controller.step.isRoot, controller.text.hasPrefix(">"), items[index].gear == nil,
-           !controller.commands().contains(where: { $0.id == items[index].key }) { return nil }
+        let item = items[index]
+        if controller.step.isRoot, item.key == "show.local" {
+            guard item.contentAvailable != nil, let fresh = controller.showLink()?.items.first,
+                  fresh.key == item.key, fresh.label.utf8.elementsEqual(item.label.utf8) else { return nil }
+        } else if item.key == "overview.talk" {
+            guard item.contentAvailable != nil else { return nil }
+        } else if controller.step.isRoot, controller.text.hasPrefix(">"), item.gear == nil,
+                  !controller.commands().contains(where: { $0.id == item.key }) { return nil }
         return controller
     }
 
@@ -511,7 +517,16 @@ final class PaletteListView: NSView {
                       let rect = self.gearRect(self.items[index], in: row), self.visibleRect.intersects(rect) else { return false }
                 open()
             } else {
-                if case .content = self.items[index].glyph { controller.hover(index) }
+                let item = self.items[index]
+                let select: Bool
+                if case .content = item.glyph { select = true } else { select = item.key == "overview.talk" }
+                if select && controller.selected != index {
+                    controller.hover(index)
+                    // Selection notifications can replace the query or close the palette.
+                    guard controller.rowGeneration == generation, controller.selected == index,
+                          self.available(index) === controller, let rect = self.rect(ofRow: index),
+                          self.visibleRect.intersects(rect) else { return false }
+                }
                 controller.run(index)
             }
             return true
