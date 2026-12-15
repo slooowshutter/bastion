@@ -67,6 +67,49 @@ struct PhoneShipBar: View {
         let spokenDetail: String
         var checks: CheckSource?
         var progress: PhoneCompactProgress?
+        var proposedStep: PhoneDrawerStageAction?
+        var nextAction: String { proposedStep?.title ?? "Details" }
+
+        /// Progress can still describe a stage after a chat starts or the branch changes.
+        /// Name a proposed step only when the drawer's shortcut and this chat agree.
+        @MainActor private static func suggestion(
+            on host: PhoneHost, hosts: [PhoneHost], values: ChatValues, progress: BNWorkspaceProgress, git: BNGitState?
+        ) -> PhoneDrawerStageAction? {
+            guard progress.stage == .readyForPr || progress.stage == .readyToMerge,
+                  values.recordID?.utf8.elementsEqual(host.id.utf8) == true, host.host.epoch != nil,
+                  hosts.count(where: { $0.record.firstHostID == host.record.firstHostID }) == 1,
+                  values.workspace.state == .idle || values.workspace.state == .unread,
+                  let space = host.work.workspaces.first(where: { $0.workspaceID == progress.workspaceID }),
+                  space.createdMs > 0, space.createdMs == UInt64(exactly: values.workspace.created),
+                  space.archivedMs == 0, space.movedMs == 0, space.moveID.isEmpty, space.movedToHostID.isEmpty,
+                  space.workspaceID.utf8.elementsEqual(values.workspace.id.utf8),
+                  space.projectID.utf8.elementsEqual(values.projectID.utf8),
+                  space.branch.utf8.elementsEqual(values.workspace.branch.utf8),
+                  let project = host.work.projects.first(where: { $0.projectID == space.projectID }),
+                  project.settingsError.isEmpty, let repository = GitHubOrigin.repository(project.originURL), !project.organizationID.isEmpty,
+                  host.work.organizations.count(where: { $0.organizationID == project.organizationID }) == 1,
+                  host.work.chats.count(where: { $0.chatID == values.chatID }) == 1,
+                  !host.work.chats.contains(where: {
+                      $0.workspaceID == space.workspaceID && ($0.pendingApprovals > 0 || $0.queued > 0 || $0.hasRetry
+                          || !$0.continueAtReset.isEmpty || ($0.state != .idle && $0.state != .exited))
+                  }) else { return nil }
+            if let git, git.noOrigin || !git.fetchError.isEmpty || !git.branch.utf8.elementsEqual(space.branch.utf8) { return nil }
+            let menu = PhoneWorkspaceMenu(space, on: host, terminal: nil, progress: progress)
+            let steps = Dictionary(grouping: progress.left, by: \.id)
+            guard let action = menu.stageAction, steps.values.allSatisfy({ $0.count == 1 }),
+                  ["agent_done", "committed", "questions"].allSatisfy({ steps[$0]?.first?.state == .done }) else { return nil }
+            if action.stage == .readyForPr {
+                guard ["pr_open", "merge"].allSatisfy({ steps[$0]?.first?.url.isEmpty == true }) else { return nil }
+            } else {
+                guard let number = PhoneDrawerReview(progress, menu: menu, project: project, epoch: host.host.epoch)?.number
+                else { return nil }
+                if let pull = git?.pullRequest {
+                    guard pull.url == "https://github.com/\(repository)/pull/\(number)", !pull.mergeState.isEmpty,
+                          pull.checks.allSatisfy({ $0.state == .passed || $0.state == .skipped }) else { return nil }
+                }
+            }
+            return action
+        }
 
         @MainActor
         static func current(on hosts: [PhoneHost], _ key: PhoneGitKey, values: ChatValues, git: BNGitState?) -> Self? {
@@ -125,7 +168,8 @@ struct PhoneShipBar: View {
                 target: target, stage: progress.stage, number: number, title: title,
                 detail: note(detail), spokenDetail: note(spoken ?? detail),
                 progress: PhoneCompactProgress(progress.stage, number: number, waiting: progress.waitsOn == .you,
-                                               checksRunning: (pull?.checksPending ?? 0) > 0))
+                                               checksRunning: (pull?.checksPending ?? 0) > 0),
+                proposedStep: suggestion(on: host, hosts: hosts, values: values, progress: progress, git: git))
         }
     }
 
@@ -162,30 +206,43 @@ struct PhoneShipBar: View {
         .accessibilityIdentifier("chat.ship")
     }
 
+    private func label(showAction: Bool) -> some View {
+        HStack(spacing: S.gap) {
+            Image(systemName: mark.icon).foregroundStyle(mark.color).accessibilityHidden(true)
+            VStack(alignment: .leading, spacing: PhoneTheme.Workspaces.rowLineGap) {
+                Text(verbatim: info.title).phoneFont(S.rowSize, .semibold).foregroundStyle(C.text).lineLimit(2)
+                if !info.detail.isEmpty {
+                    Text(verbatim: info.detail).phoneFont(S.captionSize).foregroundStyle(C.soft).lineLimit(1)
+                }
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
+            if showAction {
+                Text(verbatim: info.nextAction)
+                    .phoneFont(S.detailSize, .semibold)
+                    .foregroundStyle(info.proposedStep?.stage == .readyToMerge ? S.pine : C.accent)
+                    .fixedSize()
+            } else if info.stage != .merged {
+                Image(systemName: "chevron.right").foregroundStyle(C.soft).accessibilityHidden(true)
+            }
+        }
+    }
+
     private var controls: some View {
         HStack(spacing: S.gap) {
             Button {
                 expanded = false
                 open(.ship(info.target.id))
             } label: {
-                HStack(spacing: S.gap) {
-                    Image(systemName: mark.icon).foregroundStyle(mark.color).accessibilityHidden(true)
-                    VStack(alignment: .leading, spacing: PhoneTheme.Workspaces.rowLineGap) {
-                        Text(verbatim: info.title).phoneFont(S.rowSize, .semibold).foregroundStyle(C.text).lineLimit(2)
-                        if !info.detail.isEmpty {
-                            Text(verbatim: info.detail).phoneFont(S.captionSize).foregroundStyle(C.soft).lineLimit(1)
-                                .accessibilityLabel(info.spokenDetail)
-                        }
-                    }
-                    Spacer(minLength: 0)
-                    if info.stage != .merged {
-                        Image(systemName: "chevron.right").foregroundStyle(C.soft).accessibilityHidden(true)
-                    }
+                ViewThatFits(in: .horizontal) {
+                    if info.stage != .merged { label(showAction: true) }
+                    label(showAction: false)
                 }
                 .frame(minHeight: M.tap)
                 .contentShape(Rectangle())
             }
-            .accessibilityHint("Opens pull request details")
+            .accessibilityLabel(Text(verbatim: [info.title, info.spokenDetail, info.stage == .merged ? "" : info.nextAction]
+                .filter { !$0.isEmpty }.joined(separator: ", ")))
+            .accessibilityHint("Opens Ship for review before any changes.")
             .accessibilityIdentifier("chat.ship.open")
             if info.checks != nil {
                 Button { expanded.toggle() } label: {
