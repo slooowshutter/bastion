@@ -345,8 +345,8 @@ impl Engine {
 
     /// What a part of Bastion's own agent needs (`LocalAgent::start`).
     pub(crate) async fn local_setup(&self, voice_id: &str, opening: &str, resume: &str) -> Result<(LocalSetup, Keys, Keys), EngineError> {
-        let settings = self.voice_agent_settings();
-        let now = self.voice_providers_now();
+        let engine = self.clone();
+        let (settings, now) = crate::helpers::blocking(move || Ok((engine.voice_agent_settings(), engine.voice_providers_now()))).await?;
         let azure = now
             .azure
             .clone()
@@ -372,7 +372,7 @@ impl Engine {
         let mut brain = self.build_brain_setup(&brain_id, &now, &agents).await?;
         let engine = self.clone();
         let voice_copy = voice.clone();
-        let (ears_keys, voice_keys, chat_keys) = crate::helpers::blocking(move || {
+        let (ears_keys, voice_keys, chat_keys, folder) = crate::helpers::blocking(move || {
             let chat_keys = match brain_id.split_once(':') {
                 Some((provider @ (AZURE | OPENROUTER_ID), _)) => Keys::for_provider(&engine, &now, provider)?,
                 _ => Keys::default(),
@@ -381,6 +381,7 @@ impl Engine {
                 Keys::for_provider(&engine, &now, AZURE)?,
                 Keys::for_voice(&engine, &now, &voice_copy)?,
                 chat_keys,
+                engine.tmp_folder()?,
             ))
         })
         .await?;
@@ -396,7 +397,7 @@ impl Engine {
                 ears,
                 brain,
                 voice,
-                folder: Scratch(self.tmp_folder()?.join(format!("voice-brain-{}", new_id()))),
+                folder: Scratch(folder.join(format!("voice-brain-{}", new_id()))),
                 system: system_prompt(&settings.prompt, resume, opening),
                 opening: opening.to_string(),
                 tools: tools(),
@@ -880,5 +881,53 @@ mod tests {
         assert_eq!(title, "Voice Brain Test");
         assert_eq!(summary, "Rotated cleanly.");
         assert_eq!(engine.host_accounts(AgentKind::Claude), ["b", "a"]);
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn e4271_only_a_readable_or_absent_provider_file_can_enable_legacy_speech() -> Result<(), Box<dyn std::error::Error>> {
+        let (_dir, engine) = test_engine().await;
+        engine
+            .set_vault_key(pb::SetVaultKey {
+                name: voice_providers::LEGACY_AZURE_KEY.into(),
+                value: format!("area1:{}", new_id()),
+                ..Default::default()
+            })
+            .await?;
+        let caller = bastion_term::registry::Caller {
+            local: true,
+            ..Default::default()
+        };
+        let voice = pb::SetVoiceKey {
+            api_key: new_id(),
+            agent_id: new_id(),
+        };
+        engine.set_voice_key(voice.clone(), &caller).await?;
+        let check = |legacy: bool| {
+            let engine = engine.clone();
+            let expected = voice.api_key.clone();
+            crate::helpers::blocking(move || {
+                let now = engine.voice_providers_now();
+                assert_eq!(now.azure.is_some(), legacy);
+                assert!(now.elevenlabs.as_ref() == Some(&expected));
+                Ok(())
+            })
+        };
+        let file = engine.paths().voice_providers_file();
+        check(true).await?;
+        tokio::fs::write(&file, br#"{"legacy_off":true}"#).await?;
+        check(false).await?;
+
+        let broken = br#"{"legacy_off":"#;
+        tokio::fs::write(&file, broken).await?;
+        check(false).await?;
+        assert!(tokio::fs::read(&file).await?.as_slice() == broken);
+        tokio::fs::remove_file(&file).await?;
+        tokio::fs::create_dir(&file).await?;
+        check(false).await?;
+        tokio::fs::remove_dir(&file).await?;
+
+        tokio::fs::write(&file, b"{}").await?;
+        check(true).await?;
+        Ok(())
     }
 }

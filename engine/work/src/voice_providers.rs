@@ -407,7 +407,11 @@ pub(crate) async fn check_backup(provider: &str, endpoint: &str, value: &str) ->
 
 impl ProvidersFile {
     fn read(paths: &bastion_core::Paths) -> Self {
-        Self::checked(paths).unwrap_or_default()
+        // A missing file has defaults. An unreadable one may hold an Azure opt-out.
+        Self::checked(paths).unwrap_or(Self {
+            legacy_off: true,
+            ..Self::default()
+        })
     }
 
     fn checked(paths: &bastion_core::Paths) -> Option<Self> {
@@ -886,17 +890,21 @@ impl Engine {
 
     /// `preview_voice` (1.2): a few seconds of the voice.
     pub(crate) async fn preview_voice(&self, voice_id: &str) -> Result<pb::VoicePreview, EngineError> {
-        let now = self.voice_providers_now();
-        let setup = voice_setup(voice_id, &now).ok_or_else(|| EngineError::invalid("No provider with a key speaks this voice."))?;
+        let engine = self.clone();
+        let requested = voice_id.to_owned();
+        let (setup, keys) = crate::helpers::blocking(move || {
+            let now = engine.voice_providers_now();
+            let setup = voice_setup(&requested, &now).ok_or_else(|| EngineError::invalid("No provider with a key speaks this voice."))?;
+            let keys = Keys::for_voice(&engine, &now, &setup)?;
+            Ok((setup, keys))
+        })
+        .await?;
         let name = voice_id.rsplit([':', '-']).next().unwrap_or("Bastion");
         let french = voice_id.contains("fr-FR");
         let text = match french {
             true => "Bonjour. Réfléchissons à voix haute, et je retiens vos idées.".to_string(),
             false => format!("Hi, I'm {name}. Let's think out loud, and I'll keep your ideas."),
         };
-        let engine = self.clone();
-        let voice = setup.clone();
-        let keys = crate::helpers::blocking(move || Keys::for_voice(&engine, &now, &voice)).await?;
         let pcm = crate::voice_out::preview(setup, text, keys).await.map_err(|cause| {
             tracing::warn!(cause, "a preview of a voice failed");
             EngineError::new(
