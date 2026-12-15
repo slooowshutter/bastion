@@ -770,6 +770,7 @@ message Command {
     ReadRedisMetadata read_redis_metadata = 385;
     ReadHabitActivity read_habit_activity = 386;
     McpHeaderKeys mcp_header_keys = 387;
+    ReadRecentTurns read_recent_turns = 388;
   }
 }
 
@@ -969,6 +970,7 @@ message CommandResult {
     HabitActivity habit_activity = 239;
     McpHeaderList mcp_header_list = 240;
     PullMergeTarget pull_merge_target = 241;
+    RecentTurns recent_turns = 242;
   }
 }
 
@@ -6771,4 +6773,24 @@ message ChatPreview {
   // Zero with an empty line if no safe completed reply was found in the page.
   uint64 reply_seq = 2;
   string line = 3;
+}
+
+// CONTRACTS-recent-turns.md. Stored boundaries only, without journal content.
+message ReadRecentTurns {
+  string workspace_id = 1;
+  string chat_id = 2;
+  uint64 chat_created_ms = 3;
+  uint64 through_seq = 4;
+}
+
+message RecordedTurn {
+  uint64 started_seq = 1;
+  uint64 started_ms = 2;
+  ChatTurnOutcome outcome = 3;
+}
+
+message RecentTurns {
+  ReadRecentTurns target = 1;
+  uint64 first_seq = 2;
+  repeated RecordedTurn turns = 3;
 }

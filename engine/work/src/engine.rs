@@ -1298,6 +1298,10 @@ impl Engine {
                 .store_blocking(move |engine| engine.read_recent_tools(target))
                 .await
                 .map(Outcome::RecentTools),
+            Body::ReadRecentTurns(target) => self
+                .store_blocking(move |engine| engine.read_recent_turns(target))
+                .await
+                .map(Outcome::RecentTurns),
             Body::ReadChatPreview(target) => self
                 .store_blocking(move |engine| engine.read_chat_preview(target))
                 .await
@@ -2202,6 +2206,7 @@ impl Engine {
                 | Body::ReadHabitActivity(_)
                 | Body::ReadTurnPreview(_)
                 | Body::ReadRecentTools(_)
+                | Body::ReadRecentTurns(_)
                 | Body::ReadChatPreview(_)
                 | Body::ReadWorkspaceArtifact(_)
                 | Body::PreparePullMerge(_)
