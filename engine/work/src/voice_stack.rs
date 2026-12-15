@@ -84,13 +84,18 @@ pub(crate) fn read_settings(file: &Path) -> AgentSettings {
     }
 }
 
-/// Writes the settings of part 23.
-pub(crate) fn write_settings(file: &Path, settings: &AgentSettings) -> Result<(), EngineError> {
-    if settings.prompt.len() > VOICE_PROMPT_MAX_BYTES {
+fn check_prompt(prompt: &str) -> Result<(), EngineError> {
+    if prompt.len() > VOICE_PROMPT_MAX_BYTES {
         return Err(EngineError::invalid(format!(
             "the prompt must be at most {VOICE_PROMPT_MAX_BYTES} bytes"
         )));
     }
+    Ok(())
+}
+
+/// Writes the settings of part 23.
+pub(crate) fn write_settings(file: &Path, settings: &AgentSettings) -> Result<(), EngineError> {
+    check_prompt(&settings.prompt)?;
     let text = serde_json::to_vec_pretty(settings).map_err(|error| EngineError::internal("the settings of the voice agent", error))?;
     crate::helpers::write_atomic(file, 0o600, &text)
         .map_err(|error| EngineError::internal(&format!("cannot write {}", file.display()), error))
@@ -231,6 +236,11 @@ impl Engine {
     }
 
     pub(crate) fn voice_agent_with(&self, agents: &AgentBrains) -> pb::VoiceAgent {
+        let _guard = crate::helpers::lock(&self.inner.voice_agent_lock);
+        self.voice_agent_locked(agents)
+    }
+
+    fn voice_agent_locked(&self, agents: &AgentBrains) -> pb::VoiceAgent {
         let settings = self.voice_agent_settings();
         let now = self.voice_providers_now();
         let ears_choices = voice_providers::ears_choices(&now);
@@ -302,6 +312,8 @@ impl Engine {
     }
 
     fn set_voice_agent_with(&self, set: pb::SetVoiceAgent, agents: &AgentBrains) -> Result<pb::VoiceAgent, EngineError> {
+        let _guard = crate::helpers::lock(&self.inner.voice_agent_lock);
+        let edit_agent = set.ears.is_some() || set.brain.is_some() || set.prompt.is_some();
         let mut settings = self.voice_agent_settings();
         let now = self.voice_providers_now();
         if let Some(ears) = set.ears {
@@ -331,10 +343,16 @@ impl Engine {
             if !dictation.is_empty() && !voice_providers::dictation_choices(&now).iter().any(|choice| choice.id == dictation) {
                 return Err(EngineError::invalid("No provider with a key gives this dictation."));
             }
+            // A rejected prompt must leave the separate dictation file alone.
+            if edit_agent {
+                check_prompt(&settings.prompt)?;
+            }
             write_dictation(&self.paths().dictation_file(), &DictationSettings { dictation })?;
         }
-        write_settings(&self.paths().voice_agent_file(), &settings)?;
-        Ok(self.voice_agent_with(agents))
+        if edit_agent {
+            write_settings(&self.paths().voice_agent_file(), &settings)?;
+        }
+        Ok(self.voice_agent_locked(agents))
     }
 
     /// Bastion's own agent talks when a provider gives it ears; else the
@@ -664,6 +682,70 @@ fn pick_codex_low_effort(agents: &AgentBrains, model: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn e4391_dictation_alone_never_creates_or_replaces_the_agent_file() -> Result<(), Box<dyn std::error::Error>> {
+        use std::os::unix::fs::MetadataExt;
+
+        let (_dir, engine) = test_engine().await;
+        let file = engine.paths().voice_agent_file();
+        let reset = pb::SetVoiceAgent {
+            dictation: Some(String::new()),
+            ..Default::default()
+        };
+        engine.set_voice_agent_async(reset.clone()).await?;
+        assert!(tokio::fs::try_exists(engine.paths().dictation_file()).await?);
+        assert!(!tokio::fs::try_exists(&file).await?);
+
+        let original = br#"{"prompt":"Speak slowly."}"#;
+        tokio::fs::write(&file, original).await?;
+        let before = tokio::fs::metadata(&file).await?;
+        assert_eq!(engine.set_voice_agent_async(reset).await?.prompt, "Speak slowly.");
+        assert_eq!(tokio::fs::metadata(&file).await?.ino(), before.ino());
+        assert_eq!(tokio::fs::read(file).await?, original);
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn e4391_a_refused_edit_leaves_the_dictation_choice_and_agent_untouched() -> Result<(), Box<dyn std::error::Error>> {
+        let (_dir, engine) = test_engine().await;
+        let file = engine.paths().dictation_file();
+        let original = br#"{"dictation":"previous"}"#;
+        tokio::fs::write(&file, original).await?;
+        let mut set = pb::SetVoiceAgent {
+            prompt: Some("x".repeat(VOICE_PROMPT_MAX_BYTES + 1)),
+            dictation: Some("unknown".into()),
+            ..Default::default()
+        };
+        let refused = engine.set_voice_agent_async(set.clone()).await;
+        assert!(refused.is_err_and(|error| error.code == ErrorCode::InvalidArgument && error.message.contains("dictation")));
+        set.dictation = Some(String::new());
+        let refused = engine.set_voice_agent_async(set).await;
+        assert!(refused.is_err_and(|error| error.code == ErrorCode::InvalidArgument && error.message.contains("prompt")));
+        assert_eq!(tokio::fs::read(file).await?, original);
+        assert!(!tokio::fs::try_exists(engine.paths().voice_agent_file()).await?);
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn e4391_concurrent_prompt_and_brain_edits_keep_both_choices() -> Result<(), Box<dyn std::error::Error>> {
+        let (_dir, engine) = test_engine().await;
+        let prompt = pb::SetVoiceAgent {
+            prompt: Some("Use short sentences.".into()),
+            ..Default::default()
+        };
+        let brain = pb::SetVoiceAgent {
+            brain: Some("claude-sonnet-5-5".into()),
+            ..Default::default()
+        };
+        let (left, right) = tokio::join!(engine.set_voice_agent_async(prompt), engine.set_voice_agent_async(brain));
+        let (left, right) = (left?, right?);
+        let saved = engine.store_blocking(|engine| Ok(engine.voice_agent())).await?;
+        assert_eq!(saved.prompt, "Use short sentences.");
+        assert_eq!(saved.brain, "claude-sonnet-5-5");
+        assert!(left == saved || right == saved);
+        Ok(())
+    }
 
     #[test]
     fn e2304_the_tools_of_agent_json_and_end_call_are_served() {

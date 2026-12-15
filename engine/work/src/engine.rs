@@ -182,6 +182,8 @@ pub(crate) struct Inner {
     pub(crate) machine: crate::machine::Machine,
     /// Cached model lists for Codex / OpenCode / Antigravity voice brains.
     pub(crate) voice_agents: crate::voice_providers::AgentBrainCache,
+    /// A voice-agent edit can touch both the agent and dictation files.
+    pub(crate) voice_agent_lock: Mutex<()>,
     pub(crate) speech_voices: Mutex<Option<crate::voice::SpeechVoices>>,
     /// Part 30: the events of Chief's cards, the lines that wait for each
     /// thread, and what each card keeps (CONTRACTS-30.md, `chief/`).
@@ -550,6 +552,7 @@ impl Engine {
                 progress: Default::default(),
                 machine: Default::default(),
                 voice_agents: Default::default(),
+                voice_agent_lock: Mutex::new(()),
                 speech_voices: Mutex::new(None),
                 chief: Default::default(),
             }),
