@@ -335,6 +335,7 @@ public final class CodeView: NSView {
     /// and the names soon, off the main thread (card A936b).
     fileprivate func forgetLines() {
         cancelPreview()
+        correctionMarker = nil
         storedStarts = nil
         storedDefinitions = nil
         readDefinitionsSoon()
@@ -585,6 +586,7 @@ public final class CodeView: NSView {
         }
         updateDocumentSize()
         updateActiveLine()
+        positionCorrectionMarker()
     }
 
     private func updateDocumentSize() {
@@ -1055,6 +1057,7 @@ public final class CodeView: NSView {
 
     @objc private func scrollBoundsChanged(_ note: Notification) {
         cancelPreview()
+        positionCorrectionMarker()
         gutter.needsDisplay = true
     }
 
@@ -1064,6 +1067,35 @@ public final class CodeView: NSView {
     }
 
     // MARK: - The gutter
+
+    var correctionMarker: (view: NSView, offset: Int)? {
+        didSet {
+            oldValue?.view.removeFromSuperview()
+            guard let correctionMarker else { return }
+            gutter.addSubview(correctionMarker.view)
+            positionCorrectionMarker()
+        }
+    }
+
+    private func positionCorrectionMarker() {
+        guard let (view, offset) = correctionMarker else { return }
+        guard (0..<textLength).contains(offset) else { view.isHidden = true; return }
+        let top: CGFloat
+        if look.wrap, let layout = textView.layoutManager {
+            // A wrapped name may start several rows below its line number.
+            let glyph = layout.glyphIndexForCharacter(at: offset)
+            let row = layout.lineFragmentRect(forGlyphAt: glyph, effectiveRange: nil)
+            top = row.minY + textView.textContainerOrigin.y - scrollView.contentView.bounds.minY
+        } else {
+            top = gutterLineTop(line(at: offset))
+        }
+        // Share the gap after the number with the statement marker.
+        let width = Theme.Code.gutterPaddingRight / 2
+        let rect = NSRect(x: Theme.Code.gutterWidth - width, y: top, width: width, height: lineHeight)
+        let hidden = top < findBarInset || !gutter.bounds.contains(rect)
+        if view.isHidden != hidden { view.isHidden = hidden }
+        if !hidden, view.frame != rect { view.frame = rect }
+    }
 
     fileprivate var visibleLines: ClosedRange<Int> {
         let bounds = scrollView.contentView.bounds

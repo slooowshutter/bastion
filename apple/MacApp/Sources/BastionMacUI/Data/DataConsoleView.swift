@@ -91,7 +91,11 @@ final class DataSQLEditor: NSView, ObservableObject, NSTextViewDelegate, NSViewT
     private var drafts: [DataDialect: String] = [:]
     private var returning: DataDialectVisit?
     @Published private(set) var suggestion: DataSQLSuggestion? {
-        didSet { drawUnderlines() }
+        didSet {
+            code.correctionMarker = nil
+            correctionRevision = suggestion == nil ? nil : code.textGeneration
+            drawUnderlines()
+        }
     }
     @Published private(set) var completion: DataSQLCompletion?
     private var lookup: UUID?
@@ -611,8 +615,42 @@ final class DataSQLEditor: NSView, ObservableObject, NSTextViewDelegate, NSViewT
         if let range { textView?.scrollRangeToVisible(range) }
     }
 
+    private final class CorrectionButton: NSButton {
+        override var acceptsFirstResponder: Bool { false }
+
+        override func accessibilityLabel() -> String? {
+            guard let suggestion = (target as? DataSQLEditor)?.currentCorrection(self) else { return nil }
+            return "Show misspelling. \(suggestion.edit.explanation)"
+        }
+
+        override func layout() {
+            super.layout()
+            removeAllToolTips()
+            if let editor = target as? DataSQLEditor, !bounds.isEmpty {
+                _ = addToolTip(bounds, owner: editor, userData: nil)
+            }
+        }
+    }
+
+    private func currentCorrection(_ button: NSButton) -> DataSQLSuggestion? {
+        guard code.correctionMarker?.view === button, !button.isHiddenOrHasHiddenAncestor,
+              !correctionTips.isEmpty, let suggestion, live(suggestion.source) === suggestion.link else { return nil }
+        return suggestion
+    }
+
+    @objc private func revealCorrection(_ button: NSButton) {
+        guard let shown = currentCorrection(button) else { return }
+        Task { [weak self, weak button] in
+            let generation = await shown.link.chatActionGeneration
+            guard let self, let button, generation == shown.generation,
+                  currentCorrection(button)?.id == shown.id else { return }
+            textView?.scrollRangeToVisible(shown.edit.range)
+        }
+    }
+
     private(set) var correctionTips: [NSView.ToolTipTag: NSRect] = [:]
     private var tipWidth: CGFloat?
+    private var correctionRevision: Int?
 
     override func layout() {
         super.layout()
@@ -622,6 +660,9 @@ final class DataSQLEditor: NSView, ObservableObject, NSTextViewDelegate, NSViewT
     }
 
     private func updateCorrectionTips(_ text: NSTextView) {
+        defer {
+            if correctionTips.isEmpty { code.correctionMarker = nil }
+        }
         for tag in correctionTips.keys { text.removeToolTip(tag) }
         correctionTips.removeAll()
         tipWidth = text.bounds.width
@@ -640,10 +681,27 @@ final class DataSQLEditor: NSView, ObservableObject, NSTextViewDelegate, NSViewT
             let tag = text.addToolTip(rect, owner: self, userData: nil)
             self.correctionTips[tag] = rect
         }
+
+        guard !correctionTips.isEmpty, code.correctionMarker == nil, correctionRevision == code.textGeneration else { return }
+        let button = CorrectionButton(frame: .zero)
+        button.identifier = NSUserInterfaceItemIdentifier("data.console.correctionBulb")
+        button.isBordered = false
+        button.controlSize = .small
+        button.bezelStyle = .inline
+        button.imagePosition = .imageOnly
+        button.imageScaling = .scaleProportionallyDown
+        button.image = NSImage(systemSymbolName: "lightbulb", accessibilityDescription: nil)
+        button.contentTintColor = Theme.Color.amber
+        button.target = self
+        button.action = #selector(revealCorrection(_:))
+        code.correctionMarker = (button, suggestion.edit.range.location)
     }
 
     func view(_ view: NSView, stringForToolTip tag: NSView.ToolTipTag, point: NSPoint,
               userData: UnsafeMutableRawPointer?) -> String {
+        if let button = view as? CorrectionButton, button.bounds.contains(point) {
+            return currentCorrection(button)?.edit.explanation ?? ""
+        }
         guard view === textView, correctionTips[tag]?.contains(point) == true,
               let suggestion, live(suggestion.source) === suggestion.link else { return "" }
         return suggestion.edit.explanation
@@ -865,6 +923,7 @@ struct DataConsoleView: View {
                         } else if !model.busy, model.page == .console, editor.explanation == nil, editor.checking == nil,
                                   let selection, !model.sql.isEmpty {
                             DataConsoleIdleMark(editor: editor, document: model.sql, selection: selection)
+                                .offset(x: editor.suggestion == nil ? 0 : -Theme.Code.gutterPaddingRight / 4)
                                 .id(selection).id(model.exportID)
                         }
                     }
