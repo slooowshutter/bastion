@@ -11,6 +11,11 @@ private func protobufDebug<T: SwiftProtobuf.Message>(_ message: T) -> String {
     #endif
 }
 
+// Rename uses the public row before the host has checked its new label.
+extension BNMcpHeaderKey {
+    public var debugDescription: String { "McpHeaderKey(<redacted>)" }
+}
+
 extension BNMcpHeaderValue {
     public var debugDescription: String { "McpHeaderValue(<redacted>)" }
 }

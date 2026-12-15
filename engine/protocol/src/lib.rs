@@ -22,6 +22,13 @@ impl std::fmt::Debug for pb::SetMcpSecret {
     }
 }
 
+/// A public row also carries a proposed rename before the host checks its label.
+impl std::fmt::Debug for pb::McpHeaderKey {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("McpHeaderKey(<redacted>)")
+    }
+}
+
 /// A header edit may contain an unvalidated label as well as a credential.
 impl std::fmt::Debug for pb::McpHeaderValue {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
