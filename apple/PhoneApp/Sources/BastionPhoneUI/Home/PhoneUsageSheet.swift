@@ -73,6 +73,11 @@ struct PhoneUsageSheet: View {
                         Self.machineMenu(machine, in: machines) { selectedID = $0 }
                             .accessibilityIdentifier("usage.machine")
                         if let request, let host {
+                            let report = loader.request == request ? loader.report : nil
+                            let accounts = report.map { PhoneUsageWarning.accounts($0, host: host) } ?? []
+                            if !accounts.isEmpty {
+                                allowances(accounts, now: host.now)
+                            }
                             if let waiting = host.waiting {
                                 PhoneUsageWaitList(now: host.now, model: changes?.model, recordID: request.recordID,
                                     accountNow: {
@@ -96,8 +101,8 @@ struct PhoneUsageSheet: View {
                                 }
                                 .id(request.recordID)
                             }
-                            if let report = loader.report, loader.request == request {
-                                content(report, host: host, reader: reader)
+                            if let report {
+                                content(report, accounts: accounts, host: host, reader: reader)
                             } else {
                                 ProgressView("Loading usage…")
                                     .frame(maxWidth: .infinity)
@@ -167,8 +172,26 @@ struct PhoneUsageSheet: View {
         .accessibilityValue(machine?.spoken ?? "Choose a Mac")
     }
 
-    @ViewBuilder private func content(_ report: PhoneUsageReport, host: PhoneUsageSource, reader: ScrollViewProxy) -> some View {
-        let accounts = PhoneUsageWarning.accounts(report, host: host)
+    private func allowances(_ accounts: [PhoneHomeUsageAccount], now: Date) -> some View {
+        PhoneAccountTimeline(accounts: accounts, now: now) { now in
+            VStack(alignment: .leading, spacing: H.gap) {
+                Text(verbatim: PhoneUsageWarning.summary(accounts, now: now))
+                    .phoneFont(H.rowSize, .medium).foregroundStyle(C.text)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .accessibilityIdentifier("usage.accounts.summary")
+                if let week = PhoneUsageWarning.weekly(accounts, now: now) {
+                    Text(verbatim: week)
+                        .phoneFont(H.detailSize).foregroundStyle(C.body)
+                        .fixedSize(horizontal: false, vertical: true)
+                        .accessibilityIdentifier("usage.accounts.week")
+                }
+            }
+        }
+    }
+
+    @ViewBuilder private func content(
+        _ report: PhoneUsageReport, accounts: [PhoneHomeUsageAccount], host: PhoneUsageSource, reader: ScrollViewProxy
+    ) -> some View {
         title("Account limits")
         if let error = report.limitsError { message("Couldn’t load limits. " + error) }
         if report.limitsCut { message("Limit history is incomplete. More recent samples may be missing.") }
