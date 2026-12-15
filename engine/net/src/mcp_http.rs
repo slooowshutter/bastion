@@ -110,8 +110,6 @@ pub struct HttpTransport {
     incoming: mpsc::UnboundedReceiver<Result<String, McpClientError>>,
     /// Becomes true when the last notification that `send` saw is done.
     notified: Option<watch::Receiver<bool>>,
-    /// Dropping a sender withdraws permission to replay that tool call.
-    calls: Vec<(Value, watch::Sender<()>)>,
     _private: (),
 }
 
@@ -160,6 +158,7 @@ impl HttpTransport {
         let keys = HeaderKeys {
             first: true,
             replacement: None,
+            calls: Vec::new(),
             remaining,
         };
         Self::build(url, login, version, waits, Some(Mutex::new(keys)))
@@ -190,28 +189,28 @@ impl HttpTransport {
             }),
             incoming,
             notified: None,
-            calls: Vec::new(),
             _private: (),
         })
     }
 
     /// Register in send order, before the POST task can be delayed. Retire
     /// completed IDs on the next send, with no history of cancellations.
-    fn track_tool(&mut self, message: &Value) -> Option<watch::Receiver<()>> {
-        if self.shared.header_keys.is_none() || message.get("jsonrpc")?.as_str()? != "2.0" {
+    fn track_tool(&self, message: &Value) -> Option<watch::Receiver<()>> {
+        let mut keys = self.shared.keys()?;
+        if message.get("jsonrpc")?.as_str()? != "2.0" {
             return None;
         }
-        self.calls.retain(|(_, call)| !call.is_closed());
+        keys.calls.retain(|(_, call)| !call.is_closed());
         match message.get("method")?.as_str()? {
             "tools/call" => {
                 let id = message.get("id").filter(|id| id.is_string() || id.is_number())?;
                 let (call, active) = watch::channel(());
-                self.calls.push((id.clone(), call));
+                keys.calls.push((id.clone(), call));
                 Some(active)
             }
             "notifications/cancelled" if message.get("id").is_none() => {
                 let cancelled = message.pointer("/params/requestId")?;
-                self.calls.retain(|(id, _)| id != cancelled);
+                keys.calls.retain(|(id, _)| id != cancelled);
                 None
             }
             _ => None,
@@ -285,7 +284,9 @@ impl McpTransport for HttpTransport {
 
 impl Drop for HttpTransport {
     fn drop(&mut self) {
-        self.calls.clear();
+        if let Some(mut keys) = self.shared.keys() {
+            keys.calls.clear();
+        }
         let Some(handle) = self.shared.handle.clone() else { return };
         if self.shared.session.lock().map(|session| session.is_none()).unwrap_or(true) {
             return;
@@ -301,6 +302,8 @@ struct HeaderKeys {
     first: bool,
     replacement: Option<Secret>,
     remaining: std::vec::IntoIter<Secret>,
+    /// Dropping a sender withdraws permission to replay that tool call.
+    calls: Vec<(Value, watch::Sender<()>)>,
 }
 
 /// The state that `send` and `recv` share.
@@ -331,19 +334,29 @@ impl Shared {
         builder.header(name, selected.expose())
     }
 
-    fn answer(&self, mut value: Value, text: String) -> Result<String, HttpError> {
+    fn answer(&self, mut value: Value, text: String, forward: bool) -> Result<String, HttpError> {
         // The MCP client puts a server's error message into its own errors.
         // Preserve the JSON-RPC code but never forward echoed credentials.
-        if self.header_keys.is_some()
-            && value.get("method").is_none()
-            && let Some(error) = value.get_mut("error")
-        {
+        if self.header_keys.is_none() || value.get("method").is_some() {
+            return Ok(text);
+        }
+        let text = if let Some(error) = value.get_mut("error") {
             let code = error.get("code").and_then(Value::as_i64).ok_or_else(|| HttpError::NotMcp {
                 at: self.info.at.clone(),
                 cause: "invalid JSON-RPC error".to_string(),
             })?;
             *error = serde_json::json!({"code": code, "message": "The server returned an error."});
-            return Ok(value.to_string());
+            value.to_string()
+        } else {
+            text
+        };
+        // The reader routes by ID across all POSTs. A result or error on a
+        // different stream also finishes the call before it can be replayed.
+        if forward
+            && let Some(id) = value.get("id")
+            && let Some(mut keys) = self.keys()
+        {
+            keys.calls.retain(|(pending, _)| pending != id);
         }
         Ok(text)
     }
@@ -862,8 +875,8 @@ fn invalid_recovery_encoding() -> HttpError {
 /// every other answer go to `recv` as they come.
 /// The whole stream is within the answer wait (6.3 rule 8): a server that
 /// sends a byte now and then does not keep it open.
-async fn read_sse(shared: &Arc<Shared>, body: Incoming, want: Option<Value>, strict_utf8: bool) -> Result<Step, HttpError> {
-    match tokio::time::timeout(shared.waits.answer, read_events(shared, body, want, strict_utf8)).await {
+async fn read_sse(shared: &Arc<Shared>, body: Incoming, want: Option<Value>, private_recovery: bool) -> Result<Step, HttpError> {
+    match tokio::time::timeout(shared.waits.answer, read_events(shared, body, want, private_recovery)).await {
         Err(_) => Err(HttpError::Timeout {
             at: shared.info.at.clone(),
         }),
@@ -871,7 +884,7 @@ async fn read_sse(shared: &Arc<Shared>, body: Incoming, want: Option<Value>, str
     }
 }
 
-async fn read_events(shared: &Arc<Shared>, mut body: Incoming, want: Option<Value>, strict_utf8: bool) -> Result<Step, HttpError> {
+async fn read_events(shared: &Arc<Shared>, mut body: Incoming, want: Option<Value>, private_recovery: bool) -> Result<Step, HttpError> {
     let at = shared.info.at.clone();
     let mut reader = SseReader::new();
     loop {
@@ -887,7 +900,7 @@ async fn read_events(shared: &Arc<Shared>, mut body: Incoming, want: Option<Valu
         };
         let Some(data) = frame.data_ref() else { continue };
         let events = reader.push(data);
-        if strict_utf8 && reader.invalid_utf8 {
+        if private_recovery && reader.invalid_utf8 {
             return Err(invalid_recovery_encoding());
         }
         if reader.is_over() {
@@ -912,7 +925,8 @@ async fn read_events(shared: &Arc<Shared>, mut body: Incoming, want: Option<Valu
             let ours = want
                 .as_ref()
                 .is_some_and(|id| value.get("method").is_none() && value.get("id") == Some(id));
-            let event = shared.answer(value, event)?;
+            // Only the matching initialize reply is private to recovery.
+            let event = shared.answer(value, event, !private_recovery || !ours)?;
             if ours {
                 return Ok(Step::Done(Some(event)));
             }
@@ -929,7 +943,7 @@ async fn one_post(
     message: &str,
     is_initialize: bool,
     token: &mut Option<Secret>,
-    strict_utf8: bool,
+    private_recovery: bool,
 ) -> Result<Step, HttpError> {
     let info = &shared.info;
     let at = info.at.clone();
@@ -1003,7 +1017,7 @@ async fn one_post(
                         Err(_) => return Err(HttpError::Timeout { at }),
                         Ok(result) => result?,
                     };
-                let text = if strict_utf8 {
+                let text = if private_recovery {
                     String::from_utf8(body).map_err(|_| invalid_recovery_encoding())?
                 } else {
                     String::from_utf8_lossy(&body).into_owned()
@@ -1020,10 +1034,10 @@ async fn one_post(
                     });
                     Ok(Step::Done(None))
                 } else {
-                    Ok(Step::Done(Some(shared.answer(value, text)?)))
+                    Ok(Step::Done(Some(shared.answer(value, text, !private_recovery)?)))
                 }
             } else if content_type.starts_with("text/event-stream") {
-                read_sse(shared, response.into_body(), want, strict_utf8).await
+                read_sse(shared, response.into_body(), want, private_recovery).await
             } else {
                 Err(HttpError::NotMcp {
                     at,
