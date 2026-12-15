@@ -1106,7 +1106,7 @@ public enum ChatRows {
         return "\(tool) (\(server))"
     }
 
-    private static func verb(_ kind: BNToolKind) -> String {
+    static func verb(_ kind: BNToolKind) -> String {
         switch kind {
         case .read: return "Read"
         case .edit: return "Edited"

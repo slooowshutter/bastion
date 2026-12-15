@@ -194,6 +194,9 @@ struct PhoneAgentCallsSheet: View {
             .accessibilityValue(open ? "Expanded" : "Collapsed")
             .accessibilityIdentifier("calls.row.\(index)")
             if open {
+                if let steps = call.helperSummary {
+                    field(steps.title, text: steps.text, id: "calls.helper")
+                }
                 field("Input", text: call.input, id: "calls.input")
                 field(call.resultTitle, text: call.output, id: "calls.output")
             }
