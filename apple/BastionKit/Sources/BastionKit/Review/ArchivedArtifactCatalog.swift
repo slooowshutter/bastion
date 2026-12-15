@@ -38,6 +38,17 @@ import SwiftUI
         else if !list.incomplete { empty += 1 }
     }
 
+    func results(matching search: ArtifactLibrarySearch) -> [(visit: ArchivedArtifactBrowser, paths: [String], indices: [Int])] {
+        visits.compactMap { visit in
+            guard let paths = visit.list?.paths else { return nil }
+            let source = visit.source
+            let indices = paths.indices.filter { index in
+                search.matches(paths[index], workspace: source.workspace.name, project: source.project.name)
+            }
+            return indices.isEmpty ? nil : (visit, paths, indices)
+        }
+    }
+
     struct Path: Hashable {
         let workspace: String
         let created: UInt64
@@ -73,7 +84,11 @@ struct ArchivedArtifactResults: View {
     var body: some View {
         let copies = catalog.copies(in: saved)
         let missing = catalog.missing(from: copies)
+        let groups = catalog.results(matching: library.search)
         ScrollView {
+            if catalog.pages > 0 {
+                ArtifactLibrarySearchField(library: library, matches: groups.reduce(0) { $0 + $1.indices.count })
+            }
             LazyVStack(alignment: .leading, spacing: 12) {
                 Text(verbatim: "\(catalog.pages) \(catalog.pages == 1 ? "page" : "pages") in \(catalog.visits.count) of \(catalog.sources.count) archived \(catalog.sources.count == 1 ? "workspace" : "workspaces")")
                     .font(.headline)
@@ -84,15 +99,16 @@ struct ArchivedArtifactResults: View {
                     Text("Some files could not be verified and are excluded from these counts.")
                         .foregroundStyle(.secondary)
                 }
-                ForEach(catalog.visits, id: \.source.id) { visit in
+                ForEach(groups, id: \.visit.source.id) { group in
+                    let visit = group.visit
                     let item = visit.source
-                    let paths = visit.list?.paths ?? []
+                    let paths = group.paths
                     VStack(alignment: .leading) {
                         Text(verbatim: item.workspace.name).font(.headline)
                         Text(verbatim: "\(item.project.name) · Archived \(artifactDate(item.workspace.archivedMs))")
                             .font(.callout).foregroundStyle(.secondary)
                     }
-                    ForEach(paths.indices, id: \.self) { i in
+                    ForEach(group.indices, id: \.self) { i in
                         let path = paths[i]
                         let hasCopy = copies.contains(ArchivedArtifactCatalog.key(item, path))
                         Button {

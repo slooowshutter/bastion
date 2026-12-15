@@ -91,6 +91,7 @@ import Foundation
     let access: SavedArtifactAccess?
     private let current: @MainActor () -> Bool
     @Published private(set) var list: SavedArtifactList?
+    @Published private(set) var search = ArtifactLibrarySearch()
     @Published private(set) var browsing = false
     @Published private(set) var showingArchives = false
     @Published private(set) var archive: ArchivedArtifactBrowser?
@@ -112,8 +113,15 @@ import Foundation
         return selection.valid(access)
     }
 
+    func filter(_ text: String, visit: UUID) {
+        guard visit == search.visit, active, !busy, selection == nil, archive == nil, list != nil,
+              browsing || (showingArchives && catalog != nil) else { return }
+        search.update(text)
+    }
+
     func dismiss() {
         cancel()
+        search = ArtifactLibrarySearch()
         list = nil
         browsing = false
         showingArchives = false
@@ -178,7 +186,9 @@ import Foundation
               let access, let catalog, catalog.id == id, catalog.visits.contains(where: { $0 === visit }),
               catalog.matches(access.archives()), visit.current, let names = visit.list,
               names.generation == list?.generation, names.paths.indices.contains(index),
-              names.paths[index].utf8.elementsEqual(path.utf8) else { return }
+              names.paths[index].utf8.elementsEqual(path.utf8),
+              search.matches(path, workspace: visit.source.workspace.name, project: visit.source.project.name)
+        else { return }
         archive = visit
         reader.enter(visit, selected: index)
     }
@@ -219,7 +229,13 @@ import Foundation
 
     func choose(_ entry: SavedArtifactList.Entry, reader: WorkspaceArtifactReader) {
         guard browsing, selection == nil, !busy, active, let list, let access,
-              let space = access.lookup(entry), reader.path == nil else { return }
+              let space = access.lookup(entry), reader.atList, reader.active,
+              search.matches(entry.path, workspace: space.name) else { return }
+        do { try list.check(entry, in: space) }
+        catch {
+            message = SavedArtifactList.changed.message
+            return
+        }
         let choice = Choice(item: entry, space: space, list: list)
         selection = choice
         message = nil
