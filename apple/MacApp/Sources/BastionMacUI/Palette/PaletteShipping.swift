@@ -73,13 +73,14 @@ private struct PaletteShipping: Equatable {
 }
 
 extension PaletteController {
-    func shippingItems() -> [PaletteItem] {
-        guard step.isRoot, text.hasPrefix(">"), let card, let owner, owner.palette === self,
+    func shippingItems(suggested: (@MainActor () -> Bool)? = nil) -> [PaletteItem] {
+        guard (suggested == nil ? step.isRoot && text.hasPrefix(">") : !step.isRoot),
+              let card, let owner, owner.palette === self,
               let board = owner.dashboard, !board.model.isFixture, let app = board.model.registeredApp(),
               let dock = app.host as? DockAppHost, dock.controller === owner,
               owner.work === app.work, owner.review === app.review, owner.chat === app.chat else { return [] }
-        let words = Self.words(String(text.dropFirst()))
-        guard !words.isEmpty else { return [] }
+        let words = Self.words(suggested == nil ? String(text.dropFirst()) : text)
+        guard suggested != nil || !words.isEmpty else { return [] }
         let matches = PaletteShipping.rows(in: app).enumerated().compactMap { offset, row in
             PaletteMatch.fuzzy(words, PaletteMatch.letters("\(row.title) \(row.detail) \(row.machine)")).map { (row, $0, offset) }
         }.sorted { a, b in a.1.score != b.1.score ? a.1.score > b.1.score : a.2 < b.2 }
@@ -110,11 +111,11 @@ extension PaletteController {
                       (dock.workShell.view.list as? WorkPanelView)?.sidebar.workspaceVisit == sidebar,
                       !owner.root.hasSheet, !app.anySheetOpen(), owner.window?.attachedSheet == nil, NSApp.modalWindow == nil,
                       owner.dock.draggedPanel == nil, owner.dock.renaming == nil else { return false }
-                return result.current(in: app)
+                return suggested?() != false && result.current(in: app)
             }
             let available: @MainActor () -> Bool = { [weak self, weak owner, weak card] in
                 guard let self, let card, let window = card.window, owner?.window === window, self.card === card,
-                      self.step.isRoot, self.text.utf8.elementsEqual(card.field.stringValue.utf8), card.field.isEnabled,
+                      self.step.isRoot == (suggested == nil), self.text.utf8.elementsEqual(card.field.stringValue.utf8), card.field.isEnabled,
                       !card.field.isHiddenOrHasHiddenAncestor, !card.list.isHiddenOrHasHiddenAncestor,
                       !card.scroll.visibleRect.isEmpty, !PageCover.isCovered(card.scroll), let responder = window.firstResponder,
                       (responder as? NSTextView)?.delegate === card.field || (responder as? NSView)?.isDescendant(of: card) == true
@@ -124,7 +125,7 @@ extension PaletteController {
             return PaletteItem(
                 key: id, label: result.title, hits: hit.hits.filter { $0 < end },
                 detail: result.detail, detailHits: hit.hits.filter { $0 > end && $0 <= end + result.detail.count }.map { $0 - end - 1 },
-                group: "Review", glyph: .content(.workspace), aside: .text(result.machine),
+                group: suggested == nil ? "Review" : "Suggested", glyph: .content(.workspace), aside: .text(result.machine),
                 run: { [weak self, weak owner, weak card] in
                     guard let self, let owner, let card, let window = card.window, self.card === card else { return }
                     owner.root.layoutSubtreeIfNeeded()
