@@ -152,7 +152,7 @@ struct DashboardWorkspaceBreakdown: View {
                     if let model {
                         Text(verbatim: model).multilineTextAlignment(.leading)
                     }
-                    Text(verbatim: "Cost \(cost(row.cost)) · Tokens \(UsageBoard.tokensText(row.tokens)) · \(ChatRows.duration(row.durationMs))")
+                    Text(verbatim: "Cost \(cost(row.cost)) · Tokens \(UsageBoard.tokensText(row.tokens)) · \(WorkspaceBreakdown.groupedDuration(row.durationMs, exact: false) ?? "Duration unavailable")")
                         .monospacedDigit().multilineTextAlignment(.leading)
                     split(input: row.input, output: row.output)
                     bar(row, measure: measure)
