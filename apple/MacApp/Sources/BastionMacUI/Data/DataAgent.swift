@@ -159,11 +159,9 @@ final class DataAgentProposal: Identifiable {
             guard let result = model.console, model.stoppedQuery == nil, model.consoleStatement?.matchesDocument(model.sql) == true
             else { throw DataAgentError.changed }
             render = { try DataAgentFile(result: result, selected: nil) }
-        case .structure:
+        case .structure, .sql:
             guard source.kind == .sqlite, let table = model.currentStructure else { throw DataAgentError.definition }
             render = { try DataAgentFile(definition: table.definition, kind: table.object.kind) }
-        case .sql:
-            throw DataAgentError.definition
         }
         guard let chat = model.attachmentChat(), let target = chat.dataTarget(), target.chat.hostID == model.hostID,
               target.chat.workspaceID == model.workspaceID, let link = chat.connection(model.hostID)
