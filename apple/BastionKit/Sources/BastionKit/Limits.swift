@@ -66,6 +66,8 @@ public enum Limits {
     /// most this many. Older events come with `read_events`
     /// (`SESSION_REPLAY_TURNS` of CONTRACTS-3.md section 12).
     public static let sessionReplayTurns = 20
+    /// Encoded events per page, except a single larger event (READ_EVENTS_MAX_BYTES, CONTRACTS-3 §12).
+    public static let readEventsMaxBytes = 786_432
     /// The data of one `upload_attachment`, in bytes (512 KiB,
     /// `UPLOAD_CHUNK_MAX_BYTES` of CONTRACTS-3.md section 12).
     public static let uploadChunkMaxBytes = 524_288

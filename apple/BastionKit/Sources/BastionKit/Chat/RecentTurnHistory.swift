@@ -20,7 +20,7 @@ public struct RecentTurnHistory: Sendable {
               page.target.unknownFields.data.isEmpty,
               page.target.workspaceID.utf8.elementsEqual(target.workspaceID.utf8),
               page.target.chatID.utf8.elementsEqual(target.chatID.utf8),
-              page.firstSeq > 0, page.firstSeq <= target.throughSeq else { return nil }
+              RecentToolHistory.validPage(first: page.firstSeq, through: target.throughSeq) else { return nil }
         var previousSeq = page.firstSeq - 1
         var earliest = target.chatCreatedMs
         for turn in page.turns {
