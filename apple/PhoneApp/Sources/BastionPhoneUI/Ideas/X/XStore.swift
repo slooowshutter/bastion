@@ -685,7 +685,7 @@ final class XStore {
         latestBuild = start.askID
         let owner = hostVersion
         let version = buildVersion
-        let machine = retrying ? host.retryMachine?() : nil
+        let machine = host.retryMachine?()
         let ticket = UUID()
         if !start.ideaID.isEmpty { startingIdeas[ticket] = start.ideaID }
         defer { if owner == hostVersion && !start.ideaID.isEmpty { startingIdeas[ticket] = nil } }
@@ -700,8 +700,10 @@ final class XStore {
             }
             asks.removeAll { $0.askID == ask.askID }
             asks.insert(ask, at: 0)
-            defaults.set(start.projectID, forKey: Self.lastProject)
-            defaults.set(start.agent, forKey: Self.lastAgent)
+            if machine == host.retryMachine?(), let keys = buildKeys(on: machine) {
+                defaults.set(start.projectID, forKey: keys.project)
+                defaults.set(start.agent, forKey: keys.agent)
+            }
             return ask
         case .error(let error)?:
             ideasLog.error("start_build refused: \(error.message, privacy: .public)")
@@ -714,9 +716,11 @@ final class XStore {
     /// The projects and agents of the ideas host, the last used first.
     var buildChoices: BuildItChoices {
         let work = host.work()
+        let keys = buildKeys(on: host.retryMachine?())
         var choices = BuildItChoices.of(
-            work, host: host.name(), ready: host.isReady(), lastProject: defaults.string(forKey: Self.lastProject),
-            lastAgent: defaults.string(forKey: Self.lastAgent))
+            work, host: host.name(), ready: host.isReady(),
+            lastProject: keys.flatMap { defaults.string(forKey: $0.project) },
+            lastAgent: keys.flatMap { defaults.string(forKey: $0.agent) })
         choices.version = buildVersion
         if !olderHost {
             choices.sourceProjects = work.projects
@@ -727,6 +731,16 @@ final class XStore {
 
     nonisolated static let lastProject = "build.lastProject"
     nonisolated static let lastAgent = "build.lastAgent"
+
+    // A pairing record can be reused. Only the verified Mac ID survives reconnects.
+    private func buildKeys(on machine: PhoneMachineLink.ID?) -> (project: String, agent: String)? {
+        guard host.retryMachine != nil else { return (Self.lastProject, Self.lastAgent) }
+        guard host.isReady(), let machine, let recordID, !recordID.isEmpty,
+              machine.source.recordID.utf8.elementsEqual(recordID.utf8),
+              machine.epoch != nil, BastionID.isValid(machine.source.hostID) else { return nil }
+        let suffix = "." + machine.source.hostID
+        return (Self.lastProject + suffix, Self.lastAgent + suffix)
+    }
 
     // MARK: A3127 Try again
 
