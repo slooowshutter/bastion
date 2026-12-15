@@ -35,6 +35,8 @@ struct PhoneMachineDetails: View {
         let agent: String
         let state: PhoneAgentState
         let target: PhoneAgentDetails.Target?
+        // The same idle session can fail again while its inspector is open.
+        let failure: BNChatTurnOutcome?
 
         var line: String { agent + " · " + state.spoken }
     }
@@ -71,23 +73,41 @@ struct PhoneMachineDetails: View {
         var readings: [PhoneAgentDetails.Target: Reading] = [:]
         activity = rows.flatMap { row -> [Activity] in
             guard row.menu?.ready == true else { return [] }
-            let candidates = agents?.agents(row) ?? []
+            let candidates = Dictionary(grouping: agents?.agents(row) ?? [], by: \.chat.id)
+            func current(_ id: String) -> PhoneAgentDetails.Agent? {
+                guard let matches = candidates[id], matches.count == 1, let agent = matches.first,
+                      agent.chat.id.utf8.elementsEqual(id.utf8), agent.target.connection == live.id.source.connection,
+                      agent.target.generation == live.id.source.generation, agent.target.epoch == live.id.epoch,
+                      agent.target.pairing.utf8.elementsEqual(live.id.source.hostID.utf8) else { return nil }
+                return agent
+            }
             return row.chats.compactMap { chat in
-                guard chat.state == .working || chat.state == .needsYou,
+                let state = chat.displayState
+                guard state == .working || state == .needsYou || state == .failed,
                       PhoneRoot.canOpenAgent(row, chatID: chat.id, in: [live.host]) else { return nil }
                 let space = row.workspace.name
-                let title = space == chat.title ? space : space + " · " + chat.title
-                let agent = candidates.first {
-                    $0.chat.id.utf8.elementsEqual(chat.id.utf8) && $0.chat.state == chat.state
-                        && $0.target.connection == live.id.source.connection && $0.target.generation == live.id.source.generation
-                        && $0.target.epoch == live.id.epoch && $0.target.pairing.utf8.elementsEqual(live.id.source.hostID.utf8)
+                var title = space == chat.title ? space : space + " · " + chat.title
+                var agent = current(chat.id)
+                if agent?.chat.state != chat.state { agent = nil }
+                if !chat.parentID.isEmpty {
+                    if let parent = current(chat.parentID), parent.target.chat == agent?.target.parent {
+                        title += " · Started by " + parent.chat.title
+                    } else {
+                        agent = nil
+                    }
+                }
+                let failure = state == .failed ? chat.outcome : nil
+                if state == .failed {
+                    guard let agent, let failure, failure.status == .failed, agent.lastTurn == failure,
+                          agent.target.start == nil, chat.failureSetAside != true else { return nil }
                 }
                 if let agent {
                     let model = models[agent.id].flatMap { $0 == "Unavailable" ? nil : $0 }
-                    let start = chat.state == .working && agent.isWorking ? agent.turnStarted : nil
+                    let start = state == .working && agent.isWorking ? agent.turnStarted : nil
                     if model != nil || start != nil { readings[agent.target] = (model, start) }
                 }
-                return Activity(id: chat.id, title: title, agent: chat.agent, state: chat.state, target: agent?.target)
+                return Activity(id: chat.id, title: title, agent: chat.agent, state: state,
+                                target: agent?.target, failure: failure)
             }
         }
         self.readings = readings
@@ -114,7 +134,7 @@ struct PhoneMachineDetails: View {
                 .accessibilityAddTraits(.isHeader)
                 .accessibilityIdentifier("machines.details.\(recordID).title")
             if activity.isEmpty {
-                Text("No working or waiting chats to show.")
+                Text("No working, waiting or failed chats to show.")
                     .foregroundStyle(C.soft)
             }
             ForEach(activity) { item in
