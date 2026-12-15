@@ -670,6 +670,7 @@ struct NeedsYouScreen: View {
     var actions = NeedsYouActions.none
     var answers: NeedsYouAnswers?
     var failedStarts: NeedsYouFailedStarts?
+    var failedTurns: NeedsYouFailedTurns?
     var approvalSource: LocalNotifier?
     var review: NeedsYouSteps.Review?
     var inspector: NeedsYouSteps.Inspector?
@@ -688,11 +689,12 @@ struct NeedsYouScreen: View {
 
     var body: some View {
         let starts = phase == .active && noting == nil ? failedStarts?.starts ?? [] : []
-        let matches = filter.apply(to: values, failedStarts: starts)
+        let turns = phase == .active && noting == nil ? failedTurns?.items ?? [] : []
+        let matches = filter.apply(to: values, failedStarts: starts, failedTurns: turns)
         let source = phase == .active && noting == nil ? approvalSource : nil
         let stopped = source.flatMap { review == nil ? nil : NeedsYouSteps.current(in: $0.model) }
         VStack(spacing: 0) {
-            NeedsYouHead(values: values, shipping: matches.visible.shippingCount)
+            NeedsYouHead(values: values, shipping: matches.visible.shippingCount, failures: turns.count)
                 .overlay(alignment: .bottom) { PhoneHairline().opacity(moved ? 1 : 0) }
             if let answers, response == nil, let model = source?.model, let id = answers.confirmedTest(in: model) {
                 NeedsYouResponse.testAnswer(answers, id: id)
@@ -716,7 +718,7 @@ struct NeedsYouScreen: View {
                             }
                         }
                         .padding(PhoneTheme.Metric.side)
-                    } else if values.isEmpty && starts.isEmpty {
+                    } else if values.isEmpty && starts.isEmpty && turns.isEmpty {
                         NothingWaits()
                     } else if matches.isEmpty {
                         Text("No items match these filters.")
@@ -726,7 +728,7 @@ struct NeedsYouScreen: View {
                             .padding(.top, N.emptyTop)
                             .accessibilityIdentifier("needsYou.filteredEmpty")
                     }
-                    groups(matches.visible, starts: matches.failedStarts)
+                    groups(matches.visible, starts: matches.failedStarts, turns: matches.failedTurns)
                     if let source {
                         NeedsYouDoneToday(model: source.model, filter: filter)
                     }
@@ -743,7 +745,7 @@ struct NeedsYouScreen: View {
             .contentMargins(.bottom, W.listBottom, for: .scrollContent)
             .coordinateSpace(name: Self.space)
             .onPreferenceChange(ListOffsetKey.self) { moved = $0 < -PhoneTheme.Metric.moved }
-            if !values.isEmpty || !starts.isEmpty || filter.isActive {
+            if !values.isEmpty || !starts.isEmpty || !turns.isEmpty || filter.isActive {
                 NeedsYouFilterBar(filter: $filter, matches: matches)
             }
         }
@@ -777,8 +779,8 @@ struct NeedsYouScreen: View {
         .accessibilityIdentifier("screen.needsYou")
     }
 
-    @ViewBuilder private func groups(_ values: NeedsYouValues, starts: [PhoneHomeFailedStart]) -> some View {
-        let heads = [!values.asks.isEmpty, !values.tests.isEmpty, !values.setups.isEmpty, !starts.isEmpty]
+    @ViewBuilder private func groups(_ values: NeedsYouValues, starts: [PhoneHomeFailedStart], turns: [NeedsYouFailedTurns.Item]) -> some View {
+        let heads = [!values.asks.isEmpty, !values.tests.isEmpty, !values.setups.isEmpty, !starts.isEmpty, !turns.isEmpty]
         let chief = !values.chief.isEmpty
         if chief {
             NeedsYouChiefHead(count: values.chief.count)
@@ -828,8 +830,21 @@ struct NeedsYouScreen: View {
             .id(retryVisit)
             .padding(.horizontal, PhoneTheme.Metric.side)
         }
+        if let failedTurns, !turns.isEmpty {
+            WorkspaceGroupHead(title: "Failed turns", count: turns.count, first: !chief && !heads[0] && starts.isEmpty)
+            ForEach(Array(turns.enumerated()), id: \.element.id) { index, item in
+                Button { [retryVisit, filter] in
+                    guard phase == .active, noting == nil, self.retryVisit == retryVisit, self.filter == filter else { return }
+                    failedTurns.open(item)
+                } label: { NeedsYouFailedTurnRow(item: item) }
+                .buttonStyle(PhoneCardRowStyle(first: index == 0, last: index == turns.count - 1))
+                .accessibilityHint("Opens the agent to review this failure")
+                .accessibilityIdentifier("needsYou.failedTurn.\(item.agent.id.recordID).\(item.agent.id.chatID)")
+            }
+        }
+        let firstWork = !chief && !heads[0] && starts.isEmpty && turns.isEmpty
         if heads[1] {
-            WorkspaceGroupHead(title: "To test", count: values.tests.count, first: !chief && !heads[0] && starts.isEmpty)
+            WorkspaceGroupHead(title: "To test", count: values.tests.count, first: firstWork)
             VStack(spacing: N.cardGap) {
                 ForEach(values.tests) { test in
                     TestCard(
@@ -841,7 +856,7 @@ struct NeedsYouScreen: View {
             }
         }
         if heads[2] {
-            WorkspaceGroupHead(title: "To do", count: values.setups.count, first: !chief && !heads[0] && !heads[1] && starts.isEmpty)
+            WorkspaceGroupHead(title: "To do", count: values.setups.count, first: firstWork && !heads[1])
             ForEach(Array(values.setups.enumerated()), id: \.element.id) { place, setup in
                 Button { actions.openSetup(setup) } label: { SetupRow(setup: setup, manyMachines: values.manyMachines) }
                     .buttonStyle(PhoneCardRowStyle(first: place == 0, last: place == values.setups.count - 1, inset: W.rowDot + W.rowDotGap))
@@ -920,6 +935,7 @@ extension NeedsYouScreen {
 private struct NeedsYouHead: View {
     var values: NeedsYouValues
     let shipping: Int
+    let failures: Int
 
     @Environment(\.dynamicTypeSize) private var setting
 
@@ -947,7 +963,7 @@ private struct NeedsYouHead: View {
                 summary
                     .phoneFont(W.orgMetaSize)
                     .accessibilityElement(children: .ignore)
-                    .accessibilityLabel(values.stale ? values.summary + " · " + NeedsYouValues.notUpToDate : values.summary)
+                    .accessibilityLabel(values.stale ? summaryText + " · " + NeedsYouValues.notUpToDate : summaryText)
                     .accessibilityIdentifier("needsYou.summary")
                 if shipping > 0 {
                     Text("\(shipping) ready to ship")
@@ -962,6 +978,11 @@ private struct NeedsYouHead: View {
         }
         .padding(.horizontal, PhoneTheme.Metric.side)
         .frame(minHeight: W.headHeight)
+    }
+
+    private var summaryText: String {
+        guard values.isEmpty, failures > 0 else { return values.summary }
+        return failures == 1 ? "1 failed turn" : "\(failures) failed turns"
     }
 
     /// Chief's items in the accent, the agents stopped in orange, what can
@@ -986,7 +1007,8 @@ private struct NeedsYouHead: View {
     /// The parts, never empty: "Not up to date" goes after the last part of
     /// what can wait, or alone.
     private var parts: [Text] {
-        var texts = values.summaryParts.map { part in
+        let parts = values.isEmpty && failures > 0 ? [NeedsYouSummaryPart(text: summaryText, tone: .quiet)] : values.summaryParts
+        var texts = parts.map { part in
             switch part.tone {
             case .chief: Text(part.text).foregroundColor(C.accent)
             case .stopped: Text(part.text).foregroundColor(C.orange)

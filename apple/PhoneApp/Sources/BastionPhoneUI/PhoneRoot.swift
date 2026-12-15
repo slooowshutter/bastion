@@ -1023,13 +1023,21 @@ struct PhoneLiveRoot: View {
                 projects: PhoneRoot.dashboardProjects(model.hosts), hosts: model.hosts,
                 attention: PhoneHomeNeedsChat.live(rows, model: model), shippingTargets: shipping)
         }
+        func inspectFailure(_ target: PhoneAgentDetails.Target) {
+            opening.cancel()
+            showing = .needsAgent(target)
+        }
         func failedStarts() -> NeedsYouFailedStarts? {
-            guard canReviewFailedStarts, !model.previousStarts.isEmpty || model.watchedRetry() != nil else { return nil }
+            guard canReviewAgentFailures, !model.previousStarts.isEmpty || model.watchedRetry() != nil else { return nil }
             return NeedsYouFailedStarts(home: homeValues(), controls: agentControls, answers: answers,
-                                        available: { canReviewFailedStarts }) { target in
-                opening.cancel()
-                showing = .needsAgent(target)
-            }
+                                        available: { canReviewAgentFailures }, inspect: inspectFailure)
+        }
+        func failedTurns() -> NeedsYouFailedTurns? {
+            guard canReviewAgentFailures, rows.contains(where: { $0.chats.contains { $0.failureSetAside == false } })
+            else { return nil }
+            let route = PhoneAgentApproval.Route(notifier: notifier) { canReviewAgentFailures }
+            return NeedsYouFailedTurns(home: homeValues(), controls: agentControls, answers: answers,
+                                       route: route, inspect: inspectFailure)
         }
         func machineAgents(_ sheet: PhoneRootSheet) -> PhoneMachineAgents {
             let approval = PhoneAgentApproval.Route(notifier: notifier) {
@@ -1172,6 +1180,7 @@ struct PhoneLiveRoot: View {
                 NavigationStack(path: $needsPath) {
                     NeedsYouScreen(
                         values: needs, actions: needsActions(shipping), answers: answers, failedStarts: failedStarts(),
+                        failedTurns: failedTurns(),
                         approvalSource: tab == .needsYou && loaded && needsPath.isEmpty && !drawerOpen && showing == nil
                             && ideaFlow.sheet == nil && ideaFlow.viewing == nil ? notifier : nil,
                         review: { ref, workspaceID in
@@ -1769,7 +1778,7 @@ struct PhoneLiveRoot: View {
         needsListVisible && testAnswerUncovered
     }
 
-    private var canReviewFailedStarts: Bool {
+    private var canReviewAgentFailures: Bool {
         canConfirmTestAnswer && !opening.pending && !homeStart.busy && !ideaUnavailable
             && archiveUndo.failure == nil && archiveUndo.restoring == nil && railRestoring == nil
             && model.answersOnTheirWay.isEmpty && answers.state.sending.isEmpty && answers.state.chiefSending.isEmpty

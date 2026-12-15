@@ -20,7 +20,9 @@ struct NeedsYouFilter: Equatable, Sendable {
         let counts: [Kind: Int]
         let failedStarts: [PhoneHomeFailedStart]
 
-        var isEmpty: Bool { visible.isEmpty && failedStarts.isEmpty }
+        let failedTurns: [NeedsYouFailedTurns.Item]
+
+        var isEmpty: Bool { visible.isEmpty && failedStarts.isEmpty && failedTurns.isEmpty }
     }
 
     var kind = Kind.all
@@ -35,7 +37,8 @@ struct NeedsYouFilter: Equatable, Sendable {
 
     /// Keep every Mac available, then offer the projects on the chosen Mac.
     /// A vanished selection stays empty until the user changes it.
-    func apply(to values: NeedsYouValues, failedStarts: [PhoneHomeFailedStart] = []) -> Matches {
+    func apply(to values: NeedsYouValues, failedStarts: [PhoneHomeFailedStart] = [],
+               failedTurns: [NeedsYouFailedTurns.Item] = []) -> Matches {
         var names: [String: String] = [:]
         var projects: [NeedsYouProject.ID: PhoneProject] = [:]
         var counts: [Kind: Int] = [:]
@@ -63,15 +66,16 @@ struct NeedsYouFilter: Equatable, Sendable {
         visible.proposals = values.proposals.filter { include($0.id.recordID, $0.id.workspaceID, $0.row.workspace.machine, .do) }
         visible.reviews = values.reviews.filter { include($0.id.recordID, $0.id.workspaceID, $0.row.workspace.machine, .do) }
 
-        // A retry is a decision in this list, never a waiting question or a badge entry.
-        let starts = failedStarts.filter { start in
-            let row = start.agent.row
+        // A failure is a decision in this list, never a waiting question or a badge entry.
+        func includeFailure(_ row: PhoneDrawerRow) -> Bool {
             if let project = values.projects[PhoneGitKey(recordID: row.recordID, workspaceID: row.workspace.id)] {
                 guard project.recordID == row.recordID, project.projectID == row.projectID else { return false }
             }
             return include(row.recordID, row.workspace.id, row.workspace.machine, .decide)
         }
-        if !failedStarts.isEmpty && names.count > 1 { visible.manyMachines = true }
+        let starts = failedStarts.filter { includeFailure($0.agent.row) }
+        let turns = failedTurns.filter { includeFailure($0.agent.row) }
+        if (!failedStarts.isEmpty || !failedTurns.isEmpty) && names.count > 1 { visible.manyMachines = true }
 
         // Tie-break equal names by record, independent of the order of the items.
         let byName = Dictionary(grouping: names.keys, by: { names[$0, default: "Mac"] })
@@ -82,7 +86,7 @@ struct NeedsYouFilter: Equatable, Sendable {
             }
         }
         return Matches(visible: visible, machines: machines, projects: NeedsYouProject.options(projects, machines: machines),
-                       counts: counts, failedStarts: starts)
+                       counts: counts, failedStarts: starts, failedTurns: turns)
     }
 }
 
