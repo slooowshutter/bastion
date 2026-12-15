@@ -19,6 +19,7 @@ import SwiftUI
     private(set) var task: Task<Void, Never>?
     private(set) var listing: WorkspaceArtifact.Listing?
     private(set) var path: String?
+    private(set) var referenceUnavailable = false
     @Published private(set) var phase: Phase = .idle
 
     init(window: RGB, list: @escaping @MainActor () async throws -> WorkspaceArtifact.Listing,
@@ -93,8 +94,9 @@ import SwiftUI
         phase = listPhase
     }
 
-    func load() {
+    func load(opening requested: String? = nil) {
         guard path == nil, task == nil, archive != nil || list != nil else { return }
+        referenceUnavailable = false
         listing = nil
         perform(.listing, { [archive, list] in
             if let archive { return try await archive.load() }
@@ -107,6 +109,16 @@ import SwiftUI
             }
             reader.listing = result
             reader.phase = .pages
+            guard let requested, reader.archive == nil else { return }
+            // Swift considers some different file names equal. An ambiguous
+            // match still lets the owner choose explicitly from the list.
+            let matches = result.paths.indices.filter { result.paths[$0] == requested }
+            guard !result.incomplete, matches.count == 1, let index = matches.first,
+                  result.paths[index].utf8.elementsEqual(requested.utf8) else {
+                reader.referenceUnavailable = true
+                return
+            }
+            reader.select(index, path: requested)
         }
     }
 
@@ -198,6 +210,14 @@ import SwiftUI
 /// invalidates current when the visit is replaced, covered or dismissed.
 @MainActor public struct WorkspaceArtifactsView: View {
     private let workspaceName: String
+    private var requestedPath: String?
+
+    /// Use only for a visit opened by an explicit click on a chat reference.
+    public func openFromChat(_ path: String?) -> Self {
+        var copy = self
+        copy.requestedPath = path
+        return copy
+    }
     private let window: RGB
     private let current: @MainActor () -> Bool
     private let close: @MainActor () -> Void
@@ -320,7 +340,7 @@ import SwiftUI
             focused = true
             spoken = true
             if active, case .idle = reader.phase {
-                if reader.libraryOnly { library.open() } else { reader.load() }
+                if reader.libraryOnly { library.open() } else { reader.load(opening: requestedPath) }
             }
         }
         .onChange(of: active) { _, value in
@@ -366,6 +386,11 @@ import SwiftUI
     private func pages(_ listing: WorkspaceArtifact.Listing) -> some View {
         ScrollView {
             LazyVStack(alignment: .leading) {
+                if reader.referenceUnavailable && library.archive == nil {
+                    Text("The page named in the chat couldn’t be verified. Choose a page from this workspace.")
+                        .foregroundStyle(.secondary)
+                        .accessibilityIdentifier("artifacts.reference.unavailable")
+                }
                 if let source = library.archive?.source {
                     Text(verbatim: source.project.name).font(.headline)
                     Text("Archived \(artifactDate(source.workspace.archivedMs))").font(.footnote).foregroundStyle(.secondary)

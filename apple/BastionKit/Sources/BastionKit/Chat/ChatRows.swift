@@ -1403,6 +1403,34 @@ public enum ChatTextBlock: Equatable, Sendable {
     case rule
 }
 
+extension WorkspaceArtifact {
+    /// These are candidate names only. A click must still verify the current
+    /// chat and find the exact path in a fresh listing of the same workspace.
+    public static func references(in reply: String) -> [String] {
+        guard reply.contains(directory) else { return [] }
+        var seen = Set<Data>()
+        return ChatMarkdown.blocks(reply, fileReferences: true, assistant: true)
+            .flatMap { references(in: $0) }
+            .filter { seen.insert(Data($0.utf8)).inserted }
+    }
+
+    public static func references(in block: ChatTextBlock) -> [String] {
+        let runs: [InlineRun]
+        switch block {
+        case .paragraph(let items), .heading(_, let items), .listItem(_, _, let items): runs = items
+        case .quote, .code, .table, .rule: return []
+        }
+        var seen = Set<Data>()
+        return runs.compactMap { run in
+            guard run.link == nil, !run.style.contains(.strike),
+                  let path = run.fileReference ?? (run.style.contains(.code) ? run.text : nil),
+                  accepts(path: path), !path.contains(where: { "%?#".contains($0) }),
+                  seen.insert(Data(path.utf8)).inserted else { return nil }
+            return path
+        }
+    }
+}
+
 public enum ChatMarkdown {
     /// The blocks of a markdown text, in order. It never fails, and a text
     /// that is not only white space never gives an empty list: a text that
