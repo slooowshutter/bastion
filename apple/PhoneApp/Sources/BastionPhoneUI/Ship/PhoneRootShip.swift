@@ -48,7 +48,8 @@ extension PhoneRoot {
         let unknown = PhoneShip.summary(git: nil, stage: nil)
         guard PhoneShip.target(on: model.hosts, key) != nil, model.connection(ofRecord: key.recordID) != nil else { return unknown }
         let progress = host.work.progress[key.workspaceID].flatMap { $0.workspaceID == key.workspaceID ? $0 : nil }
-        guard model.gitWatchers[key] != nil, let watch = model.gits[key], watch.ended == nil, let git = watch.state
+        // The first render precedes watchGit. Only the cache participates in observation.
+        guard let watch = model.gits[key], model.gitWatchers[key] != nil, watch.ended == nil, let git = watch.state
         else { return PhoneShip.summary(git: nil, stage: progress?.stage) }
         guard !git.branch.isEmpty, git.branch.utf8.elementsEqual(space.branch.utf8) else { return unknown }
         if git.hasPullRequest {
