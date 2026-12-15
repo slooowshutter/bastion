@@ -280,7 +280,7 @@ extension PaletteController {
             else { configureLocalSetting(&item, page: page, row: row) }
             all.append((item, match.score, all.count))
         }
-        for (item, score) in chatSendCommands(in: rows, matching: query) {
+        for (item, score) in chatSettingCommands(in: rows, matching: query) {
             all.append((item, score, all.count))
         }
         if let (item, score) = notificationSoundCommand(in: rows, matching: query) {

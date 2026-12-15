@@ -142,6 +142,7 @@ final class ChatSettings: ObservableObject {
     private var values: [String: String] = [:]
     // Changing a send preference and then restoring it still retires an open picker.
     private(set) var sendRevision = UUID()
+    private(set) var modelRevision = UUID()
     /// The models of the agents of the first connected machine. `nil`: no machine is connected.
     private(set) var modelCatalog: [NewChatModel]?
     /// The efforts of Claude Code's list on that machine.
@@ -152,6 +153,7 @@ final class ChatSettings: ObservableObject {
     func setModelCatalog(_ choices: [NewChatModel]?, efforts: [String] = []) {
         guard modelCatalog != choices || effortCatalog != efforts else { return }
         objectWillChange.send()
+        modelRevision = UUID()
         modelCatalog = choices
         effortCatalog = efforts
     }
@@ -263,6 +265,7 @@ final class ChatSettings: ObservableObject {
         guard value != self.value(of: setting) else { return true }
         objectWillChange.send()
         if setting == .send || setting == .whileWorking { sendRevision = UUID() }
+        if setting.isHostList { modelRevision = UUID() }
         values[setting.id] = value
         switch setting.control {
         case .toggle: defaults.set(value == "true", forKey: setting.key)

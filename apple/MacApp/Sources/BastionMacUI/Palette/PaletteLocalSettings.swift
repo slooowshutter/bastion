@@ -33,21 +33,45 @@ final class LocalSettingPreview {
 }
 
 extension PaletteController {
+    private func activePicker(_ owner: DockWindowController, _ window: NSWindow, _ card: PaletteCardView) -> Bool {
+        guard self.owner === owner, owner.palette === self,
+              self.card === card, owner.window === window, card.window === window, window.contentView === owner.root,
+              !window.isMiniaturized, !owner.root.hasSheet, window.attachedSheet == nil, NSApp.modalWindow == nil,
+              card.field.isEnabled, !card.field.isHiddenOrHasHiddenAncestor, !card.list.isHiddenOrHasHiddenAncestor,
+              card.field.stringValue.utf8.elementsEqual(text.utf8), !PageCover.isCovered(card.scroll),
+              let responder = window.firstResponder else { return false }
+        return (responder as? NSTextView)?.delegate === card.field || (responder as? NSView)?.isDescendant(of: card) == true
+    }
+
     // The Settings rows remain navigation links. These actions change their values here.
-    func chatSendCommands(in rows: [(page: SettingsPage, row: SettingsPage.Row)], matching query: String) -> [(PaletteItem, Double)] {
+    func chatSettingCommands(in rows: [(page: SettingsPage, row: SettingsPage.Row)], matching query: String) -> [(PaletteItem, Double)] {
         guard let model = pageModel else { return [] }
-        let actions = [(ChatSetting.send, "Chat: Change send key…"), (ChatSetting.whileWorking, "Chat: Change steering or queueing…")]
+        let actions = [(ChatSetting.send, "Chat: Change send key…"), (ChatSetting.whileWorking, "Chat: Change steering or queueing…"),
+                       (ChatSetting.model, "Chat: Change new chat model…"), (ChatSetting.effort, "Chat: Change new chat effort…")]
         return actions.compactMap { field, title in
             guard let match = PaletteMatch.fuzzy(query, title) else { return nil }
             let registered = rows.filter { $0.page.id == .chat && $0.row.id == field.id }
-            guard registered.count == 1, let (page, row) = registered.first, row == field.row,
-                  let store = page.store(model) as? ChatSettings else { return nil }
+            guard registered.count == 1, let (page, row) = registered.first,
+                  let store = page.store(model) as? ChatSettings, row == store.row(of: field) else { return nil }
+            let current: @MainActor () -> Bool
+            if field.isHostList {
+                guard store.modelCatalog != nil, let owner, let window = owner.window, let card else { return nil }
+                let sidebar = (owner.workShell?.view.list as? WorkPanelView)?.sidebar
+                current = { [weak self, weak owner, weak window, weak card, weak sidebar,
+                             visit = sidebar?.workspaceVisit, revision = store.modelRevision] in
+                    guard let self, let owner, let window, let card, self.activePicker(owner, window, card),
+                          self.pageModel === model, page.store(model) === store, store.modelRevision == revision,
+                          (owner.workShell?.view.list as? WorkPanelView)?.sidebar === sidebar else { return false }
+                    return sidebar?.workspaceVisit == visit
+                }
+            } else {
+                current = { [weak self, revision = store.sendRevision] in
+                    self?.isOpen == true && self?.pageModel === model && page.store(model) === store && store.sendRevision == revision
+                }
+            }
             let choices = store.choices(of: field)
             let saved = store.value(of: field)
             guard let shown = choices.first(where: { $0.value == saved }) else { return nil }
-            let current: @MainActor () -> Bool = { [weak self, revision = store.sendRevision] in
-                self?.isOpen == true && self?.pageModel === model && page.store(model) === store && store.sendRevision == revision
-            }
             let available: @MainActor () -> Bool = { [weak self, rowGeneration] in
                 self?.rowGeneration == rowGeneration && current()
             }
@@ -86,14 +110,8 @@ extension PaletteController {
         }
         let current: @MainActor () -> Bool = { [weak self, weak owner, weak window, weak card] in
             _ = watch // This visit owns the subscription, including its second step.
-            guard let self, let owner, let window, let card, self.owner === owner, owner.palette === self,
-                  self.card === card, owner.window === window, card.window === window, window.contentView === owner.root,
-                  !window.isMiniaturized, !owner.root.hasSheet, window.attachedSheet == nil, NSApp.modalWindow == nil,
-                  self.pageModel === model, page.store(model) === store, !changed, store.sound == saved,
-                  card.field.isEnabled, !card.field.isHiddenOrHasHiddenAncestor, !card.list.isHiddenOrHasHiddenAncestor,
-                  card.field.stringValue.utf8.elementsEqual(self.text.utf8), !PageCover.isCovered(card.scroll),
-                  let responder = window.firstResponder else { return false }
-            return (responder as? NSTextView)?.delegate === card.field || (responder as? NSView)?.isDescendant(of: card) == true
+            guard let self, let owner, let window, let card, self.activePicker(owner, window, card) else { return false }
+            return self.pageModel === model && page.store(model) === store && !changed && store.sound == saved
         }
         let available: @MainActor () -> Bool = { [weak self, rowGeneration] in
             self?.rowGeneration == rowGeneration && current()
