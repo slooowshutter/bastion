@@ -569,6 +569,7 @@ final class SidebarView: FlippedView {
 
     private final class NewWorkspaceMenu: NSMenu {
         var hostID: String?
+        var organizationID: String?
         var visit = 0
         var targets: [String: SidebarWorkspaceTarget] = [:]
     }
@@ -593,6 +594,7 @@ final class SidebarView: FlippedView {
     func newWorkspaceMenu(in group: BNWorkspaceGroup? = nil) -> NSMenu {
         let menu = NewWorkspaceMenu()
         menu.hostID = hostID
+        menu.organizationID = organization?.id
         menu.visit = workspaceVisit
         if let group {
             menu.autoenablesItems = false
@@ -652,7 +654,9 @@ final class SidebarView: FlippedView {
     }
 
     @objc private func addProject(_ item: NSMenuItem) {
-        guard item.representedObject as? String == hostID else { return }
+        guard let menu = item.menu as? NewWorkspaceMenu, menu.visit == workspaceVisit,
+              let hostID, !hostID.isEmpty, menu.hostID == hostID, item.representedObject as? String == hostID,
+              menu.organizationID == organization?.id else { return }
         onAction?(.addProject)
     }
 

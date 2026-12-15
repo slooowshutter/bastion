@@ -60,15 +60,16 @@ struct FeedLanes: View {
                 FeedFigureLine(totals: totals, look: look)
                     .accessibilityIdentifier("feed.usage.day")
             }
-            if filter == .all || filter == .agents,
-               let wait = FeedLaneDay.waiting(on: day.id, in: days, now: now, calendar: calendar) {
+            let lanes = day.lanes
+            let waits = FeedLaneDay.Waits(on: day.id, in: days, now: now, calendar: calendar, filter: filter)
+            if let wait = waits.duration {
                 Text("\(ChatRows.duration(wait)) with current approvals pending")
                     .font(look.ui(12, .medium)).monospacedDigit().foregroundStyle(look.amber)
                     .fixedSize(horizontal: false, vertical: true)
                     .help("Only current approvals with a verified time are included. Overlaps count once.")
                     .accessibilityIdentifier("feed.wait.day")
             }
-            FeedStrip(day: day, lanes: day.lanes, visible: day.events.filter(filter.includes),
+            FeedStrip(day: day, lanes: lanes, bars: waits.visible(in: lanes), visible: day.events.filter(filter.includes),
                       filter: $filter, look: look, now: now, reader: reader, show: show, openPending: openPending, commits: commits,
                       calendar: calendar, inspection: source(on: day))
                 .id(StripID(day: day.id, report: revision))
@@ -133,6 +134,7 @@ private struct FeedStrip: View {
     typealias Event = WorkspaceFeed.Event
     let day: WorkspaceFeed.Day
     let lanes: [WorkspaceFeed.Lane]
+    let bars: [String: Range<UInt64>]
     let visible: [Event]
     @Binding var filter: WorkspaceFeed.Filter
     let look: DashboardLook
@@ -183,14 +185,17 @@ private struct FeedStrip: View {
     private var plot: some View {
         LazyVStack(alignment: .leading, spacing: 0) {
             if let first = day.events.last, let last = day.events.first {
+                let start = min(first.ms, bars.values.map { $0.lowerBound }.min() ?? first.ms)
+                let end = max(last.ms, bars.values.first?.upperBound ?? last.ms)
                 HStack(spacing: 0) {
                     Text("Local time").lineLimit(1).laneHeading()
-                    if first.date == nil || first.ms == last.ms {
+                    if first.date == nil || start == end {
                         Text(first.laneClock(calendar)).frame(maxWidth: .infinity)
                     } else {
-                        Text(first.laneClock(calendar))
+                        let style = Date.FormatStyle(date: .omitted, time: .shortened, calendar: calendar, timeZone: calendar.timeZone)
+                        Text(Date(timeIntervalSince1970: Double(start) / 1000).formatted(style))
                         Spacer(minLength: 0)
-                        Text(last.laneClock(calendar))
+                        Text(Date(timeIntervalSince1970: Double(end) / 1000).formatted(style))
                     }
                 }
                 .font(look.ui(11)).monospacedDigit().foregroundStyle(look.soft)
@@ -211,8 +216,11 @@ private struct FeedStrip: View {
                         .accessibilityIdentifier(lane.id.map { "feed.lane.chat." + $0 } ?? "feed.lane.workspace")
                         GeometryReader { area in
                             let columns = max(1, Int(area.size.width / 26))
-                            let marks = lane.marks(from: first.ms, to: last.ms, columns: columns)
+                            let marks = lane.marks(from: start, to: end, columns: columns)
                             Rectangle().fill(look.line).frame(height: 1).offset(y: area.size.height / 2)
+                            if let id = lane.id, let span = bars[id], start < end {
+                                waitBar(span, from: start, to: end, columns: columns, size: area.size)
+                            }
                             ForEach(marks, id: \.column) { mark in
                                 if let event = mark.events.first {
                                     button(event, group: mark.events)
@@ -237,6 +245,21 @@ private struct FeedStrip: View {
         .padding(9)
         .background(look.well, in: RoundedRectangle(cornerRadius: look.innerRadius))
         .overlay(RoundedRectangle(cornerRadius: look.innerRadius).strokeBorder(look.hairline))
+    }
+
+    private func waitBar(_ span: Range<UInt64>, from start: UInt64, to end: UInt64, columns: Int, size: CGSize) -> some View {
+        // The first and last mark are centered in their columns.
+        let inset = columns > 1 ? size.width / CGFloat(columns) / 2 : 0
+        let scale = (size.width - 2 * inset) / CGFloat(end - start)
+        let left = inset + CGFloat(span.lowerBound - start) * scale
+        let width = CGFloat(span.upperBound - span.lowerBound) * scale
+        return RoundedRectangle(cornerRadius: 4)
+            .fill(look.amber.opacity(0.14))
+            .overlay(RoundedRectangle(cornerRadius: 4).strokeBorder(look.amber.opacity(0.6)))
+            .frame(width: width, height: 14)
+            .position(x: left + width / 2, y: size.height / 2)
+            .allowsHitTesting(false)
+            .accessibilityHidden(true)
     }
 
     private func pick(_ event: Event) {
