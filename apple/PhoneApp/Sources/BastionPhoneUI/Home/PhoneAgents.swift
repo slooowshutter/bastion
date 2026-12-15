@@ -107,7 +107,8 @@ struct PhoneAgentsFilter {
     /// Keep the full set of matches for navigation and counts. Only the
     /// unfiltered browser starts quiet branches folded.
     func visibleAgents(_ items: [PhoneAgentsTreeRow]) -> [PhoneAgentsTreeRow] {
-        guard projectID == nil, state == nil, query.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
+        guard projectID == nil, organization == nil, state == nil,
+              query.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
             return items
         }
         var result: [PhoneAgentsTreeRow] = []
@@ -231,6 +232,7 @@ struct PhoneAgentsScreen: View {
     @State private var inspecting: PhoneAgentDetails.Target?
     @Environment(PhoneAgentControls.self) private var controls: PhoneAgentControls?
     @State var filter = PhoneAgentsFilter()
+    @State private var agentOrder = PhoneAgentsOrder()
     @State private var projectVisit = UUID()
     @State private var layout = PhoneProjectLayout.list
     @State private var drill: PhoneProjectDashboard.Drill?
@@ -246,7 +248,8 @@ struct PhoneAgentsScreen: View {
                                     organizations: home.organizations, models: models)
         let dashboard = page == .projects && layout == .dashboard
             ? PhoneProjectDashboard(home: home, matches: matches, owner: filter.organization) : nil
-        let groups = dashboard?.groups(for: drill) ?? matches
+        let presentation = page == .agents ? agentOrder.showing(matches, in: home.rows) : nil
+        let groups = presentation?.groups ?? dashboard?.groups(for: drill) ?? matches
         let selected = home.organizations.choices.first { $0.id == filter.organization }
         let stale = home.waiting?.stale == true
         let searchingProjects = page == .projects && !filter.query.isEmpty
@@ -406,6 +409,9 @@ struct PhoneAgentsScreen: View {
         }
         // The stack restores the previous search on pop. A project jump starts a new visit.
         .id(projectVisit)
+        .onChange(of: presentation?.order, initial: true) { _, order in
+            agentOrder = order ?? PhoneAgentsOrder()
+        }
         .sheet(item: $tools) { target in
             if let toolsModel, tools == target, target == toolTarget(target.project) {
                 target.sheet(in: home, model: toolsModel) {
