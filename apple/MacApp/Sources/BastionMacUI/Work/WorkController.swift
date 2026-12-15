@@ -55,6 +55,16 @@ struct SidebarWorkspaceTarget: Equatable {
     let visit: Int?
 }
 
+/// The organization can come from an explicit filter or the workspace selected in All projects.
+struct SidebarProjectTarget: Equatable {
+    let addition: HomeRepositoryTarget
+    let project: BNProject?
+    let selectedHost: String?
+    let workspace: String?
+    let workspaceCreated: UInt64?
+    let visit: Int
+}
+
 /// The selected workspace, with its project and its host.
 public struct WorkSelection: Equatable, Sendable {
     public var hostID: String
@@ -391,10 +401,16 @@ public final class WorkController: ObservableObject {
                 guard let view else { return nil }
                 return self?.sidebarTarget(id, in: view.sidebar)
             }
+            view.sidebar.addProjectTarget = { [weak self, weak view] in
+                guard let view else { return nil }
+                return self?.sidebarAddition(in: view.sidebar)
+            }
             view.sidebar.onAction = { [weak self, weak view] action in
                 guard let self, let view, self.panel === view else { return }
                 if case .newWorkspace(let id) = action {
                     self.createSidebarWorkspace(.with { $0.projectID = id }, in: view.sidebar)
+                } else if case .addProject = action {
+                    self.addSidebarProject(in: view.sidebar)
                 } else {
                     self.send(action)
                 }
@@ -710,6 +726,57 @@ public final class WorkController: ObservableObject {
         changed()
     }
 
+    private func sidebarAddition(in sidebar: SidebarView) -> SidebarProjectTarget? {
+        guard panel?.sidebar === sidebar, isListOpen, !sidebar.isHidden, let id = currentHostID, id == sidebar.hostID,
+              sidebar.selectedWorkspaceID == selectedWorkspaceID, isConnected(id), let link = connection(id),
+              sidebar.workspaceConnection == ObjectIdentifier(link),
+              let owner = shell.window?.windowController as? DockWindowController, owner.work === self,
+              let app = owner.dashboard?.model.registeredApp(), app.work === self else { return nil }
+        let matches = hosts().filter { $0.chip.id == id }
+        let organization = sidebar.organization?.id ?? ""
+        guard matches.count == 1, let host = matches.first, sidebar.sections == sections,
+              let addition = HomeRepositoryTarget(organizationID: organization, on: host, in: app),
+              addition.machine.connection === link else { return nil }
+
+        let visible = Self.withoutChief(Self.active(host.work))
+        var selected: BNWorkspace?
+        if let workspace = selectedWorkspaceID, selectedHostID == id, sidebar.projectID == nil {
+            let rows = visible.workspaces.filter { $0.workspaceID == workspace }
+            guard rows.count == 1, let row = rows.first, row.workspaceID.utf8.elementsEqual(workspace.utf8) else { return nil }
+            selected = row
+        }
+        var project: BNProject?
+        if let key = sidebar.projectID ?? selected?.projectID {
+            let projects = visible.projects.filter { $0.projectID == key }
+            guard !key.isEmpty, projects.count == 1, let record = projects.first,
+                  record.projectID.utf8.elementsEqual(key.utf8),
+                  record.organizationID.utf8.elementsEqual(organization.utf8) else { return nil }
+            project = record
+        }
+        return SidebarProjectTarget(addition: addition, project: project, selectedHost: selectedHostID,
+                                    workspace: selectedWorkspaceID, workspaceCreated: selected?.createdMs, visit: sidebar.workspaceVisit)
+    }
+
+    private func addSidebarProject(in sidebar: SidebarView) {
+        let owner = shell.window?.windowController as? DockWindowController
+        guard sheet == nil, !chatSheetIsOpen(), owner?.root.hasSheet != true, shell.window?.attachedSheet == nil,
+              owner?.palette.isOpen != true, !sidebar.ownerBusy, sidebar.ownerForm == nil, sidebar.renamer.field == nil,
+              creatingFromHome == nil, creatingHomeOrganization == nil else { return }
+        // The sample dock has no transport. Show its local form without starting any reads.
+        if owner?.chiefSample != nil, let id = sidebar.hostID, currentHostID == id, connection(id) == nil {
+            openAddProject(onHost: id, sample: sidebar)
+            return
+        }
+        guard let shown = sidebarAddition(in: sidebar) else { return }
+        let current: @MainActor () -> Bool = { [weak self, weak sidebar] in
+            guard let self, let sidebar else { return false }
+            return self.sidebarAddition(in: sidebar) == shown
+        }
+        openAddProject(onHost: shown.addition.machine.record.id, target: shown.addition, current: current)
+        // A refresh can otherwise start a second listing for a different login.
+        if case .addProject = sheet, shown.addition.login != nil { firstRepositoryScope = current }
+    }
+
     private func sidebarTarget(_ id: String, in sidebar: SidebarView) -> SidebarWorkspaceTarget? {
         let owner = shell.window?.windowController as? DockWindowController
         guard panel?.sidebar === sidebar, isListOpen, let host = currentHostID, host == sidebar.hostID,
@@ -939,7 +1006,7 @@ public final class WorkController: ObservableObject {
             guard let self, let model, visible() else { return false }
             return self.firstRepository(owner, in: model, checkingSheet: self.sheet != nil) == choice
         }
-        openAddProject(onHost: choice.place.id, fromHome: choice.addition, current: current)
+        openAddProject(onHost: choice.place.id, target: choice.addition, mode: .clone, current: current)
         if case .addProject = sheet { firstRepositoryScope = current }
     }
 
@@ -948,7 +1015,7 @@ public final class WorkController: ObservableObject {
         guard creatingFromHome == nil, let addition = choice.addition,
               addition.machine.connection === connection(id.hostID),
               homeProject(choice.project, in: model) == choice else { return }
-        openAddProject(onHost: id.hostID, fromHome: addition) { [weak self, weak model] in
+        openAddProject(onHost: id.hostID, target: addition, mode: .clone) { [weak self, weak model] in
             guard let self, self.isConnected(id.hostID), self.connection(id.hostID) === addition.machine.connection else { return false }
             let matches = self.hosts().filter { $0.chip.id == id.hostID }
             guard matches.count == 1, let host = matches.first,
@@ -1054,8 +1121,8 @@ public final class WorkController: ObservableObject {
 
     // MARK: - Add a project
 
-    private func openAddProject(onHost hostID: String, fromHome target: HomeRepositoryTarget? = nil,
-                                current: (@MainActor () -> Bool)? = nil) {
+    private func openAddProject(onHost hostID: String, target: HomeRepositoryTarget? = nil, mode: AddProjectMode = .open,
+                                sample: SidebarView? = nil, current: (@MainActor () -> Bool)? = nil) {
         let state = work(of: hostID) ?? WorkState()
         var model = AddProjectModel()
         model.organizations = state.organizations
@@ -1065,13 +1132,16 @@ public final class WorkController: ObservableObject {
         if let target {
             guard current?() == true else { return }
             model.organizationID = target.organization?.organizationID ?? ""
-            model.mode = .clone
+            model.mode = mode
+        } else if let sample {
+            model.organizationID = sample.organization?.id ?? ""
         } else if let first = state.organizations.first {
             model.organizationID = first.organizationID
         }
         // Card A1703. The organization's login when it works, else the first one of the machine that works.
         model.loginID = AddProjectModel.chosenLogin(organizationID: model.organizationID, organizations: model.organizations, logins: model.logins)
         open(.addProject(model), onHost: hostID)
+        guard sample == nil else { return }
         // An empty token is the home folder of the host user.
         listFolder("", initial: current)
         // The repositories load at once, so "Clone from GitHub" shows them with no wait.

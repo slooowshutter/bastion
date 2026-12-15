@@ -566,12 +566,14 @@ final class SidebarView: FlippedView {
         didSet { if workspaceConnection != oldValue { workspaceVisit += 1 } }
     }
     var workspaceTarget: ((String) -> SidebarWorkspaceTarget?)?
+    var addProjectTarget: (() -> SidebarProjectTarget?)?
 
     private final class NewWorkspaceMenu: NSMenu {
         var hostID: String?
         var organizationID: String?
         var visit = 0
         var targets: [String: SidebarWorkspaceTarget] = [:]
+        var addition: SidebarProjectTarget?
     }
 
     private func offers(_ id: String, visit: Int, target: SidebarWorkspaceTarget?) -> Bool {
@@ -631,6 +633,7 @@ final class SidebarView: FlippedView {
             return menu
         }
         if !menu.items.isEmpty { menu.addItem(.separator()) }
+        menu.addition = addProjectTarget?()
         let add = NSMenuItem(title: "Add a project…", action: #selector(addProject(_:)), keyEquivalent: "")
         add.target = self
         add.representedObject = hostID
@@ -657,6 +660,12 @@ final class SidebarView: FlippedView {
         guard let menu = item.menu as? NewWorkspaceMenu, menu.visit == workspaceVisit,
               let hostID, !hostID.isEmpty, menu.hostID == hostID, item.representedObject as? String == hostID,
               menu.organizationID == organization?.id else { return }
+        if let addProjectTarget {
+            guard menu.addition == addProjectTarget() else {
+                ownerError = "Check the Mac and organization, then open New workspace again."
+                return
+            }
+        }
         onAction?(.addProject)
     }
 
