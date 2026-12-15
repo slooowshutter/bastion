@@ -52,7 +52,7 @@ public struct SpendFooter: View {
 
     nonisolated static func callCount(_ report: BNUsageReport) -> UInt64? {
         guard !report.cut, report.rows.count <= Limits.usageRowsMax, report.priceCoverage.isEmpty,
-              report.workspaceModels.isEmpty, report.unknownFields.data.isEmpty else { return nil }
+              report.workspaceModels.isEmpty, report.dayCoverage.isEmpty, report.unknownFields.data.isEmpty else { return nil }
         var sources = Set<String>()
         var count: UInt64 = 0
         for row in report.rows {

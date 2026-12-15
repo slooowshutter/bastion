@@ -128,7 +128,8 @@ public struct AgentBranchReport: Equatable, Sendable {
 
     init?(_ report: BNUsageReport, request: Request, hostID: String) {
         guard !report.cut, report.rows.count <= Limits.usageRowsMax, report.priceCoverage.isEmpty,
-              ChatToolAccess.validID(hostID), report.rows.allSatisfy({ request.members[$0.chatID] != nil }) else { return nil }
+              report.dayCoverage.isEmpty, ChatToolAccess.validID(hostID),
+              report.rows.allSatisfy({ request.members[$0.chatID] != nil }) else { return nil }
         let rows = Dictionary(grouping: report.rows, by: \.chatID)
         var individual = [String: Totals]()
         var branches = [String: Totals]()

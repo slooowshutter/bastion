@@ -41,7 +41,7 @@ public struct UsageRowValue: Equatable, Sendable {
     /// Prices and token buckets count contributing model rows, which can outnumber distinct turns.
     static func validatedPriceCoverage(in report: BNUsageReport) -> [BNUsagePriceCoverage]? {
         let coverage = report.priceCoverage
-        guard !coverage.isEmpty, report.rows.count == coverage.count else { return nil }
+        guard report.dayCoverage.isEmpty, !coverage.isEmpty, report.rows.count == coverage.count else { return nil }
         var seen = Set<String>()
         let valid = zip(report.rows, coverage).allSatisfy { row, price in
             let cost = row.costReportedUsd
@@ -57,7 +57,7 @@ public struct UsageRowValue: Equatable, Sendable {
     /// Keep a bad coverage record from attributing another group's prices to this row.
     public static func pricedRows(in report: BNUsageReport) -> [Self] {
         var rows = report.rows.map(Self.init)
-        guard !report.priceCoverage.isEmpty else { return rows }
+        if report.priceCoverage.isEmpty && report.dayCoverage.isEmpty { return rows }
         guard let coverage = validatedPriceCoverage(in: report) else {
             for index in rows.indices { rows[index].prices = .invalid }
             return rows
