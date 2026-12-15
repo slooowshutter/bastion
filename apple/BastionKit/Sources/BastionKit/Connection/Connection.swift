@@ -1264,6 +1264,22 @@ public actor Connection {
         guard case .done = reply.result else { throw Self.otherKind }
     }
 
+    /// Voice choices belong to one host. Never replay a selection after a reconnect.
+    public func runVoiceSettings(
+        _ command: BNCommand.OneOf_Body, generation: Int, expectedHostID: String
+    ) async throws -> BNCommandResult {
+        try Task.checkCancellation()
+        try checkTarget(generation, expectedHostID)
+        switch command {
+        case .readVoiceSettings, .listVoices, .setVoiceSettings, .readVoiceAgent, .setVoiceAgent: break
+        default: throw CommandError(code: .invalidArgument, message: "This command is not a voice setting.")
+        }
+        let reply = try await enqueue(command, id: BastionID.make(), boundTo: generation)
+        try Task.checkCancellation()
+        try checkTarget(generation, expectedHostID)
+        return reply
+    }
+
     /// CONTRACTS-6 correction 34. Missing GitHub access also returns failedPrecondition.
     public static let shipOriginMoved = CommandError(
         code: .failedPrecondition, message: "origin has commits that this branch does not have")
