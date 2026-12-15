@@ -66,6 +66,8 @@ struct PhoneAgentContext: View {
                 field("Last turn", outcome).accessibilityIdentifier("inspect.lastTurn")
             }
             if let start = agent.turnStarted {
+                field("Turn started", start.formatted(date: .abbreviated, time: .shortened))
+                    .accessibilityIdentifier("inspect.started")
                 PhoneAgentElapsed(start: start).accessibilityIdentifier("inspect.elapsed")
             }
             Divider()

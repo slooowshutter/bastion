@@ -266,7 +266,14 @@ struct PhoneUsageSheet: View {
                 .id(request.attempt)
             }
         }
-        title(workspaceMeasure == nil ? "Tokens by workspace" : period.rawValue + " by workspace")
+        let names = report.workspaceNames(in: host.workspaces)
+        let visit = turns(report)
+        let activity: [String: WorkspaceUsageActivity] = phase == .active && current && workspaceMeasure != nil
+            ? visit?.activity(names: names) ?? [:] : [:]
+        let live = activity.values.contains { $0.running > 0 }
+        let heading = workspaceMeasure == nil ? "Tokens by workspace" : period.rawValue + " by workspace"
+        title(live ? heading + " · Live activity" : heading)
+            .accessibilityIdentifier("usage.workspace.header")
         if let error = report.tokensError { message("Couldn’t load all tokens. " + error) }
         if report.tokensCut { message("The report is incomplete. Some workspaces may be missing.") }
         if report.workspaces.isEmpty && report.tokensError == nil && !report.tokensCut {
@@ -274,8 +281,8 @@ struct PhoneUsageSheet: View {
         }
         if let data = report.breakdown, !report.workspaces.isEmpty {
             if current || (host.models == nil && report.limitSource == nil) {
-                PhoneWorkspaceBreakdown(data: data, names: report.workspaceNames(in: host.workspaces),
-                                        verified: current, reader: reader, measure: $workspaceMeasure, turns: turns(report))
+                PhoneWorkspaceBreakdown(data: data, names: names, verified: current, reader: reader,
+                                        measure: $workspaceMeasure, turns: visit, activity: activity)
             } else {
                 message("Refresh to see workspace usage for the current period.")
             }

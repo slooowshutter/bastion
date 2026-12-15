@@ -12,6 +12,8 @@ struct PhoneWorkspaceBreakdown: View {
     let reader: ScrollViewProxy
     @Binding var measure: WorkspaceBreakdown.Measure?
     var turns: PhoneWorkspaceTurns?
+    var activity: [String: WorkspaceUsageActivity] = [:]
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var selected: (id: String, visit: UUID)?
     @Environment(\.scenePhase) private var phase
     @State private var jump: String?
@@ -117,17 +119,42 @@ struct PhoneWorkspaceBreakdown: View {
 
     private func workspace(_ row: WorkspaceBreakdown.Row, index: Int) -> some View {
         let open = selected?.id == row.id
+        let running = activity[row.id].flatMap { status -> String? in
+            guard status.running > 0 else { return nil }
+            return status.running == 1 ? "1 chat running now" : "\(status.running) chats running now"
+        }
+        let failed = activity[row.id].flatMap { status -> String? in
+            guard status.failed > 0 else { return nil }
+            return status.failed == 1 ? "Latest turn failed in 1 chat" : "Latest turn failed in \(status.failed) chats"
+        }
         let value = measure == .cost ? cost(row.cost) : UsageBoard.tokensText(row.tokens)
         return VStack(alignment: .leading, spacing: H.gap) {
             Button { selected = open ? nil : (row.id, UUID()) } label: {
                 VStack(alignment: .leading, spacing: H.gap) {
                     amount(row, value: value)
+                    if let running {
+                        Label {
+                            Text(verbatim: running)
+                        } icon: {
+                            if reduceMotion { Image(systemName: "play.circle.fill") }
+                            else { ProgressView().controlSize(.small).tint(C.blue) }
+                        }
+                        .foregroundStyle(C.blue)
+                        .fixedSize(horizontal: false, vertical: true)
+                    }
+                    if let failed {
+                        Label { Text(verbatim: failed) } icon: { Image(systemName: "exclamationmark.triangle.fill") }
+                            .foregroundStyle(C.del)
+                            .fixedSize(horizontal: false, vertical: true)
+                    }
                     bar(row)
                 }
+                .phoneFont(H.detailSize)
+                .multilineTextAlignment(.leading)
                 .frame(minHeight: M.tap)
                 .contentShape(Rectangle())
             }
-            .accessibilityLabel(Text(verbatim: [names[row.id] ?? "Unknown workspace", value, model(row)]
+            .accessibilityLabel(Text(verbatim: [names[row.id] ?? "Unknown workspace", value, model(row), running, failed]
                 .compactMap { $0 }.joined(separator: ", ")))
             .accessibilityValue(open ? "Expanded" : "Collapsed")
             .accessibilityIdentifier("usage.workspace.row.\(index)")

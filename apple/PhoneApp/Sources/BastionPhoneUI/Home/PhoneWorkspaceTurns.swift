@@ -11,6 +11,7 @@ struct PhoneWorkspaceTurnsSource: Sendable {
     let calls: @Sendable (AgentTurnCalls.Request) async throws -> AgentTurnCalls
     let preview: @Sendable (AgentTurnCalls.Request) async throws -> AgentTurnPreview
     var turnClock: (@MainActor @Sendable () -> PhoneModel.TurnClock?)?
+    var sessionTurns: @MainActor @Sendable () -> [String: PhoneLastTurn] = { [:] }
 
     @MainActor static func live(_ model: PhoneModel, recordID: String) -> Self? {
         let active: @MainActor @Sendable () -> PhoneMachineLink? = { [weak model] in
@@ -35,7 +36,7 @@ struct PhoneWorkspaceTurnsSource: Sendable {
             var source = link.source
             source.epoch = link.epoch
             return model?.turnClock(on: source)
-        })
+        }, sessionTurns: { active()?.host.sessionTurns ?? [:] })
     }
 }
 
@@ -46,18 +47,19 @@ struct PhoneWorkspaceTurns {
     let workspaces: [String: BNWorkspace]
     let selected: @MainActor () -> PhoneMachineRow?
 
-    private func live(_ id: String) -> (work: WorkState, now: Date)? {
+    private func snapshot() -> (work: WorkState, now: Date)? {
         guard let row = selected(), row.recordID == source.link.source.recordID,
               source.link.source == request.id.machine, let epoch = source.link.epoch, epoch == request.id.epoch,
               request.range.tokensFromMs < request.range.toMs,
-              let original = workspaces[id], original.workspaceID.utf8.elementsEqual(id.utf8),
-              BastionID.isValid(id), BastionID.isValid(original.projectID),
-              let (work, now) = source.current(row), request.contains(now: now)
-        else { return nil }
-        let spaces = work.workspaces.filter { $0.workspaceID == id }
-        let before = source.projects.filter { $0.projectID == original.projectID }
-        let projects = work.projects.filter { $0.projectID == original.projectID }
-        guard spaces.count == 1, let space = spaces.first, space.workspaceID.utf8.elementsEqual(id.utf8),
+              let current = source.current(row), request.contains(now: current.now) else { return nil }
+        return current
+    }
+
+    private func matches(
+        _ id: String, space: BNWorkspace, before: [BNProject], projects: [BNProject]
+    ) -> Bool {
+        guard let original = workspaces[id], original.workspaceID.utf8.elementsEqual(id.utf8),
+              BastionID.isValid(id), BastionID.isValid(original.projectID), space.workspaceID.utf8.elementsEqual(id.utf8),
               original.state == .ready, space.state == .ready, space.createdMs == original.createdMs,
               space.createdMs > 0, space.createdMs < request.range.toMs, space.archivedMs == 0,
               space.movedMs == 0, space.moveID.isEmpty, space.movedToHostID.isEmpty,
@@ -65,8 +67,49 @@ struct PhoneWorkspaceTurns {
               before.count == 1, let prior = before.first, projects.count == 1, let project = projects.first,
               !prior.chief, !project.chief, project.projectID.utf8.elementsEqual(original.projectID.utf8),
               project.createdMs > 0, project.createdMs == prior.createdMs, project.createdMs <= space.createdMs,
-              project.organizationID.utf8.elementsEqual(prior.organizationID.utf8) else { return nil }
-        return (work, now)
+              project.organizationID.utf8.elementsEqual(prior.organizationID.utf8) else { return false }
+        return true
+    }
+
+    private func live(_ id: String) -> (work: WorkState, now: Date)? {
+        guard let current = snapshot() else { return nil }
+        let spaces = current.work.workspaces.filter { $0.workspaceID == id }
+        guard spaces.count == 1, let space = spaces.first,
+              matches(id, space: space, before: source.projects.filter { $0.projectID == space.projectID },
+                      projects: current.work.projects.filter { $0.projectID == space.projectID }) else { return nil }
+        return current
+    }
+
+    func activity(names: [String: String]) -> [String: WorkspaceUsageActivity] {
+        guard !names.isEmpty, let (work, _) = snapshot(), let clock = source.turnClock?(),
+              clock.host.recordID.utf8.elementsEqual(source.link.source.recordID.utf8) else { return [:] }
+        let now = clock.host.now()
+        guard request.contains(now: now) else { return [:] }
+        let before = Dictionary(grouping: source.projects, by: \.projectID)
+        let projects = Dictionary(grouping: work.projects, by: \.projectID)
+        var verified = Set<String>()
+        for space in work.workspaces {
+            let id = space.workspaceID
+            guard let name = names[id], name.utf8.elementsEqual(space.label.utf8),
+                  let old = before[space.projectID], let live = projects[space.projectID],
+                  matches(id, space: space, before: old, projects: live),
+                  let prior = old.first, let current = live.first, prior.kind == current.kind,
+                  prior.name.utf8.elementsEqual(current.name.utf8) else { continue }
+            verified.insert(id)
+        }
+
+        let sessions = source.sessionTurns()
+        let interval = request.range.tokensFromMs..<request.range.toMs
+        return WorkspaceUsageActivity.index(work: work, interval: interval, hostNow: now) { chat in
+            guard verified.contains(chat.workspaceID), clock.allows(chat) else { return false }
+            // An unmounted chat can still have a newer session boundary than the host row.
+            guard let seen = sessions[chat.chatID] else { return true }
+            guard seen.seq <= chat.lastSeq else { return false }
+            if chat.hasLastTurn {
+                return seen.seq < chat.lastTurn.seq || (seen.seq == chat.lastTurn.seq && seen.completion == chat.lastTurn)
+            }
+            return seen.seq != chat.lastSeq || seen.completion == nil
+        }
     }
 
     /// The shared reader calls this before and after the report, calls and
