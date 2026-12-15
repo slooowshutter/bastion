@@ -121,15 +121,26 @@ private struct NeedsYouChiefCardView: View {
     let chief: NeedsYouChief
     /// The token of the card drawn.
     let token: UUID
+    @FocusState private var noteFocused: Bool
 
     var body: some View {
         let look = model.look
         let key = chief.id
+        let answers = NeedsYouChiefAnswers(model: model, work: work, chief: chief, token: token, noteFocus: $noteFocused)
         let registered = model.needsYou.shown[key]?.token == token
         VStack(alignment: .leading, spacing: 0) {
             // What the owner answers about: its head and its whole text, which must be in view with the answers.
             VStack(alignment: .leading, spacing: 0) {
                 NeedsYouOwnCardHead(look: look, symbol: Self.symbol(chief.item.kind), title: chief.title, kind: kindLine)
+                    .overlay(alignment: .topLeading) {
+                        if model.page == .needsYou, chief.hasQuestionKeys, work.sending[key] == nil,
+                           !model.needsYou.tooTall.contains(key) {
+                            NeedsYouChiefKeys(model: model, work: work, chief: chief, token: token,
+                                             choose: { answers.action(for: $0)() }, focusNote: { noteFocused = true })
+                                .frame(width: NeedsYouOwnMetrics.icon, height: NeedsYouOwnMetrics.icon)
+                                .padding(NeedsYouOwnMetrics.cardInset)
+                        }
+                    }
                 NeedsYouChiefContent(model: model, work: work, chief: chief)
                     .overlay(alignment: .top) { Rectangle().fill(look.line).frame(height: 0.5) }
             }
@@ -140,7 +151,7 @@ private struct NeedsYouChiefCardView: View {
                     NeedsYouOwnTooShort(look: look)
                         .background(NeedsYouOwnSeen(model: model, key: key, token: token, part: .buttons, registered: registered))
                 } else {
-                    NeedsYouChiefAnswers(model: model, work: work, chief: chief, token: token)
+                    answers
                         .background(NeedsYouOwnPlace(model: model, key: key, token: token, registered: registered))
                         .background(NeedsYouOwnSeen(model: model, key: key, token: token, part: .buttons, registered: registered))
                     NeedsYouOwnWait(model: model, work: work, key: key).frame(maxWidth: .infinity, alignment: .trailing)
@@ -329,6 +340,7 @@ struct NeedsYouChiefAnswers: View {
     @ObservedObject var work: NeedsYouWork
     let chief: NeedsYouChief
     let token: UUID
+    var noteFocus: FocusState<Bool>.Binding? = nil
 
     func action(for choiceID: String) -> () -> Void {
         {
@@ -358,17 +370,21 @@ struct NeedsYouChiefAnswers: View {
                     }
                 }
             } else {
+                let numbered = model.page == .needsYou && chief.hasQuestionKeys
+                let shortcut: (Int) -> Int? = { numbered && String($0).utf8.count == 1 ? $0 : nil }
                 if !item.choices.isEmpty {
                     VStack(spacing: NeedsYouChiefMetrics.optionGap) {
-                        ForEach(Array(item.choices.enumerated()), id: \.offset) { _, choice in
+                        ForEach(Array(item.choices.enumerated()), id: \.offset) { index, choice in
                             NeedsYouChiefOption(
+                                number: shortcut(index + 1),
                                 title: NeedsYouChiefWords.label(choice.choiceID, of: item), look: look, isOn: armed,
                                 id: NeedsYouID.button("chief.choice.\(choice.choiceID)"), action: action(for: choice.choiceID)
                             )
                         }
                     }
                 }
-                NeedsYouChiefNote(model: model, work: work, chief: chief)
+                NeedsYouChiefNote(model: model, work: work, chief: chief, questionFocus: noteFocus,
+                                  number: shortcut(item.choices.count + 1))
                 HStack(spacing: NeedsYouOwnMetrics.buttonGap) {
                     Spacer(minLength: 0)
                     NeedsYouOwnButton(
@@ -389,6 +405,8 @@ private struct NeedsYouChiefNote: View {
     @ObservedObject var model: DashboardModel
     @ObservedObject var work: NeedsYouWork
     let chief: NeedsYouChief
+    var questionFocus: FocusState<Bool>.Binding? = nil
+    var number: Int? = nil
     @FocusState private var focused: Bool
 
     var body: some View {
@@ -396,17 +414,22 @@ private struct NeedsYouChiefNote: View {
         let key = chief.id
         let text = Binding<String>(get: { work.notes[key] ?? "" }, set: { work.notes[key] = $0 })
         let words = Self.words(chief.item)
+        let focus = questionFocus ?? $focused
         VStack(alignment: .leading, spacing: NeedsYouOwnMetrics.labelGap) {
-            NeedsYouOwnLabel(look: look, text: words.label)
+            HStack(spacing: NeedsYouChiefMetrics.optionGap) {
+                if let number { NeedsYouChiefNumber(number: number, look: look) }
+                NeedsYouOwnLabel(look: look, text: words.label)
+            }
             ZStack(alignment: .topLeading) {
                 TextEditor(text: text)
                     .font(look.ui(NeedsYouOwnMetrics.bodyFont))
                     .foregroundStyle(look.strong)
                     .tint(look.accent)
                     .scrollContentBackground(.hidden)
-                    .focused($focused)
+                    .focused(focus)
                     .disabled(work.sending[key] != nil)
                     .accessibilityIdentifier(NeedsYouID.field("chief.note"))
+                    .accessibilityHint(number.map { "With the question mark focused, press \($0) to write a note." } ?? "")
                 if text.wrappedValue.isEmpty {
                     // The placeholder sits where the editor's first line starts (its line fragment padding).
                     Text(words.placeholder)
@@ -420,7 +443,7 @@ private struct NeedsYouChiefNote: View {
             .background(RoundedRectangle(cornerRadius: NeedsYouOwnMetrics.noteRadius, style: .continuous).fill(look.wash))
             .overlay(
                 RoundedRectangle(cornerRadius: NeedsYouOwnMetrics.noteRadius, style: .continuous)
-                    .strokeBorder(focused ? look.hairlineStrong : look.hairline, lineWidth: 0.5))
+                    .strokeBorder(focus.wrappedValue ? look.hairlineStrong : look.hairline, lineWidth: 0.5))
             Text(words.help)
                 .font(look.ui(NeedsYouOwnMetrics.labelFont)).foregroundStyle(look.soft).fixedSize(horizontal: false, vertical: true)
         }
@@ -442,6 +465,7 @@ private struct NeedsYouChiefNote: View {
 
 /// A choice of a question: its whole label, as wide as the card, one click to answer.
 private struct NeedsYouChiefOption: View {
+    let number: Int?
     let title: String
     let look: DashboardLook
     let isOn: Bool
@@ -453,6 +477,7 @@ private struct NeedsYouChiefOption: View {
         let lit = hovering && isOn
         Button(action: action) {
             HStack(alignment: .firstTextBaseline, spacing: 10) {
+                if let number { NeedsYouChiefNumber(number: number, look: look) }
                 Text(title)
                     .font(look.ui(NeedsYouChiefMetrics.optionFont, .medium)).foregroundStyle(look.strong)
                     .multilineTextAlignment(.leading)
@@ -478,5 +503,21 @@ private struct NeedsYouChiefOption: View {
         .opacity(isOn ? 1 : Theme.Chat.approvalOffOpacity)
         .onHover { hovering = $0 }
         .accessibilityIdentifier(id)
+        .accessibilityLabel(Text(verbatim: title))
+        .accessibilityHint(number.map { "With the question mark focused, press \($0) to answer." } ?? "")
+    }
+}
+
+private struct NeedsYouChiefNumber: View {
+    let number: Int
+    let look: DashboardLook
+
+    var body: some View {
+        Text("\(number)")
+            .font(look.ui(NeedsYouChiefMetrics.countFont, .medium)).monospacedDigit()
+            .foregroundStyle(look.soft)
+            .frame(width: NeedsYouChiefMetrics.countSize, height: NeedsYouChiefMetrics.countSize)
+            .background(look.wash, in: RoundedRectangle(cornerRadius: NeedsYouChiefMetrics.countRadius))
+            .accessibilityHidden(true)
     }
 }

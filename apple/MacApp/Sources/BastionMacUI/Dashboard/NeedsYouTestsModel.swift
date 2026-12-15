@@ -422,19 +422,24 @@ final class NeedsYouWork: ObservableObject {
         let layout: PageLayout
     }
 
-    func testKeyVisit(_ test: NeedsYouTest, token: UUID) -> TestKeyVisit? {
-        guard let model, model.page == .needsYou, model.needsYou.picked == test.id,
-              let shown = model.needsYou.shown[test.id], shown.token == token, shown.card == .test(test.card),
+    func keyVisit(_ key: String, card: NeedsYouCard, token: UUID) -> TestKeyVisit? {
+        guard let model, model.page == .needsYou, model.needsYou.picked == key,
+              let shown = model.needsYou.shown[key], shown.token == token, shown.card == card,
               let placement = model.owner?.dashboard?.placement else { return nil }
         return TestKeyVisit(shown: shown, placement: placement, forward: model.forward,
                             appGeneration: model.appGeneration, project: model.needsYou.projectID, layout: model.layout())
     }
 
-    func testKey(_ test: NeedsYouTest, token: UUID, visit: TestKeyVisit, in window: NSWindow, works: Bool) -> Bool {
-        guard let model, testKeyVisit(test, token: token) == visit, Self.kept[ObjectIdentifier(model)]?.work === self,
+    func acceptsKey(_ key: String, card: NeedsYouCard, token: UUID, visit: TestKeyVisit, in window: NSWindow) -> Bool {
+        guard let model, keyVisit(key, card: card, token: token) == visit, Self.kept[ObjectIdentifier(model)]?.work === self,
               model.owner?.dashboard?.presentationWindow === window, answerPlacement(in: model) == visit.placement,
-              model.activeAtWorkMenu == nil, !model.needsYou.tooTall.contains(test.id),
-              model.needsYouArmed(test.id, card: .test(test.card)), sending[test.id] == nil,
+              model.activeAtWorkMenu == nil, !model.needsYou.tooTall.contains(key),
+              model.needsYouArmed(key, card: card), sending[key] == nil else { return false }
+        return true
+    }
+
+    func testKey(_ test: NeedsYouTest, token: UUID, visit: TestKeyVisit, in window: NSWindow, works: Bool) -> Bool {
+        guard acceptsKey(test.id, card: .test(test.card), token: token, visit: visit, in: window),
               notes[test.id] == nil, canAnswer(test) else { return false }
         if works { return answer(test, .works) }
         // Works re-reads the live target in answer(). Check it before opening a note too.
