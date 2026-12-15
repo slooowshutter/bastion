@@ -28,6 +28,7 @@ struct DashboardOverviewPage: View {
     @ObservedObject var model: DashboardModel
     @State private var curve = DashboardCurveHover()
     @State private var history = OverviewTurnHistory()
+    @State private var reviews = OverviewReviews()
 
     /// Explanation for hosts without per-turn reports.
     static let spendLeftOut = "Bastion does not keep what each turn costs, so the spend of the day is not shown here. Usage asks each Mac for it."
@@ -39,7 +40,15 @@ struct DashboardOverviewPage: View {
             if model.layout() == .notion || model.showingProjects {
                 HomeOverview(model: model)
             } else {
-                classic
+                ScrollViewReader { reader in
+                    classic
+                        .environment(reviews)
+                        .onChange(of: reviews.reveal) { _, visit in
+                            guard let visit else { return }
+                            reader.scrollTo(visit, anchor: .top)
+                            reviews.reveal = nil
+                        }
+                }
             }
             if let destination = model.talkDestination {
                 let visit = model.overviewVisit
@@ -670,6 +679,7 @@ struct OverviewLeadKeys {
     private let appID: ObjectIdentifier?
     private let generation: Int?
     private let epoch: UInt32?
+    private let project: AgentsProject.ID?
 
     init(_ lead: DashboardAgent, in model: DashboardModel) {
         self.lead = lead
@@ -681,6 +691,7 @@ struct OverviewLeadKeys {
         appID = app.map(ObjectIdentifier.init)
         generation = app?.dashboardGeneration(lead.hostID)
         epoch = app?.hosts[lead.hostID]?.state.epoch
+        project = model.needsYou.projectID
     }
 
     func handle(_ key: KeyEquivalent, modifiers: EventModifiers, phase: KeyPress.Phases,
@@ -692,6 +703,20 @@ struct OverviewLeadKeys {
 
     @discardableResult
     func press(visible: Bool) -> Bool {
+        guard current(visible: visible) != nil else { return false }
+        model.chosenLead = lead.id
+        return true
+    }
+
+    func canReview(_ follow: NeedsYouFollow, visible: Bool) -> Bool {
+        guard !model.isFixture, model.artifacts == nil, model.needsYou.projectID == project,
+              let item = model.inboxApproval(for: lead), item.follow == follow,
+              let key = item.frontKey, !model.needsYouAnswer(key).sending,
+              let state = current(visible: visible) else { return false }
+        return state.asks.filter { $0.id == item.id } == [item]
+    }
+
+    private func current(visible: Bool) -> DashboardState? {
         let app = model.registeredApp()
         guard visible, model.layout() == .classic, model.acceptsOverviewAction(visit),
               let board = model.owner?.dashboard, board.placement == placement,
@@ -699,10 +724,9 @@ struct OverviewLeadKeys {
               app?.stopping != true, generation == app?.dashboardGeneration(lead.hostID),
               epoch == app?.hosts[lead.hostID]?.state.epoch,
               let target, target.parent.isEmpty, model.shownLeads.contains(lead),
-              let (_, drawn, current, _) = model.currentAgent(lead, target: target),
-              drawn == lead, current == lead else { return false }
-        model.chosenLead = lead.id
-        return true
+              let (state, drawn, current, _) = model.currentAgent(lead, target: target),
+              drawn == lead, current == lead else { return nil }
+        return state
     }
 }
 
@@ -922,13 +946,19 @@ extension DashboardModel {
     }
 }
 
+/// There is one disclosure per live question, whether opened here or from its Timeline mark.
+@MainActor @Observable private final class OverviewReviews {
+    var expanded = Set<UUID>()
+    var reveal: UUID?
+}
+
 /// What waits, as a card: what the agent works on, why it waits or what failed, and since when. A click opens
 /// its chat, where the owner answers.
 private struct InboxItem: View {
     @ObservedObject var model: DashboardModel
     let agent: DashboardAgent
     @State private var hovering = false
-    @State private var review: UUID?
+    @Environment(OverviewReviews.self) private var reviews
 
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
@@ -944,11 +974,12 @@ private struct InboxItem: View {
                     .padding(.bottom, 10)
             }
             if let item = model.inboxApproval(for: agent), let visit = item.follow?.visit, let key = item.frontKey {
-                let expanded = review == visit
+                let expanded = reviews.expanded.contains(visit)
                 Button {
                     guard model.inboxApproval(for: agent)?.follow == item.follow,
                           !model.needsYouAnswer(key).sending else { return }
-                    review = expanded ? nil : visit
+                    if expanded { reviews.expanded.remove(visit) }
+                    else { reviews.expanded.insert(visit) }
                 } label: {
                     Label(expanded ? "Hide request" : "Review", systemImage: expanded ? "chevron.down" : "chevron.right")
                         .font(model.look.ui(DashboardMetrics.bodyFont, .medium))
@@ -962,9 +993,11 @@ private struct InboxItem: View {
                 .accessibilityLabel("Review request from \(agent.name)")
                 .accessibilityValue(expanded ? "Expanded" : "Collapsed")
                 .accessibilityIdentifier("dashboard.needs.\(agent.id).review")
+                .onDisappear { reviews.expanded.remove(visit) }
+                .id(visit)
                 if expanded {
                     HomeAgentCard(model: model, item: item) {
-                        review == visit && model.inboxApproval(for: agent)?.follow == item.follow
+                        reviews.expanded.contains(visit) && model.inboxApproval(for: agent)?.follow == item.follow
                     }
                     .notionTokens(model.look.tokens)
                     .accessibilityElement(children: .contain)
@@ -974,7 +1007,6 @@ private struct InboxItem: View {
         }
         .dashboardCard(model.look, radius: model.look.innerRadius, lifted: hovering)
         .overlay { DashboardCurveAccent(agent: agent, look: model.look) }
-        .onDisappear { review = nil }
     }
 
     private var openChat: some View {
@@ -1224,6 +1256,8 @@ struct OverviewLaneMoment: Equatable {
 
 /// A lead's lane marks current work, a recorded event or the last reported activity.
 private struct LaneRow: View {
+    @Environment(OverviewReviews.self) private var reviews
+    @State private var visible = false
     @ObservedObject var model: DashboardModel
     let agent: DashboardAgent
     let names: CGFloat
@@ -1272,17 +1306,24 @@ private struct LaneRow: View {
                 }
                 if let mark = mark() {
                     let tone = look.tone(agent.status)
-                    let pill = HStack(spacing: 6) {
-                        if agent.status == .running { DashboardGlyph(icon: .spinner, size: 12, color: tone.text, line: 1.5) }
-                        Text(mark.label).font(look.ui(12.5)).monospacedDigit().foregroundStyle(agent.status == .idle ? look.body : tone.text).lineLimit(1)
+                    let pill = Group {
+                        if !model.isFixture, let item = model.inboxApproval(for: agent),
+                           let follow = item.follow, let key = item.frontKey, !model.needsYouAnswer(key).sending {
+                            review(follow, label: mark.label)
+                        } else {
+                            HStack(spacing: 6) {
+                                if agent.status == .running { DashboardGlyph(icon: .spinner, size: 12, color: tone.text, line: 1.5) }
+                                Text(mark.label).font(look.ui(12.5)).monospacedDigit().foregroundStyle(agent.status == .idle ? look.body : tone.text).lineLimit(1)
+                            }
+                            .padding(.horizontal, 8)
+                            .frame(height: DashboardMetrics.laneMark)
+                            .fixedSize()
+                        }
                     }
-                    .padding(.horizontal, 8)
-                    .frame(height: DashboardMetrics.laneMark)
                     .background(RoundedRectangle(cornerRadius: 6, style: .continuous).fill(agent.status == .idle ? look.wash : tone.wash))
                     .overlay(alignment: mark.atEnd ? .trailing : .leading) {
                         Rectangle().fill(agent.status == .idle ? look.muted : tone.text).frame(width: 2).padding(.vertical, 4)
                     }
-                    .fixedSize()
                     // Its edge at its time: the right edge late in the lane, else the left one.
                     if mark.atEnd {
                         HStack(spacing: 0) {
@@ -1317,6 +1358,34 @@ private struct LaneRow: View {
         }
         .frame(height: DashboardMetrics.laneRow)
         .overlay(alignment: .bottom) { Rectangle().fill(look.line).frame(height: 0.5).padding(.leading, names) }
+    }
+
+    private func review(_ follow: NeedsYouFollow, label: String) -> some View {
+        let keys = OverviewLeadKeys(agent, in: model)
+        let look = model.look
+        return Button {
+            guard mark() != nil, moment == (model.overviewMoments[agent.id] ?? OverviewLaneMoment(agent: agent)),
+                  keys.canReview(follow, visible: visible) else { return }
+            reviews.expanded.insert(follow.visit)
+            reviews.reveal = follow.visit
+        } label: {
+            ViewThatFits(in: .horizontal) {
+                Text("Review · \(label)").fixedSize()
+                Text("Review").fixedSize()
+                Image(systemName: "hand.raised")
+            }
+            .font(look.ui(12.5, .medium)).monospacedDigit()
+            .foregroundStyle(look.tone(agent.status).text)
+            .padding(.horizontal, 8)
+            .frame(height: DashboardMetrics.laneMark)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .accessibilityIdentifier("overview.review." + agent.id)
+        .accessibilityLabel("Review request from \(agent.name) · \(label)")
+        .help("Review request in Needs you · \(label)")
+        .onAppear { visible = true }
+        .onDisappear { visible = false }
     }
 
     /// Where the mark goes, its words, and whether it ends at its time (late in the lane) or starts there.
