@@ -55,7 +55,7 @@ struct DashboardPageKeys {
         layout = model.layout()
     }
 
-    private func active(keyboard: Bool) -> Bool {
+    private func active(keyboard: Bool, overviewNavigation: Bool = false) -> Bool {
         guard DashboardPageFocus.selected(in: model) == selected, model.forward == forward, model.appGeneration == registration,
               model.titleProject == project, model.overviewVisit == visit, model.layout() == layout,
               !model.needsYou.windowHidden else { return false }
@@ -64,12 +64,20 @@ struct DashboardPageKeys {
               dashboard.allowsPresentationAction, dashboard.isInHome || dashboard.isInFront,
               !owner.root.hasSheet, !owner.palette.isOpen, !owner.chief.isOn,
               let window = dashboard.presentationWindow,
-              window.attachedSheet == nil, !keyboard || !(window.firstResponder is NSTextView),
-              !PageCover.isCovered(dashboard.view) else { return false }
-        return true
+              window.attachedSheet == nil, !keyboard || !(window.firstResponder is NSTextView) else { return false }
+        let page = dashboard.view
+        if overviewNavigation {
+            let visible = page.visibleRect.intersection(page.bounds)
+            return !page.isHiddenOrHasHiddenAncestor && !visible.isEmpty && !PageCover.isCovered(page, in: visible)
+        }
+        return !PageCover.isCovered(page)
     }
 
     var canPress: Bool { active(keyboard: false) && model.activeAtWorkMenu == nil }
+
+    fileprivate var canNavigateOverview: Bool {
+        active(keyboard: false, overviewNavigation: true) && model.activeAtWorkMenu == nil
+    }
 
     func press(_ target: DashboardPageFocus) {
         guard canPress else { return }
@@ -105,7 +113,7 @@ struct DashboardPageKeys {
 
 extension DashboardModel {
     func acceptsOverviewAction(_ visit: UUID) -> Bool {
-        page == .overview && !showingProjects && overviewVisit == visit && DashboardPageKeys(self).canPress
+        page == .overview && !showingProjects && overviewVisit == visit && DashboardPageKeys(self).canNavigateOverview
     }
 }
 
