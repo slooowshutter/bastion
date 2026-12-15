@@ -889,6 +889,17 @@ pub(crate) fn key_refused(status: u16) -> bool {
     matches!(status, 401 | 402 | 403 | 429)
 }
 
+// Only an absent pool means "use the original alone". A partial order could
+// otherwise leave a single backup that some callers mistake for the original.
+fn runtime_pool<'a>(vault: &'a VaultFile, provider: &str, endpoint: &str) -> Result<Option<&'a Pool>, EngineError> {
+    let mut matching = vault.pools.iter().filter(|p| p.provider_id == provider && p.endpoint == endpoint);
+    let pool = matching.next();
+    if matching.next().is_some() || pool.is_some_and(|p| !p.complete_order()) {
+        return Err(selection_changed());
+    }
+    Ok(pool)
+}
+
 /// The first version stored Speech as a named Vault entry, with a region on each secret.
 /// Never strip a region and forward the remaining key to a different resource.
 pub(crate) fn legacy_speech_keys(paths: &Paths, region: &str, primary: &str) -> Result<Vec<Secret>, EngineError> {
@@ -905,7 +916,7 @@ pub(crate) fn legacy_speech_keys(paths: &Paths, region: &str, primary: &str) -> 
         .iter()
         .find(|k| speech_owner(k) && k.value.expose().split_once(':') == Some((region, primary)))
         .ok_or_else(|| EngineError::invalid("The Azure Speech key changed. Start again."))?;
-    let Some(pool) = selected(&vault, &owner.key_id, "") else {
+    let Some(pool) = runtime_pool(&vault, &owner.key_id, "")? else {
         return Ok(vec![Secret::new(primary.to_owned())]);
     };
     Ok(pool
@@ -942,7 +953,7 @@ pub(crate) fn ordered_keys_locked(
         return Err(EngineError::invalid("The provider key changed. Start again."));
     }
     let original = stored(PRIMARY, "", primary);
-    let Some(pool) = selected(&vault, provider, endpoint) else {
+    let Some(pool) = runtime_pool(&vault, provider, endpoint)? else {
         return Ok(vec![original.value]);
     };
     let mut seen = HashSet::new();
@@ -1150,6 +1161,84 @@ mod e3152_tests {
     }
 
     const RESOURCE: &str = "https://first.example.com";
+
+    #[test]
+    fn e4242_runtime_rejects_ambiguous_orders_only_on_the_selected_resource() -> Result<(), Box<dyn std::error::Error>> {
+        let folder = tempfile::tempdir()?;
+        let paths = Paths::new(folder.path());
+        let original = new_id();
+        azure(&paths, RESOURCE, &original)?;
+        let load = || ordered_keys(&paths, AZURE, RESOURCE, &original);
+        let other = pool(AZURE, "https://second.example.com");
+        let mut vault = VaultFile {
+            keys: vec![],
+            pools: vec![other.clone(), other],
+        };
+        write(&paths, &vault)?;
+        let keys = load()?;
+        assert!(keys.len() == 1 && keys[0].expose() == original);
+
+        let active = pool(AZURE, RESOURCE);
+        vault.pools.push(active.clone());
+        write(&paths, &vault)?;
+        let keys = load()?;
+        assert_eq!(keys.len(), 3);
+        assert!(keys[0] == active.backups[1].value && keys[1] == active.backups[0].value && keys[2].expose() == original);
+
+        let id = active.order[0].clone();
+        for order in [
+            vec![id.clone()],
+            vec![PRIMARY.into()],
+            vec![id.clone(), id.clone(), PRIMARY.into()],
+            vec![id, new_id(), PRIMARY.into()],
+        ] {
+            vault.pools[2].order = order;
+            write(&paths, &vault)?;
+            let before = std::fs::read(paths.vault_file())?;
+            assert!(load().is_err());
+            assert!(std::fs::read(paths.vault_file())? == before);
+        }
+        vault.pools[2] = active.clone();
+        vault.pools.push(active);
+        write(&paths, &vault)?;
+        assert!(load().is_err());
+        Ok(())
+    }
+
+    #[test]
+    fn e4242_legacy_speech_requires_one_complete_order_before_filtering_regions() -> Result<(), Box<dyn std::error::Error>> {
+        let folder = tempfile::tempdir()?;
+        let paths = Paths::new(folder.path());
+        let id = new_id();
+        let original = new_id();
+        let backup = new_id();
+        let load = || legacy_speech_keys(&paths, "area1", &original);
+        let mut vault = VaultFile {
+            keys: vec![stored(&id, voice_providers::LEGACY_AZURE_KEY, &format!("area1:{original}"))],
+            pools: vec![],
+        };
+        write(&paths, &vault)?;
+        let keys = load()?;
+        assert!(keys.len() == 1 && keys[0].expose() == original);
+        let mut active = pool(&id, "");
+        active.backups[0].value = Secret::new(format!("area1:{backup}"));
+        active.backups[1].value = Secret::new(format!("area2:{}", new_id()));
+        vault.pools.push(active.clone());
+        write(&paths, &vault)?;
+        let keys = load()?;
+        assert!(keys.len() == 2 && keys[0].expose() == backup && keys[1].expose() == original);
+
+        vault.pools[0].order.remove(0);
+        write(&paths, &vault)?;
+        let before = std::fs::read(paths.vault_file())?;
+        assert!(load().is_err());
+        assert!(std::fs::read(paths.vault_file())? == before);
+        vault.pools[0] = active.clone();
+        vault.pools.push(active);
+        write(&paths, &vault)?;
+        assert!(load().is_err());
+        Ok(())
+    }
 
     fn installed(paths: &Paths) -> Result<pb::VaultPool, Box<dyn std::error::Error>> {
         azure(paths, RESOURCE, &new_id())?;
