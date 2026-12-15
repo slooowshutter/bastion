@@ -236,6 +236,38 @@ final class PhoneAgentControls {
         return label
     }
 
+    /// Only search labels we can show. A detail's fallback for a missing list is not a verified model.
+    func treeModels(in home: PhoneHomeValues, details: PhoneAgentDetails) -> [PhoneAgentsTreeRow.ID: String] {
+        guard model.presence.active else { return [:] }
+        var labels: [PhoneAgentsTreeRow.ID: String] = [:]
+        for (record, rows) in Dictionary(grouping: home.rows, by: \.recordID) {
+            guard let (host, source, generation) = model.agentSource(on: record) else { continue }
+            let chats = Dictionary(grouping: host.work.chats, by: \.chatID)
+            let spaces = Dictionary(grouping: host.work.workspaces, by: \.workspaceID)
+            for row in rows {
+                guard let group = spaces[row.workspace.id], group.count == 1, let space = group.first,
+                      space.state == .ready, space.archivedMs == 0, space.movedMs == 0, space.moveID.isEmpty,
+                      space.movedToHostID.isEmpty, space.projectID.utf8.elementsEqual(row.projectID.utf8) else { continue }
+                for agent in details.agents(row) {
+                    let target = agent.target
+                    guard target.generation == generation, target.connection == source.connectionID,
+                          target.pairing == source.hostID, target.epoch == source.epoch,
+                          target.workspaceCreated == space.createdMs, target.branch.utf8.elementsEqual(space.branch.utf8),
+                          let matches = chats[agent.id.chatID], matches.count == 1, let chat = matches.first,
+                          chat.chatID.utf8.elementsEqual(agent.id.chatID.utf8),
+                          chat.parentChatID.utf8.elementsEqual(target.chat.parent.utf8),
+                          chat.nativeSessionID.utf8.elementsEqual(target.chat.native.utf8),
+                          chat.workspaceID.utf8.elementsEqual(agent.id.workspaceID.utf8), chat.createdMs == target.chat.created,
+                          chat.agent.utf8.elementsEqual(target.chat.agent.utf8), chat.model.utf8.elementsEqual(agent.modelID.utf8),
+                          PhoneRoot.pickerLabel(chat.model),
+                          PhoneRoot.agentWithListedModel(chat, on: host, lists: model.modelLists) != nil else { continue }
+                    labels[agent.id] = modelLabel(agent)
+                }
+            }
+        }
+        return labels
+    }
+
     func action(_ agent: PhoneAgentDetails.Agent) -> (item: PhoneAgentsTreeRow, turn: PhoneAgentTurn)? {
         let identity = agent.target
         guard let item = PhoneAgentsTreeRow.tree(in: agent.row, matches: [agent.chat], folded: [:]).first,

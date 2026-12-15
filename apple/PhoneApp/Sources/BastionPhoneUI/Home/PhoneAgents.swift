@@ -174,7 +174,7 @@ struct PhoneAgentsFilter {
 
     func groups(
         rows: [PhoneDrawerRow], projects: [PhoneProject], page: PhoneAgentsPage,
-        organizations: PhoneHomeOrganizations = PhoneHomeOrganizations()
+        organizations: PhoneHomeOrganizations = PhoneHomeOrganizations(), models: [PhoneAgentsTreeRow.ID: String] = [:]
     ) -> [Group] {
         var all = Self.uniqueProjects(projects)
         var known = Set(all.map(\.id))
@@ -201,7 +201,10 @@ struct PhoneAgentsFilter {
                 let full = projectMatch || matches(row.workspace.name) || matches(row.workspace.branch)
                 var result = row
                 result.chats = row.chats.compactMap { chat in
-                    guard (state == nil || chat.displayState == state), full || matches(chat.title) || matches(chat.agent)
+                    let id = PhoneAgentsTreeRow.ID(recordID: row.recordID, projectID: row.projectID,
+                                                  workspaceID: row.workspace.id, chatID: chat.id)
+                    guard (state == nil || chat.displayState == state),
+                          full || matches(chat.title) || matches(chat.agent) || models[id].map(matches) == true
                     else { return nil }
                     // A read failure must keep its parent branch unfolded.
                     var visible = chat
@@ -237,12 +240,14 @@ struct PhoneAgentsScreen: View {
     @Environment(\.scenePhase) private var phase
 
     var body: some View {
-        let matches = filter.groups(rows: home.rows, projects: home.projects, page: page, organizations: home.organizations)
+        let details = controls?.details(in: home) ?? PhoneAgentDetails()
+        let models = page == .agents ? controls?.treeModels(in: home, details: details) ?? [:] : [:]
+        let matches = filter.groups(rows: home.rows, projects: home.projects, page: page,
+                                    organizations: home.organizations, models: models)
         let dashboard = page == .projects && layout == .dashboard
             ? PhoneProjectDashboard(home: home, matches: matches, owner: filter.organization) : nil
         let groups = dashboard?.groups(for: drill) ?? matches
         let selected = home.organizations.choices.first { $0.id == filter.organization }
-        let details = controls?.details(in: home) ?? PhoneAgentDetails()
         let stale = home.waiting?.stale == true
         let searchingProjects = page == .projects && !filter.query.isEmpty
         let now = Date()
@@ -324,7 +329,7 @@ struct PhoneAgentsScreen: View {
                                     open: { select($0, chatID: nil) }, inspect: { inspect($0) })
                             }
                         } else {
-                            PhoneAgentsTree(items: group.agents, filter: $filter, details: details, inspect: { inspect($0) }) {
+                            PhoneAgentsTree(items: group.agents, filter: $filter, details: details, models: models, inspect: { inspect($0) }) {
                                 select($0, chatID: $1)
                             }
                         }
@@ -384,7 +389,7 @@ struct PhoneAgentsScreen: View {
                     ContentUnavailableView("Agent unavailable", systemImage: "person.crop.circle.badge.exclamationmark")
                 }
             }
-            .searchable(text: $filter.query, prompt: page == .agents ? "Find an agent or workspace" : "Find a project or workspace")
+            .searchable(text: $filter.query, prompt: page == .agents ? "Find an agent, model or workspace" : "Find a project or workspace")
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
                     Button(page == .projects ? "Agents" : "Projects") {
@@ -509,6 +514,7 @@ struct PhoneAgentsTree: View {
     @Environment(PhoneAgentControls.self) private var controls: PhoneAgentControls?
     @Binding var filter: PhoneAgentsFilter
     var details: PhoneAgentDetails?
+    var models: [PhoneAgentsTreeRow.ID: String] = [:]
     var inspect: (@MainActor (PhoneAgentDetails.Agent) -> Void)?
     let open: @MainActor (PhoneDrawerRow, String) -> Void
 
@@ -528,8 +534,9 @@ struct PhoneAgentsTree: View {
                 } label: {
                     VStack(alignment: .leading) {
                         Text(verbatim: chat.title).phoneFont(PhoneTheme.Home.rowSize, .semibold)
-                        Text([chat.agent, row.workspace.name].filter { !$0.isEmpty }.joined(separator: " · "))
+                        Text(verbatim: [chat.agent, models[item.id] ?? "", row.workspace.name].filter { !$0.isEmpty }.joined(separator: " · "))
                             .phoneFont(PhoneTheme.Home.detailSize)
+                            .fixedSize(horizontal: false, vertical: true)
                         HStack {
                             Circle().fill(chat.displayState.color).frame(width: PhoneTheme.Drawer.chatDot, height: PhoneTheme.Drawer.chatDot)
                                 .accessibilityHidden(true)

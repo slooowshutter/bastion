@@ -258,8 +258,8 @@ extension PhoneRoot {
         return result
     }
 
-    // The host's selected model need not be the one running an unfinished turn.
-    private static func chatCaption(_ chat: BNChat, on host: PhoneHost, lists: ModelLists) -> String? {
+    // Both the picker and Agents require a current, unambiguous entry for the selected model.
+    static func agentWithListedModel(_ chat: BNChat, on host: PhoneHost, lists: ModelLists) -> BNAgent? {
         if case .UNRECOGNIZED = chat.state { return nil }
         guard chat.state != .unspecified, !chat.chatID.isEmpty, chat.createdMs > 0, !chat.agent.isEmpty, !chat.model.isEmpty,
               host.work.agents.count(where: { $0.agentID == chat.agent }) == 1,
@@ -268,10 +268,16 @@ extension PhoneRoot {
               let list = lists.list(host: host.id, agent: chat.agent),
               list.models.count(where: { $0.id == chat.model }) == 1,
               let choice = list.models.first(where: { $0.id.utf8.elementsEqual(chat.model.utf8) }),
-              !choice.name.isEmpty else { return nil }
+              pickerLabel(choice.name) else { return nil }
+        return agent
+    }
+
+    // The host's selected model need not be the one running an unfinished turn.
+    private static func chatCaption(_ chat: BNChat, on host: PhoneHost, lists: ModelLists) -> String? {
+        guard let agent = agentWithListedModel(chat, on: host, lists: lists) else { return nil }
         let name = AgentKinds.name(of: agent)
         let model = lists.name(of: chat.model, agent: chat.agent, host: host.id)
-        guard pickerLabel(name), pickerLabel(model) else { return nil }
+        guard pickerLabel(name) else { return nil }
         return "\(name) · \(model)"
     }
 
