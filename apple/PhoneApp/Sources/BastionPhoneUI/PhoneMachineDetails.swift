@@ -39,6 +39,9 @@ struct PhoneMachineDetails: View {
         var line: String { agent + " · " + state.spoken }
     }
 
+    // Inspection compares Activity across updates. A label or clock change must not retire it.
+    typealias Reading = (model: String?, turnStarted: Date?)
+    let readings: [PhoneAgentDetails.Target: Reading]
     let name: String
     let recordID: String
     let activity: [Activity]
@@ -64,6 +67,8 @@ struct PhoneMachineDetails: View {
         scoped.organizations = PhoneHomeOrganizations([live.host], rows: rows)
         home = scoped
         let agents = controls?.details(in: scoped)
+        let models = agents.flatMap { controls?.treeModels(in: scoped, details: $0) } ?? [:]
+        var readings: [PhoneAgentDetails.Target: Reading] = [:]
         activity = rows.flatMap { row -> [Activity] in
             guard row.menu?.ready == true else { return [] }
             let candidates = agents?.agents(row) ?? []
@@ -72,14 +77,20 @@ struct PhoneMachineDetails: View {
                       PhoneRoot.canOpenAgent(row, chatID: chat.id, in: [live.host]) else { return nil }
                 let space = row.workspace.name
                 let title = space == chat.title ? space : space + " · " + chat.title
-                let target = candidates.first {
+                let agent = candidates.first {
                     $0.chat.id.utf8.elementsEqual(chat.id.utf8) && $0.chat.state == chat.state
                         && $0.target.connection == live.id.source.connection && $0.target.generation == live.id.source.generation
                         && $0.target.epoch == live.id.epoch && $0.target.pairing.utf8.elementsEqual(live.id.source.hostID.utf8)
-                }?.target
-                return Activity(id: chat.id, title: title, agent: chat.agent, state: chat.state, target: target)
+                }
+                if let agent {
+                    let model = models[agent.id].flatMap { $0 == "Unavailable" ? nil : $0 }
+                    let start = chat.state == .working && agent.isWorking ? agent.turnStarted : nil
+                    if model != nil || start != nil { readings[agent.target] = (model, start) }
+                }
+                return Activity(id: chat.id, title: title, agent: chat.agent, state: chat.state, target: agent?.target)
             }
         }
+        self.readings = readings
         if store.loadTarget(mac)?.link == live.id, let health = store.entry(mac.id).health {
             storage = Self.storage(health)
         } else {
@@ -107,7 +118,6 @@ struct PhoneMachineDetails: View {
                     .foregroundStyle(C.soft)
             }
             ForEach(activity) { item in
-                let label = Text(verbatim: item.title + ", " + item.line)
                 let id = "machines.details.\(recordID).chat.\(item.id)"
                 if item.target != nil, let inspect {
                     Button { inspect(item) } label: {
@@ -120,14 +130,10 @@ struct PhoneMachineDetails: View {
                         .contentShape(Rectangle())
                     }
                     .buttonStyle(PhonePlainStyle())
-                    .accessibilityLabel(label)
                     .accessibilityHint("Shows this agent’s details")
                     .accessibilityIdentifier(id)
                 } else {
-                    line(item)
-                        .accessibilityElement(children: .ignore)
-                        .accessibilityLabel(label)
-                        .accessibilityIdentifier(id)
+                    line(item).accessibilityIdentifier(id)
                 }
             }
             ForEach(terminals) { terminal in
@@ -171,14 +177,27 @@ struct PhoneMachineDetails: View {
         .padding(.vertical, W.rowVertical)
     }
 
-    private func line(_ item: Activity) -> some View {
-        HStack(alignment: .firstTextBaseline, spacing: W.machineGap) {
+    @ViewBuilder private func line(_ item: Activity) -> some View {
+        let reading = item.target.flatMap { readings[$0] }
+        let content = HStack(alignment: .firstTextBaseline, spacing: W.machineGap) {
             PhoneDot(color: item.state.color, size: W.machineDot)
                 .alignmentGuide(.firstTextBaseline) { $0[.bottom] }
             VStack(alignment: .leading, spacing: W.rowLineGap) {
                 Text(verbatim: item.title).foregroundStyle(C.body)
                 Text(verbatim: item.line).foregroundStyle(C.soft)
+                if let model = reading?.model {
+                    Text(verbatim: "Selected model · " + model).foregroundStyle(C.soft)
+                }
+                if let start = reading?.turnStarted {
+                    PhoneAgentElapsed(start: start).foregroundStyle(C.soft)
+                }
             }
+        }
+        if reading != nil {
+            content.accessibilityElement(children: .combine)
+        } else {
+            content.accessibilityElement(children: .ignore)
+                .accessibilityLabel(Text(verbatim: item.title + ", " + item.line))
         }
     }
 }
