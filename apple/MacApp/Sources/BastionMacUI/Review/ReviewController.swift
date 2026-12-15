@@ -557,6 +557,29 @@ public final class ReviewController {
 
     // MARK: - The drawers
 
+    // A confirmed merge and the header's agent prompt share the same busy state.
+    private var confirmingMerge: Key?
+
+    func beginMerge(_ selection: WorkSelection) -> Bool {
+        guard confirmingMerge == nil, let key, ready == selection, sendingAction.insert(key).inserted else { return false }
+        confirmingMerge = key
+        renderHeader()
+        return true
+    }
+
+    func finishMerge() {
+        guard let key = confirmingMerge else { return }
+        confirmingMerge = nil
+        sendingAction.remove(key)
+        renderHeader()
+    }
+
+    func mergeObservation(for selection: WorkSelection) -> FeedReview? {
+        guard let key, !sendingAction.contains(key) || confirmingMerge == key,
+              let observed = feedReview(for: selection, visit: editorVisit), observed.checks != nil else { return nil }
+        return observed
+    }
+
     func activityTarget(_ view: ReviewActivityView) -> ReviewActivityTarget? {
         guard checksView?.activity === view, gitEnded.isEmpty, shell.shownDrawers.contains(.checks) else { return nil }
         return ReviewActivityTarget.current(self)

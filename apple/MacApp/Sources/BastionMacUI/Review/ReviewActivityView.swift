@@ -16,6 +16,13 @@ final class ReviewActivityView: FlippedView {
     // A close and reopen cannot turn an unanswered prompt into another send.
     private var attempt: (host: String, chat: BNChat, message: String)?
     private var sending = false
+    private var merge: ReviewPullMerge?
+    private var prepared: BNPullMergeTarget?
+    private var method: BNMergeMethod?
+    private var merging = false
+    private var attempted: BNPullMergeTarget?
+    private let mergeChanged = "The review changed. Reopen review activity to check the latest revision."
+    private let mergeUncertain = "The merge was not confirmed. Check GitHub before taking another action."
     private let changed = "The review, chat or connection changed. Close review activity and check again."
     private let uncertain = "Delivery was not confirmed. Check the chat before asking again."
     var expanded: Bool { disclosure != nil }
@@ -31,13 +38,23 @@ final class ReviewActivityView: FlippedView {
     func refresh(_ owner: ReviewController) {
         self.owner = owner
         let now = owner.activityTarget(self)
-        guard now != target else { return }
-        target = now
-        dismiss()
+        if now != target {
+            target = now
+            dismiss()
+        } else if let id = disclosure, message.isEmpty, details != nil, merge != mergeSource() {
+            if merge != nil {
+                status(merging ? mergeUncertain : mergeChanged, id)
+            } else {
+                redraw()
+            }
+        }
     }
 
     func dismiss() {
         disclosure = nil
+        merge = nil
+        prepared = nil
+        method = nil
         task?.cancel()
         task = nil
         generation = nil
@@ -106,7 +123,7 @@ final class ReviewActivityView: FlippedView {
     }
 
     private func confirm(_ id: UUID, destination: BNChat) {
-        guard !sending, message.isEmpty, disclosure == id, selected == destination else { return }
+        guard !sending, !merging, message.isEmpty, disclosure == id, selected == destination else { return }
         guard let target, let selected, let details, let owner, let chat = owner.reviewChat,
               let epoch = generation, let link = owner.connection(target.selection.hostID),
               let key = owner.key, current(id), target.choices(owner).contains(selected),
@@ -173,6 +190,114 @@ final class ReviewActivityView: FlippedView {
         attempt?.host == target.selection.hostID && attempt?.chat == chat
     }
 
+    // MARK: A separate, owner-confirmed merge. The header still asks the agent.
+
+    private func mergeSource() -> ReviewPullMerge? {
+        guard let owner, let generation, let details, !sending else { return nil }
+        return ReviewPullMerge(owner, view: self, details: details, generation: generation)
+    }
+
+    private func mergeButton(_ title: String, _ name: String, source: ReviewPullMerge, id: UUID,
+                             action: @escaping @MainActor (SheetFootButton) -> Void) {
+        let control = SheetFootButton()
+        control.identifier = .init("review.activity.merge." + name)
+        control.show(title: title, style: name == "confirm" ? .destructive : .normal, enabled: !merging)
+        control.focusRingType = .exterior
+        control.setAccessibilityLabel(title)
+        control.onPress = { [weak self, weak control] in
+            guard let self, let control, control.superview === self, control.pressClickCount == 1,
+                  !merging, message.isEmpty, current(id), !control.isHiddenOrHasHiddenAncestor,
+                  !control.visibleRect.isEmpty, !PageCover.isCovered(control) else { return }
+            guard source == mergeSource() else { return status(mergeChanged, id) }
+            action(control)
+        }
+        addSubview(control)
+    }
+
+    private func showMerge(_ source: ReviewPullMerge, _ id: UUID) {
+        guard let prepared else {
+            mergeButton("Review merge", "review", source: source, id: id) { [weak self] button in
+                self?.dispatch(source, id, button, confirmation: nil)
+            }
+            return
+        }
+        label("\(prepared.repo) #\(prepared.number)\nFrom \(prepared.branch)\nInto \(prepared.base)", "merge.branch")
+        label("Commit \(prepared.head)", "merge.head", meta: true)
+        let methods: [(BNMergeMethod, String, String)] = [
+            (.squash, "squash", "Squash and merge"), (.merge, "merge", "Create a merge commit"), (.rebase, "rebase", "Rebase and merge"),
+        ]
+        for (choice, key, title) in methods {
+            mergeButton(choice == method ? "✓ " + title : title, key, source: source, id: id) { [weak self] _ in
+                self?.method = choice
+                self?.redraw()
+            }
+        }
+        guard let method, let choice = methods.first(where: { $0.0 == method }) else { return }
+        label("\(choice.2) into \(prepared.base)? GitHub applies this directly. Bastion cannot undo it.", "merge.question")
+        mergeButton("Confirm merge", "confirm", source: source, id: id) { [weak self] button in
+            self?.dispatch(source, id, button, confirmation: (prepared, method))
+        }
+    }
+
+    private enum MergeReply: Sendable {
+        case prepared(BNPullMergeTarget)
+        case submitted(BNPullRequest)
+    }
+
+    private func dispatch(_ source: ReviewPullMerge, _ id: UUID, _ button: SheetFootButton,
+                          confirmation: (BNPullMergeTarget, BNMergeMethod)?) {
+        guard let owner, let chat = owner.reviewChat,
+              confirmation == nil || owner.beginMerge(source.activity.selection) else { return }
+        let link = source.machine.connection
+        let host = source.machine.welcome
+        let epoch = source.generation
+        let request = source.request
+        merging = true
+        button.show(title: confirmation == nil ? "Checking revision…" : "Merging…", style: .normal, enabled: false)
+        let call = chat.enqueue(on: link, ofHost: source.activity.selection.hostID, checking: { [weak self, weak button] in
+            guard let self, let button, button.superview === self, !button.isHiddenOrHasHiddenAncestor,
+                  !button.visibleRect.isEmpty, !PageCover.isCovered(button), message.isEmpty,
+                  current(id), mergeSource() == source else { return false }
+            if let (target, method) = confirmation {
+                guard prepared == target, self.method == method, attempted != target, source.matches(target) else { return false }
+                attempted = target
+            }
+            return true
+        }) { connection -> MergeReply in
+            guard connection.chatActionGeneration == epoch else { throw ChatController.Unsent() }
+            if let (target, method) = confirmation {
+                return .submitted(try await connection.confirmPullMerge(target, method: method, generation: epoch, expectedHostID: host))
+            }
+            return .prepared(try await connection.preparePullMerge(request, generation: epoch, expectedHostID: host))
+        }
+        Task { [weak self, weak owner] in
+            let result = await call.result
+            let same = await link.chatActionGeneration == epoch
+            if confirmation != nil { owner?.finishMerge() }
+            guard let self else { return }
+            merging = false
+            guard disclosure == id else { return redraw() }
+            guard same, message.isEmpty, current(id), mergeSource() == source, button.superview === self,
+                  !button.isHiddenOrHasHiddenAncestor, !button.visibleRect.isEmpty, !PageCover.isCovered(button)
+            else { return status(confirmation == nil ? mergeChanged : mergeUncertain, id) }
+            switch result {
+            case .success(.prepared(let target)):
+                guard source.matches(target) else { return status(mergeChanged, id) }
+                guard attempted != target else { return status(mergeUncertain, id) }
+                prepared = target
+                redraw()
+            case .success(.submitted(let request)):
+                guard request.number == source.activity.number, request.url.utf8.elementsEqual(source.activity.url.utf8)
+                else { return status(mergeUncertain, id) }
+                status(request.state == .merged ? "Merged on GitHub." : "The pull request is still open. Check its status on GitHub.", id)
+            case .failure(is ChatController.Unsent):
+                status(mergeChanged, id)
+            case .failure:
+                status(confirmation == nil ? "Could not verify this revision. Check the Mac version, branch and GitHub access." : mergeUncertain, id)
+            }
+        }
+    }
+
     // MARK: The inline disclosure, inside the existing Checks scroll view
 
     private func label(_ text: String, _ id: String, meta: Bool = false) {
@@ -204,6 +329,10 @@ final class ReviewActivityView: FlippedView {
             if expanded { dismiss() } else { open() }
         }
         guard let id = disclosure else { return }
+        if message.isEmpty, let source = mergeSource() {
+            if merge == nil { merge = source }
+            if merge == source { showMerge(source, id) }
+        }
         if let details {
             if details.cut { label("The Mac returned only part of the activity.", "cut", meta: true) }
             for (index, note) in details.reviews.reversed().enumerated() {
