@@ -59,6 +59,9 @@ public struct MachineLoadSeries: Sendable, Equatable {
         public let total: Bucket
         public let buckets: [Bucket]
         public let hasEarlier: Bool
+        let peakProcessor: BNMachineLoadSample?
+        let firstMemory: BNMachineLoadSample?
+        let lastMemory: BNMachineLoadSample?
     }
 
     public let measuredMs: UInt64
@@ -94,6 +97,19 @@ public struct MachineLoadSeries: Sendable, Equatable {
         let start = end >= span ? end - span : 0
         let reading = samples.drop(while: { $0.atMs <= start }).prefix(while: { $0.atMs <= end })
         let total = Bucket(start: start, end: end, samples: reading)
+        // A bucket average can hide a spike. Keep the first occurrence of a tied peak.
+        var peak: BNMachineLoadSample?
+        var firstMemory: BNMachineLoadSample?
+        var lastMemory: BNMachineLoadSample?
+        for sample in reading {
+            if sample.hasMemoryPercent {
+                if firstMemory == nil { firstMemory = sample }
+                lastMemory = sample
+            }
+            guard sample.hasProcessorPercent else { continue }
+            if let peak, peak.processorPercent >= sample.processorPercent { continue }
+            peak = sample
+        }
         var buckets: [Bucket] = []
         var remaining = reading
         var left = start
@@ -105,6 +121,7 @@ public struct MachineLoadSeries: Sendable, Equatable {
             left = right
         }
         let older = samples.first.map { $0.atMs <= start } ?? false
-        return Window(total: total, buckets: buckets, hasEarlier: older && earlier + 1 < Period.month.seconds / period.seconds)
+        return Window(total: total, buckets: buckets, hasEarlier: older && earlier + 1 < Period.month.seconds / period.seconds,
+                      peakProcessor: peak, firstMemory: firstMemory, lastMemory: lastMemory)
     }
 }
