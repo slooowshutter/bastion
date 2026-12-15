@@ -89,9 +89,11 @@ public struct AgentBranchReport: Equatable, Sendable {
         var count = 0
         var agentTime: UInt64? = 0
         var cost: Double? = 0
+        var tokens = AgentTurnReport.Tokens()
 
         mutating func add(_ value: Totals) -> Bool {
             guard value.count > 0 else { return true }
+            guard tokens.add(value.tokens) else { return false }
             count += value.count
             if let time = agentTime, let other = value.agentTime {
                 let (total, overflow) = time.addingReportingOverflow(other)
@@ -115,7 +117,7 @@ public struct AgentBranchReport: Equatable, Sendable {
             let turns = count == 1 ? "1 reported turn today" : "\(count) reported turns today"
             let duration = LoadedToolCall.formatted(agentTime) ?? "not reported"
             let price = cost.map(WorkspaceSpend.reportedDollars) ?? "not reported"
-            return "\(turns) · Agent time \(duration) · Cost \(price)"
+            return "\(turns) · Agent time \(duration) · Cost \(price)\(tokens.suffix)"
         }
     }
 
@@ -137,7 +139,7 @@ public struct AgentBranchReport: Equatable, Sendable {
                 let part = BNUsageReport.with { $0.rows = records }
                 guard let turns = AgentTurnReport(part, request: member.request, hostID: hostID),
                       turns.turns.allSatisfy({ ($0.durationMs ?? 0) <= $0.endMs - member.request.createdMs }) else { return nil }
-                own = Totals(count: turns.turns.count, agentTime: turns.durationMs, cost: turns.costUSD)
+                own = Totals(count: turns.turns.count, agentTime: turns.durationMs, cost: turns.costUSD, tokens: turns.tokens)
             }
             individual[id] = own
             var branch = branches[id] ?? Totals()
