@@ -74,8 +74,9 @@ struct PhoneKeyPriorities: CustomReflectable {
             for pool in inactive ? vault.inactivePools : vault.pools {
                 let provider = pool.providerID
                 let original = owners[provider]
+                // The Mac keeps Azure backups scoped to the exact saved endpoint spelling.
                 guard pool.unknownFields.data.isEmpty, !pool.keys.isEmpty,
-                      scopes[provider, default: []].insert(pool.endpoint.lowercased()).inserted,
+                      scopes[provider, default: []].insert(pool.endpoint).inserted,
                       inactive || active.insert(provider).inserted else { return nil }
                 let use: Use
                 switch provider {

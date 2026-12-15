@@ -131,7 +131,8 @@ struct PhoneHomeActions {
     /// Talk: a talk with the voice agent starts, on the Ideas place that shows it; while one runs, it opens there.
     var talk: @MainActor () -> Void = {}
     var openNeedsYou: @MainActor () -> Void = {}
-    var open: @MainActor (PhoneDrawerRow) -> Void = { _ in }
+    /// Standalone workspaces. Live Home uses the same checked route as its chat buttons.
+    var open: (@MainActor (PhoneDrawerRow) -> Void)?
     var openAgent: @MainActor (PhoneDrawerRow, String?) -> Bool = { _, _ in false }
     var openChief: (@MainActor (PhoneChiefAgents.Target) -> Bool)?
     var current: @MainActor (PhoneHomeNeedsChat) -> Bool = { _ in false }
@@ -567,7 +568,14 @@ struct PhoneHomeScreen: View {
                 ForEach(rows) { row in
                     let review = shipping ? PhoneHomeReview(row, in: actions.reviewSources) : nil
                     stack {
-                        Button { actions.open(row) } label: {
+                        Button {
+                            guard available else { return }
+                            if let open = actions.open {
+                                open(row)
+                            } else if !actions.openAgent(row, nil) {
+                                response = "This workspace is no longer available."
+                            }
+                        } label: {
                             HStack(spacing: H.gap) {
                                 PhoneProjectBadge(face: row.face, size: H.project, state: row.workspace.state)
                                 VStack(alignment: .leading, spacing: 2) {

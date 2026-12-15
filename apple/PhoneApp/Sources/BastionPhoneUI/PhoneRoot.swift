@@ -1023,19 +1023,13 @@ struct PhoneLiveRoot: View {
                 projects: PhoneRoot.dashboardProjects(model.hosts), hosts: model.hosts,
                 attention: PhoneHomeNeedsChat.live(rows, model: model), shippingTargets: shipping)
         }
-        func openAgent(_ row: PhoneDrawerRow, _ chatID: String?, in home: PhoneHomeValues) -> Bool {
-            guard home.organizations.current(row, in: model.hosts),
-                  PhoneRoot.canOpenAgent(row, chatID: chatID, in: model.hosts) else { return false }
-            openRow(row, chatID: chatID)
-            return true
-        }
         func machineAgents(_ sheet: PhoneRootSheet) -> PhoneMachineAgents {
             let approval = PhoneAgentApproval.Route(notifier: notifier) {
                 loaded && scenePhase == .active && showing == sheet && !drawerOpen
                     && ideaFlow.sheet == nil && ideaFlow.viewing == nil && !flow.isOpen
             }
             return PhoneMachineAgents(controls: agentControls, approval: approval) { row, chat in
-                guard approval.visible(), openAgent(row, chat, in: homeValues()) else { return false }
+                guard approval.visible(), openRow(row, chatID: chat, in: homeValues()) else { return false }
                 opening.cancel()
                 showing = nil
                 return true
@@ -1073,8 +1067,8 @@ struct PhoneLiveRoot: View {
                             PhoneHomeScreen(
                                 values: home,
                                 actions: PhoneHomeActions(
-                                    talk: startTalk, openNeedsYou: { needsPath = []; tab = .needsYou }, open: { openRow($0, chatID: nil) },
-                                    openAgent: { openAgent($0, $1, in: home) },
+                                    talk: startTalk, openNeedsYou: { needsPath = []; tab = .needsYou },
+                                    openAgent: { openRow($0, chatID: $1, in: home) },
                                     openChief: { target in
                                         guard onDashboard, loaded, scenePhase == .active, showing == nil,
                                               ideaFlow.sheet == nil, ideaFlow.viewing == nil,
@@ -1308,7 +1302,7 @@ struct PhoneLiveRoot: View {
                 NeedsYouStepsBrowser(target: target, home: home) { row, chatID in
                     guard tab == .needsYou, scenePhase == .active, needsPath.isEmpty, !drawerOpen,
                           showing == .needsAgent(target) else { return false }
-                    return openAgent(row, chatID, in: home)
+                    return openRow(row, chatID: chatID, in: home)
                 }
                 .environment(agentControls)
                 .environment(\.phoneAgentApproval, PhoneAgentApproval.Route(notifier: notifier) {
@@ -1541,8 +1535,7 @@ struct PhoneLiveRoot: View {
                           atRoot, scenePhase == .active, current.current(model), card.current(model, allWaiting: true),
                           PhoneRoot.canOpenAgent(card.row, chatID: card.chatID, in: model.hosts)
                     else { return false }
-                    openRow(card.row, chatID: card.chatID)
-                    return true
+                    return openRow(card.row, chatID: card.chatID)
                 }, active: {
                     loaded && drawer == .needsPanel && contents.place == drawerPlace && showing == nil
                         && atRoot && scenePhase == .active && current.current(model)
@@ -1731,15 +1724,13 @@ struct PhoneLiveRoot: View {
 
     /// A workspace from the drawer or the Dashboard: its chat (the one given, else the one the phone last watched
     /// there, else its newest) as the first screen.
-    private func openRow(_ row: PhoneDrawerRow, chatID: String?) {
-        guard PhoneRoot.canOpen(workspaceID: row.workspace.id, recordID: row.recordID, in: model.hosts) else { return }
-        if let chatID {
-            guard row.containsChat(chatID, on: model.hosts) else { return }
-            if model.chatRecordID != row.recordID || model.chat?.chatID != chatID { model.watchChat(chatID, on: row.recordID) }
+    @discardableResult
+    private func openRow(_ row: PhoneDrawerRow, chatID: String?, in home: PhoneHomeValues? = nil) -> Bool {
+        PhoneRoot.openRow(row, chatID: chatID, home: home, model: model) { route in
+            tab = .workspaces
+            path = [route]
+            drawerOpen = false
         }
-        tab = .workspaces
-        path = [.chat(recordID: row.recordID, workspaceID: row.workspace.id)]
-        drawerOpen = false
     }
 
     private func showShipping(_ target: NeedsYouShipping) {
@@ -3289,6 +3280,29 @@ extension PhoneRoot {
     /// True when `workspaceID` is a workspace of the host of `recordID`.
     static func canOpen(workspaceID: String, recordID: String, in hosts: [PhoneHost]) -> Bool {
         hosts.contains { $0.id == recordID && holds($0, workspaceID: workspaceID) }
+    }
+
+    /// A sheet may dismiss only after the selected row passes the drawer's final chat checks.
+    static func openRow(
+        _ row: PhoneDrawerRow, chatID: String?, home: PhoneHomeValues?, model: PhoneModel, select: (PhoneLiveRoute) -> Void
+    ) -> Bool {
+        let hosts = model.hosts
+        if let home {
+            guard row.fromSyncedHost, home.organizations.current(row, in: hosts),
+                  canOpenAgent(row, chatID: chatID, in: hosts),
+                  let host = hosts.first(where: { $0.id == row.recordID }),
+                  host.record.firstHostID?.isEmpty == false, !host.catchingUp,
+                  PhoneMachineRow.link(of: host) == .connected, model.connection(ofRecord: row.recordID) != nil,
+                  let space = host.work.workspaces.first(where: { $0.workspaceID == row.workspace.id }),
+                  space.label == row.workspace.name, space.branch == row.workspace.branch else { return false }
+        }
+        guard canOpen(workspaceID: row.workspace.id, recordID: row.recordID, in: hosts) else { return false }
+        if let chatID {
+            guard row.containsChat(chatID, on: hosts) else { return false }
+            if model.chatRecordID != row.recordID || model.chat?.chatID != chatID { model.watchChat(chatID, on: row.recordID) }
+        }
+        select(.chat(recordID: row.recordID, workspaceID: row.workspace.id))
+        return true
     }
 
     /// The path without the screens of a workspace that is gone: from the
