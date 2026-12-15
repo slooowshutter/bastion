@@ -73,6 +73,16 @@ impl Default for Machine {
     }
 }
 
+impl Machine {
+    fn live_hold(&self) -> std::sync::MutexGuard<'_, Option<Box<dyn AwakeHold>>> {
+        let mut hold = crate::helpers::lock(&self.hold);
+        if hold.as_mut().is_some_and(|held| !held.alive()) {
+            *hold = None;
+        }
+        hold
+    }
+}
+
 /// `state/machine.json`.
 #[derive(Debug, Default, serde::Serialize, serde::Deserialize)]
 struct MachineFile {
@@ -337,13 +347,7 @@ impl Engine {
             pb::KeepAwake::Always => true,
             pb::KeepAwake::WhileWorkRuns | pb::KeepAwake::Unspecified => self.work_runs(&*runner).await,
         };
-        let mut hold = match self.machine().hold.lock() {
-            Ok(hold) => hold,
-            Err(poisoned) => poisoned.into_inner(),
-        };
-        if hold.as_mut().is_some_and(|held| !held.alive()) {
-            *hold = None;
-        }
+        let mut hold = self.machine().live_hold();
         match (want, hold.is_some()) {
             (true, false) => match runner.hold_awake(std::process::id()) {
                 Ok(held) => {
@@ -361,7 +365,7 @@ impl Engine {
     }
 
     fn awake_held(&self) -> bool {
-        self.machine().hold.lock().map(|hold| hold.is_some()).unwrap_or(false)
+        self.machine().live_hold().is_some()
     }
 
     /// A sample of `ps` for the hot rule.
@@ -567,6 +571,38 @@ mod tests {
     use super::runner::fake::FakeRunner;
     use super::*;
     use crate::engine::EngineOptions;
+
+    #[tokio::test]
+    async fn e4194_health_reaps_an_expired_hold_once_without_restarting_it() -> Result<(), Box<dyn std::error::Error>> {
+        use std::sync::atomic::{AtomicBool, Ordering};
+        struct Hold(Arc<AtomicBool>);
+        impl AwakeHold for Hold {
+            fn alive(&mut self) -> bool {
+                self.0.load(Ordering::SeqCst)
+            }
+        }
+
+        let dir = tempfile::tempdir()?;
+        let engine = engine(dir.path()).await;
+        let runner = charlot(true);
+        engine.set_machine_runner(runner.clone(), short());
+        let _line = engine.machine().awake_line.lock().await;
+        *crate::helpers::lock(&engine.machine().keep_awake) = pb::KeepAwake::Always;
+        let alive = Arc::new(AtomicBool::new(true));
+        *crate::helpers::lock(&engine.machine().hold) = Some(Box::new(Hold(alive.clone())));
+
+        for live in [true, false, false] {
+            alive.store(live, Ordering::SeqCst);
+            let health = engine.read_machine_health().await?;
+            assert_eq!(health.awake_held, live);
+            assert_eq!(health.keep_awake(), pb::KeepAwake::Always);
+            let row = health.come_back.iter().find(|row| row.id == "sleep");
+            assert_eq!(row.map(|row| row.value.contains("holding now")), Some(live));
+            assert_eq!(Arc::strong_count(&alive), if live { 2 } else { 1 });
+        }
+        assert!(!runner.log().iter().any(|line| line.starts_with("hold")));
+        Ok(())
+    }
 
     /// fseventsd at 99% of one CPU all its 130 days; a shell that waits.
     const PS_IDLE: &str = "  343   343    0     0 185328:00.00 130-00:00:00 /System/Library/Frameworks/CoreServices.framework/Versions/A/Frameworks/FSEvents.framework/Versions/A/Support/fseventsd
