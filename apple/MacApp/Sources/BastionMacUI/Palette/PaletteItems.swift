@@ -67,6 +67,7 @@ struct PalettePick {
     var placeholder: String
     var items: @MainActor (String) -> [PaletteItem]
     var onLeave: (@MainActor () -> Void)?
+    var previews = false
 }
 
 /// What the app gives the bar that its window does not know: the commands

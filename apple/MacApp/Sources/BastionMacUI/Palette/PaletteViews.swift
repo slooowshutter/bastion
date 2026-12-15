@@ -231,6 +231,11 @@ final class PaletteCardView: NSView, DockRootOverlay {
     func reload(scrollToTop: Bool) {
         applyLook()
         field.setAccessibilityLabel(fieldLabel)
+        if case .pick(let pick) = step, pick.previews {
+            field.setAccessibilityHelp(pick.placeholder)
+        } else {
+            field.setAccessibilityHelp(nil)
+        }
         list.reload()
         superview?.needsLayout = true
         needsLayout = true
