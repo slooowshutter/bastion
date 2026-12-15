@@ -258,7 +258,11 @@ extension PaletteController {
             guard let match = Self.settingMatch(query, title: title, more: more) else { continue }
             let item = PaletteItem(
                 key: "set:\(row.id)", label: title, hits: match.hits, aside: Self.aside(of: row, value: values.value(of: row.field)),
-                gear: { [weak self] in self?.openInSettings(.theme, row: row.id) }, run: { [weak self] in self?.choose(row) })
+                gear: { [weak self] in self?.openInSettings(.theme, row: row.id) },
+                run: { [weak self, rowGeneration] in
+                    guard let self, self.isOpen, self.rowGeneration == rowGeneration else { return }
+                    self.choose(row)
+                })
             all.append((item, match.score, all.count))
         }
         // Card A956. Every other built page's rows, as the web lists its settings; a row that is also a command
@@ -554,8 +558,18 @@ extension PaletteController {
 
     /// What a setting does when it is chosen: a switch flips, a choice opens its list, a color asks for its value.
     func choose(_ row: ThemeRow) {
-        let previews = row.field == .preset || row.field == .codePreset
-        let preview = previews ? style.beginPreview() : nil
+        let title = "\(Self.settingsCategory): \(row.label)"
+        if row.field == .preset || row.field == .codePreset {
+            let preview = style.beginPreview()
+            let saved = settings.value(of: row.field)
+            // An empty filter result restores the saved look without ending this picker's preview.
+            pickSetting("set:\(row.id)", title: title, label: row.label, options: row.choices, saved: saved,
+                        current: { [style] in style.previewID == preview },
+                        focus: { [style] in style.preview(row.field, value: $0 ?? saved, id: preview) },
+                        leave: { [style] in style.endPreview(preview) },
+                        set: { [settings] in settings.set(row.field, to: $0) })
+            return
+        }
         let now = settings.value(of: row.field)
         switch row.control {
         case .toggle:
@@ -563,41 +577,21 @@ extension PaletteController {
         case .color:
             enter(.input(row), text: now)
         case .themes, .segmented, .slider, .menu:
-            let items: @MainActor (String) -> [PaletteItem] = { [weak self] query in
-                self?.optionItems(row, query: query, now: now, preview: preview) ?? []
-            }
-            var onLeave: (@MainActor () -> Void)?
-            if let preview { onLeave = { [style] in style.endPreview(preview) } }
             let pick = PalettePick(
-                title: "\(Self.settingsCategory): \(row.label)",
-                placeholder: previews ? "\(row.label): the arrow keys show each one" : "Choose the \(row.label.lowercased())",
-                items: items, onLeave: onLeave)
+                title: title, placeholder: "Choose the \(row.label.lowercased())",
+                items: { [weak self] query in
+                    row.choices.compactMap { option in
+                        guard let match = PaletteMatch.fuzzy(query, option.label) else { return nil }
+                        return PaletteItem(
+                            key: option.value, label: option.label, hits: match.hits, detail: option.note, checked: option.value == now,
+                            run: { [weak self] in self?.commit(row, option.value) })
+                    }
+                })
             enter(.pick(pick), text: "", index: row.choices.firstIndex { $0.value == now } ?? 0)
         }
     }
 
-    /// Keep the checkmark on the saved choice as the highlight moves.
-    private func optionItems(_ row: ThemeRow, query: String, now: String, preview: UUID?) -> [PaletteItem] {
-        var found: [PaletteItem] = []
-        for option in row.choices {
-            guard let match = PaletteMatch.fuzzy(query, option.label) else { continue }
-            let value = option.value
-            var item = PaletteItem(
-                key: value, label: option.label, hits: match.hits, detail: option.note, checked: value == now,
-                run: { [weak self] in
-                    guard let self, preview == nil || self.style.previewID == preview else { return }
-                    self.commit(row, value)
-                })
-            if let preview {
-                item.focus = { [style] in style.preview(row.field, value: value, id: preview) }
-                item.contentAvailable = { [style] in style.previewID == preview }
-            }
-            found.append(item)
-        }
-        return found
-    }
-
-    /// Sets a row, closes the bar and says so. A theme shown while the arrows moved stays in front.
+    /// Sets a row, closes the bar and says so.
     func commit(_ row: ThemeRow, _ value: String) {
         settings.set(row.field, to: value)
         remember("set:\(row.id)")

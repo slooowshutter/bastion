@@ -84,6 +84,12 @@ private struct SettingsSide: View {
     @ObservedObject var model: SettingsModel
     @FocusState private var searching: Bool
 
+    private struct Reveal: Equatable {
+        let page: SettingsPageID?
+        let visit: Int
+        let height: CGFloat
+    }
+
     var body: some View {
         let tokens = model.tokens
         VStack(alignment: .leading, spacing: 0) {
@@ -100,6 +106,7 @@ private struct SettingsSide: View {
                         }
                     }
                     .accessibilityLabel("Search settings")
+                    .accessibilityIdentifier("settings.sidebar.search")
             }
             .padding(.horizontal, SettingsMetrics.searchPadding)
             .frame(height: SettingsMetrics.searchHeight)
@@ -107,12 +114,10 @@ private struct SettingsSide: View {
             .innerRing(searching ? Color(SettingsMetrics.white, alpha: SettingsMetrics.searchFocusAlpha) : .clear, radius: SettingsMetrics.searchRadius)
             .padding(.bottom, SettingsMetrics.searchBottom)
 
-            // The built pages, a line between two groups. The page in front is lit unless a search shows its results.
-            // In a window shorter than they are, their foot is cut, so the window and the page keep their size.
-            // ponytail: cut, not scrolled: the page's scroll must stay the window's only one; scroll if pages grow.
+            let groups = model.sidebar
             let front = model.query.isEmpty ? model.current.id : nil
-            VStack(alignment: .leading, spacing: 0) {
-                ForEach(Array(model.sidebar.enumerated()), id: \.offset) { index, group in
+            let sections = VStack(alignment: .leading, spacing: 0) {
+                ForEach(Array(groups.enumerated()), id: \.offset) { index, group in
                     if index > 0 {
                         Rectangle().fill(tokens.lineShade)
                             .frame(height: SettingsMetrics.line)
@@ -121,13 +126,31 @@ private struct SettingsSide: View {
                     }
                     ForEach(group) { page in
                         SectionButton(model: model, page: page, on: page.id == front)
+                            .id(page.id)
                     }
                 }
             }
-            .frame(minHeight: 0, alignment: .top)
-            .clipped()
 
-            Spacer(minLength: 0)
+            // Keep the page as the only scroll view when the sections fit.
+            GeometryReader { space in
+                let rows = CGFloat(groups.joined().count) * SettingsMetrics.sectionHeight
+                let line = SettingsMetrics.line + 2 * SettingsMetrics.groupLineSpacing
+                let height = space.size.height
+                if rows + CGFloat(max(0, groups.count - 1)) * line <= height {
+                    sections
+                } else {
+                    ScrollViewReader { reader in
+                        ScrollView { sections }
+                            .task(id: Reveal(page: front, visit: model.flashes, height: height)) {
+                                guard let front else { return }
+                                // Wait for the sections to lay out, including on a second link to the same page.
+                                await Task.yield()
+                                guard !Task.isCancelled, model.query.isEmpty, model.current.id == front else { return }
+                                reader.scrollTo(front)
+                            }
+                    }
+                }
+            }
 
             Button {
                 model.confirmingRestore = true
@@ -143,6 +166,7 @@ private struct SettingsSide: View {
                 .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
+            .accessibilityIdentifier("settings.sidebar.restore")
             .disabled(!model.hasChanges)
             .opacity(model.hasChanges ? 1 : SettingsMetrics.offAlpha)
             .help(model.hasChanges ? "Every setting back to its default" : "Nothing is changed")
@@ -180,6 +204,7 @@ private struct SectionButton: View {
         }
         .buttonStyle(.plain)
         .accessibilityAddTraits(on ? .isSelected : [])
+        .accessibilityIdentifier("settings.section.\(page.id.rawValue)")
     }
 }
 
