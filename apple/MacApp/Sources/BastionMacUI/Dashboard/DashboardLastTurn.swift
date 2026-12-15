@@ -1,10 +1,12 @@
 import BastionKit
 import Foundation
 
-/// The host summary has no transcript or command target of its own.
+/// A passive summary alone cannot authorize an acknowledgement.
 struct DashboardLastTurn: Equatable, Sendable {
     let outcome: BNChatTurnOutcome
     let unopened: Bool
+    let setAside: Bool
+    let eligibleFailure: BNChat?
     fileprivate let target: DashboardAgentTarget
     fileprivate let sequence: UInt64
     private let visit: UUID?
@@ -46,6 +48,10 @@ struct DashboardLastTurn: Equatable, Sendable {
                   end.hasDurationMs == outcome.hasDurationMs, end.durationMs == outcome.durationMs else { return nil }
         }
         self.outcome = outcome
+        // Never attach an old transcript to a different decision from the host.
+        let agrees = held.map { $0.chat == record } ?? true
+        setAside = agrees && record.failureIsSetAside
+        eligibleFailure = agrees && record.canSetFailureAside ? record : nil
         unopened = held == nil
         self.target = target
         sequence = record.lastSeq
@@ -79,7 +85,8 @@ struct DashboardLastTurn: Equatable, Sendable {
               let chat = link.chat, model.owner?.chat === chat, model.destination(for: agent) == target,
               AgentsData.agent(agent.id, in: model.state)?.lastTurn == self,
               let hosts = model.owner?.work?.hosts(), Self.read(hosts, chat: chat)[agent.id] == self else { return nil }
-        return outcome.outcomeLine
+        guard let line = outcome.outcomeLine else { return nil }
+        return setAside ? "\(line) · Set aside" : line
     }
 }
 
@@ -96,8 +103,8 @@ extension DashboardModel {
 /// A menu may stay open through a reconnect or a second failure in the same chat.
 struct AtWorkFailure: Equatable {
     let target: DashboardAgentTarget
-    private let record: BNChat
-    private let machine: LiveMachineTarget
+    let record: BNChat
+    let machine: LiveMachineTarget
     private let epoch: UInt32
     private let generation: Int
     private let placement: UUID
@@ -106,12 +113,13 @@ struct AtWorkFailure: Equatable {
     private let layout: PageLayout
     private let home: Bool
 
-    @MainActor init?(_ agent: DashboardAgent, in model: DashboardModel) {
+    @MainActor init?(_ agent: DashboardAgent, in model: DashboardModel, duringDraw: Bool = false) {
         guard agent.status == .failed, let last = agent.lastTurn, last.outcome.status == .failed,
               model.destination(for: agent) == last.target,
               let owner = model.owner, let board = owner.dashboard, board.presentationWindow != nil,
               board.canOpenWindow, board.allowsPresentationAction, board.isInHome || board.isInFront,
-              !model.needsYou.windowHidden, !model.needsYou.cover.covered, !PageCover.isCovered(board.view),
+              !model.needsYou.windowHidden, !model.needsYou.cover.covered,
+              duringDraw || !PageCover.isCovered(board.view),
               let app = model.registeredApp(), app.chat === owner.chat, app.work === owner.work,
               let machine = LiveMachineTarget.resolve(agent.hostID, in: app),
               !machine.welcome.isEmpty, !machine.welcome.contains(where: \.isWhitespace),
@@ -147,7 +155,10 @@ extension DashboardState {
                   turn.target.project == agent.project?.id,
                   agent.status != .failed || turn.outcome.status == .failed else { return agent }
             agent.lastTurn = turn
-            if turn.outcome.status == .failed {
+            if turn.setAside {
+                agent.status = .done
+                agent.ask = ""
+            } else if turn.outcome.status == .failed {
                 agent.status = .failed
                 agent.ask = "The last turn failed"
             }

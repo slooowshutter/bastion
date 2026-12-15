@@ -8,9 +8,8 @@ import SwiftUI
 // not hold, a card with what the app knows and the way to its chat. The
 // buttons are those of the chat's own card, with its words and in its order
 // (a "deny" first, as the web places them), each bound to its item. Left out,
-// as the chat's card has none: the web's "1 hour" scope and its keys, its
-// "Try again" and "Set it aside" of a failure, and its "say it in your own
-// words".
+// as the chat's card has none: the web's "1 hour" scope and its keys and
+// "say it in your own words". A checked failure acknowledgement is separate.
 
 struct NeedsYouFront: View {
     @ObservedObject var model: DashboardModel
@@ -515,6 +514,10 @@ private struct StoppedCard: View {
                         NeedsYouWait(model: model, key: key).padding(.top, 6)
                     }
                 }
+            }
+            if item.buttons.isEmpty, item.agent.lastTurn?.eligibleFailure != nil {
+                AgentsSetAside(model: model, agent: item.agent)
+                    .padding(.top, 12)
             }
             HStack {
                 NeedsYouButtonView(

@@ -98,30 +98,35 @@ struct AgentsTree: View {
     let folded: Set<String>
     let select: @MainActor (DashboardAgent) -> Void
     let fold: @MainActor (String) -> Void
+    @State private var width: CGFloat = 0
 
     var body: some View {
         let rows = AgentsData.tree(state, folded: folded)
         let turns = DashboardRunningTurn.readings(rows.map(\.agent), in: model)
+        let report = model.branchUsage.flatMap {
+            $0.request.rootID == front && $0.matches(in: model, link: link) ? $0.report : nil
+        }
         let depth = max(1, rows.map { $0.branches.count }.max() ?? 0)
+        // The summary can wrap, so the card determines the height of its branch lines.
+        let indent = min(DashboardAgentsMetrics.indent, width / CGFloat(depth) / 3)
         VStack(alignment: .leading, spacing: DashboardAgentsMetrics.cardGap) {
             ForEach(rows) { row in
-                GeometryReader { proxy in
-                    // Leave room for the card even when a long chain opens in a narrow split.
-                    let indent = min(DashboardAgentsMetrics.indent, proxy.size.width / CGFloat(depth) / 3)
-                    HStack(spacing: 0) {
-                        if !row.branches.isEmpty {
-                            AgentsLines(branches: row.branches, indent: indent, look: model.look)
-                                .frame(width: CGFloat(row.branches.count) * indent)
+                HStack(spacing: 0) {
+                    if !row.branches.isEmpty {
+                        GeometryReader { proxy in
+                            AgentsLines(branches: row.branches, indent: indent, height: proxy.size.height, look: model.look)
                         }
-                        AgentsCard(model: model, agent: row.agent, turn: turns[row.id], isFront: row.id == front,
-                                   children: row.childCount, open: !folded.contains(row.id),
-                                   keys: AgentsTreeKeys(row.agent, in: model, link: link),
-                                   select: select) { fold(row.id) }
+                        .frame(width: CGFloat(row.branches.count) * indent)
                     }
+                    AgentsCard(model: model, agent: row.agent, turn: turns[row.id],
+                               usage: report?.summary(for: row.id, includingChildren: row.childCount > 0),
+                               isFront: row.id == front, children: row.childCount, open: !folded.contains(row.id),
+                               keys: AgentsTreeKeys(row.agent, in: model, link: link),
+                               select: select) { fold(row.id) }
                 }
-                .frame(height: DashboardAgentsMetrics.cardHeight)
             }
         }
+        .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { width = $0 }
     }
 }
 
@@ -129,6 +134,7 @@ struct AgentsTree: View {
 private struct AgentsLines: View {
     let branches: [Bool]
     let indent: CGFloat
+    let height: CGFloat
     let look: DashboardLook
 
     var body: some View {
@@ -140,7 +146,7 @@ private struct AgentsLines: View {
                 let top = CGPoint(x: x, y: -DashboardAgentsMetrics.cardGap)
                 if continues {
                     path.move(to: top)
-                    path.addLine(to: CGPoint(x: x, y: DashboardAgentsMetrics.cardHeight))
+                    path.addLine(to: CGPoint(x: x, y: height))
                 }
                 if depth == branches.count - 1 {
                     let y = DashboardAgentsMetrics.elbowY
@@ -162,6 +168,7 @@ struct AgentsCard: View {
     @ObservedObject var model: DashboardModel
     let agent: DashboardAgent
     let turn: DashboardRunningTurn?
+    let usage: String?
     let isFront: Bool
     let children: Int
     let open: Bool
@@ -225,9 +232,16 @@ struct AgentsCard: View {
                     .accessibilityIdentifier("\(AgentsID.card(agent.id)).fold")
                 }
             }
+            if let usage {
+                Text(verbatim: children > 0 ? "Branch · \(usage)" : usage)
+                    .font(look.ui(12.5)).monospacedDigit().foregroundStyle(look.body)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .padding(.top, DashboardAgentsMetrics.toolGap)
+                    .accessibilityIdentifier("\(AgentsID.card(agent.id)).usage")
+            }
         }
         .padding(DashboardAgentsMetrics.cardPadding)
-        .frame(height: DashboardAgentsMetrics.cardHeight)
+        .frame(minHeight: DashboardAgentsMetrics.cardHeight)
         .dashboardCard(look, radius: look.innerRadius, lifted: hovering)
         .overlay {
             if isFront || focus == .card {
@@ -339,6 +353,8 @@ struct AgentsMonitor: View {
             steps(look)
             if detail.request == nil, let action = link.action(for: agent) {
                 AgentsActionButton(model: model, link: link, action: action)
+            } else if detail.request == nil, result != nil, agent.lastTurn?.eligibleFailure != nil {
+                AgentsSetAside(model: model, agent: agent)
             }
             footer(look, agent)
                 .onGeometryChange(for: Place.self) { Place(frame: $0.frame(in: .named(AgentsID.scroll)), visible: visible) } action: { [link] in

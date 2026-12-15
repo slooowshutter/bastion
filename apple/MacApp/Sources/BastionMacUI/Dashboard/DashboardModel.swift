@@ -91,6 +91,8 @@ final class DashboardModel: ObservableObject {
         didSet { if oldValue != filter { overviewVisit = UUID() } }
     }
     @Published private(set) var inboxStarts: [ChatKey: AgentsAction] = [:]
+    @Published var setAsideCalls: [ChatKey: AgentsSetAsideCall] = [:]
+    @Published var branchUsage: AgentsBranchRead?
     /// The lead whose sub-agents show at its right; `nil`: the first that has some (the web's choice).
     @Published var chosenLead: String?
 
@@ -207,6 +209,14 @@ final class DashboardModel: ObservableObject {
         let threads = AgentsChief.read(next, in: self)
         if threads != chief { chief = threads }
         if next != state { state = next }
+        if let branchUsage, !branchUsage.matches(in: self, link: AgentsLink.of(self)) {
+            self.branchUsage = nil
+        }
+        if !setAsideCalls.isEmpty {
+            for agent in next.leads where agent.lastTurn?.setAside == true && setAsideCalls[agent.chatKey] != nil {
+                setAsideCalls[agent.chatKey] = nil
+            }
+        }
         refreshInboxStarts()
         announcements.refresh(self)
         // An empty project can disappear without changing any entry in the queue.

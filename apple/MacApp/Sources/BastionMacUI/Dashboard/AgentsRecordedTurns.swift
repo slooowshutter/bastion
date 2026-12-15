@@ -12,6 +12,12 @@ struct AgentsTurnsTarget: Equatable {
     let zone: TimeZone
     private let appID: ObjectIdentifier
 
+    var calendar: Calendar {
+        var value = Calendar(identifier: .gregorian)
+        value.timeZone = zone
+        return value
+    }
+
     @MainActor init?(_ agent: DashboardAgent, in model: DashboardModel, link: AgentsLink) {
         guard !model.isFixture, let app = model.registeredApp(), model.owner?.work === app.work, link.chat === app.chat,
               let access = AgentsAccessTarget(agent, in: model, link: link),
@@ -108,6 +114,9 @@ struct AgentsRecordedTurns: View {
                     Text("Today on \(target.mac.record.name)")
                         .fixedSize(horizontal: false, vertical: true)
                 }
+                if !agent.isChief {
+                    AgentsBranchUsage(model: model, link: link, agent: agent, target: target, generation: ready.generation)
+                }
                 if let result {
                     AgentTurnChart(report: result.report, readCalls: { request in
                         try await inspect(request, for: result.read, from: target) { connection, generation, host in
@@ -139,6 +148,9 @@ struct AgentsRecordedTurns: View {
             clear()
         }
         .onReceive(updates) {
+            if let read = model.branchUsage, !read.matches(in: model, link: link) {
+                model.branchUsage = nil
+            }
             // A re-pairing can leave the same project and chat on screen.
             if let target = visit.target {
                 guard !target.connected(in: model) else { return }

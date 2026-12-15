@@ -91,9 +91,16 @@ final class NeedsYouModel {
     /// The monotonic clock of the delays and holds: a change of the Mac's time moves nothing. A test gives its own.
     var uptime: @MainActor () -> TimeInterval = { ProcessInfo.processInfo.systemUptime }
 
+    /// A queued acknowledgement belongs to one visit to this item.
+    private(set) var failureVisit = UUID()
     /// The item in front: the one the owner picked, or the one drawn in front first.
     var picked: String? {
-        didSet { if oldValue != picked { pendingWork = nil } }
+        didSet {
+            if oldValue != picked {
+                if oldValue != nil { failureVisit = UUID() }
+                pendingWork = nil
+            }
+        }
     }
     var projectID: AgentsProject.ID? {
         didSet { if oldValue != projectID { cancelAdvance() } }
@@ -132,6 +139,7 @@ final class NeedsYouModel {
     var advancedWork: String?
 
     func cancelAdvance() {
+        failureVisit = UUID()
         pendingQuestion = nil
         pendingWork = nil
     }
