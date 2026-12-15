@@ -14,7 +14,12 @@ struct PhoneWorkspaceBreakdown: View {
     var turns: PhoneWorkspaceTurns?
     var activity: [String: WorkspaceUsageActivity] = [:]
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
-    @State private var selected: (id: String, visit: UUID)?
+    // Closing retires the visit but leaves the button mounted at the same position.
+    @State private var anchor: (id: String, visit: UUID?)?
+    private var selected: (id: String, visit: UUID)? {
+        guard let anchor, let visit = anchor.visit else { return nil }
+        return (anchor.id, visit)
+    }
     @Environment(\.scenePhase) private var phase
     @State private var jump: String?
     @AccessibilityFocusState private var focused: String?
@@ -34,7 +39,7 @@ struct PhoneWorkspaceBreakdown: View {
             if verified {
                 Button {
                     measure = expanded ? nil : .cost
-                    selected = nil
+                    anchor = nil
                     jump = nil
                 } label: {
                     HStack {
@@ -50,27 +55,45 @@ struct PhoneWorkspaceBreakdown: View {
                 .accessibilityIdentifier("usage.workspace.explore")
             }
             if expanded { totals(rows, topID: top) }
-            LazyVStack(spacing: 0) {
-                ForEach(Array(rows.enumerated()), id: \.element.id) { index, row in
-                    VStack(alignment: .leading, spacing: 0) {
-                        if index > 0 || expanded { PhoneHairline() }
-                        if expanded {
-                            workspace(row, index: index, top: row.id == top)
-                        } else {
-                            amount(row, value: exact(row.tokens))
-                                .padding(.vertical, H.gap)
-                                .accessibilityElement(children: .combine)
-                        }
-                    }
-                    .id(row.id)
-                }
+            // The open row can grow by more than a screen when a preview arrives.
+            // Keep it out of the lazy stack's height estimates while scrolling.
+            if expanded, let anchor, let index = rows.firstIndex(where: { $0.id == anchor.id }) {
+                otherRows(rows[..<index], top: top)
+                step(rows[index], index: index, top: top)
+                otherRows(rows[(index + 1)...], top: top)
+            } else {
+                otherRows(rows[...], top: top)
             }
         }
         .padding(.horizontal, M.cardInside)
         .background(RoundedRectangle(cornerRadius: M.cardRadius).fill(C.surface))
-        .onChange(of: turns?.request.attempt) { selected = nil }
-        .onChange(of: phase) { if phase != .active { selected = nil } }
-        .onDisappear { selected = nil }
+        .onChange(of: turns?.request.attempt) { anchor = nil }
+        .onChange(of: phase) { if phase != .active { anchor = nil } }
+        .onDisappear { anchor = nil }
+    }
+
+    @ViewBuilder private func otherRows(_ rows: ArraySlice<WorkspaceBreakdown.Row>, top: String?) -> some View {
+        if !rows.isEmpty {
+            LazyVStack(spacing: 0) {
+                ForEach(Array(rows.enumerated()), id: \.element.id) { offset, row in
+                    step(row, index: rows.startIndex + offset, top: top)
+                }
+            }
+        }
+    }
+
+    private func step(_ row: WorkspaceBreakdown.Row, index: Int, top: String?) -> some View {
+        VStack(alignment: .leading, spacing: 0) {
+            if index > 0 || expanded { PhoneHairline() }
+            if expanded {
+                workspace(row, index: index, top: row.id == top)
+            } else {
+                amount(row, value: exact(row.tokens))
+                    .padding(.vertical, H.gap)
+                    .accessibilityElement(children: .combine)
+            }
+        }
+        .id(row.id)
     }
 
     private func totals(_ rows: [WorkspaceBreakdown.Row], topID: String?) -> some View {
@@ -100,7 +123,7 @@ struct PhoneWorkspaceBreakdown: View {
             .accessibilityElement(children: .combine)
             if let id = topID, let name = names[id], let top = rows.first(where: { $0.id == id }) {
                 Button {
-                    selected = (id, UUID())
+                    anchor = (id, UUID())
                     jump = id
                     reader.scrollTo(id, anchor: .center)
                 } label: {
@@ -135,7 +158,7 @@ struct PhoneWorkspaceBreakdown: View {
         }
         let value = measure == .cost ? cost(row.cost) : UsageBoard.tokensText(row.tokens)
         return VStack(alignment: .leading, spacing: H.gap) {
-            Button { selected = open ? nil : (row.id, UUID()) } label: {
+            Button { anchor = (row.id, open ? nil : UUID()) } label: {
                 VStack(alignment: .leading, spacing: H.gap) {
                     amount(row, value: value)
                     if top {
