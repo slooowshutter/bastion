@@ -36,17 +36,67 @@ impl std::fmt::Debug for pb::McpHeaderTarget {
     }
 }
 
-/// Prints the value of `SetVaultKey` as its length only: it is a secret
-/// (CONTRACTS-18.md 2.1).
+/// Keep the public name of a new custom entry, unless the value was pasted there.
 impl std::fmt::Debug for pb::SetVaultKey {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        write!(
-            f,
-            "SetVaultKey {{ key_id: {:?}, name: {:?}, value: {} bytes }}",
-            self.key_id,
-            self.name,
-            self.value.len()
-        )
+        let mut debug = f.debug_struct("SetVaultKey");
+        if self.key_id.is_empty() && !self.value.is_empty() && self.name.trim().to_lowercase() != self.value.trim().to_lowercase() {
+            debug.field("name", &self.name);
+        }
+        debug.field("value", &format_args!("{} bytes", self.value.len())).finish()
+    }
+}
+
+/// A pool edit can also quote another key or an old selection.
+impl std::fmt::Debug for pb::ChangeVaultPool {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("ChangeVaultPool(<redacted>)")
+    }
+}
+
+impl std::fmt::Debug for pb::CheckedVaultEdit {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("CheckedVaultEdit(<redacted>)")
+    }
+}
+
+impl std::fmt::Debug for pb::VaultPool {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("VaultPool(<redacted>)")
+    }
+}
+
+#[test]
+fn e4203_vault_commands_redact_pasted_labels_and_prior_selections() {
+    use pb::change_vault_pool::Action;
+    let label = ids::new_id();
+    let set = pb::SetVaultKey {
+        name: label.clone(),
+        value: label.clone(),
+        ..Default::default()
+    };
+    assert!(!format!("{set:?}").contains(&label));
+    for action in [
+        Action::Save(set.clone()),
+        Action::Checked(pb::CheckedVaultEdit {
+            previous_name: label.clone(),
+            action: Some(pb::checked_vault_edit::Action::Save(set)),
+            ..Default::default()
+        }),
+        Action::RemoveCustom(pb::VaultPool {
+            name: label.clone(),
+            keys: vec![pb::VaultKey {
+                name: label.clone(),
+                ..Default::default()
+            }],
+            ..Default::default()
+        }),
+    ] {
+        let command = pb::ChangeVaultPool {
+            action: Some(action),
+            ..Default::default()
+        };
+        assert!(!format!("{command:?}").contains(&label));
     }
 }
 

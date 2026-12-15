@@ -416,13 +416,11 @@ pub fn set_voice_key(paths: &Paths, caller: &Caller, set: &pb::SetVoiceKey) -> R
         }
     }
     if api_key.is_empty() {
-        return remove_voice_file(&file);
+        return remove_voice_file(paths);
     }
     let agent_id = set.agent_id.trim();
     validate_voice_key(api_key, agent_id)?;
-    if caller.device_id != CLI_DEVICE_ID {
-        crate::vault::check_locked_primary(&guard, paths, crate::voice_providers::ELEVENLABS_ID, "", api_key)?;
-    }
+    crate::vault::check_locked_primary(&guard, paths, crate::voice_providers::ELEVENLABS_ID, "", api_key)?;
     write_voice_file(paths, api_key, agent_id)
 }
 
@@ -504,7 +502,7 @@ pub(crate) fn set_key_from_vault(paths: &Paths, api_key: Option<&str>) -> Result
     // A panic of another call holds no state to fear: each call looks at the disk again.
     let _one = WRITING.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
     let Some(api_key) = api_key else {
-        return remove_voice_file(&file);
+        return remove_voice_file(paths);
     };
     let bytes = match std::fs::read(&file) {
         Ok(bytes) => bytes,
@@ -518,8 +516,12 @@ pub(crate) fn set_key_from_vault(paths: &Paths, api_key: Option<&str>) -> Result
 }
 
 /// Removes the voice file: voice is off. A missing file is fine.
-fn remove_voice_file(file: &Path) -> Result<(), EngineError> {
-    match std::fs::remove_file(file) {
+fn remove_voice_file(paths: &Paths) -> Result<(), EngineError> {
+    let file = paths.voice_file();
+    if let Some((old, _)) = vault_view(paths)? {
+        crate::vault::retire_labels(paths, crate::voice_providers::ELEVENLABS_ID, old.expose())?;
+    }
+    match std::fs::remove_file(&file) {
         Ok(()) => Ok(()),
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(()),
         Err(error) => Err(EngineError::internal(&format!("cannot remove {}", file.display()), error)),
@@ -543,6 +545,11 @@ fn write_voice_file(paths: &Paths, api_key: &str, agent_id: &str) -> Result<(), 
         }
         None => None,
     };
+    if let Some((old, _)) = vault_view(paths)?
+        && old.expose() != api_key
+    {
+        crate::vault::retire_labels(paths, crate::voice_providers::ELEVENLABS_ID, old.expose())?;
+    }
     write_state_file_since(paths, &file, text.as_bytes(), minimum)
 }
 

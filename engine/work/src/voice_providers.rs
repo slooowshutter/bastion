@@ -370,13 +370,24 @@ impl CheckedProvider {
         match self {
             Self::Azure(mut azure) => {
                 azure.set_ms = crate::vault::key_set_ms(now, file.azure.as_ref().map(|old| old.set_ms))?;
+                if let Some(old) = &file.azure
+                    && old.key != azure.key
+                {
+                    crate::vault::retire_labels(paths, AZURE, &old.key)?;
+                }
                 azure_models::retain_list(&mut azure, file.azure.take());
                 file.azure = Some(azure);
             }
             Self::OpenRouter(key) => {
+                let set_ms = crate::vault::key_set_ms(now, file.openrouter.as_ref().map(|old| old.set_ms))?;
+                if let Some(old) = &file.openrouter
+                    && old.key != key.expose()
+                {
+                    crate::vault::retire_labels(paths, OPENROUTER_ID, &old.key)?;
+                }
                 file.openrouter = Some(KeyProvider {
                     key: key.expose().to_owned(),
-                    set_ms: crate::vault::key_set_ms(now, file.openrouter.as_ref().map(|old| old.set_ms))?,
+                    set_ms,
                 });
             }
         }
@@ -444,10 +455,16 @@ pub(crate) fn remove_provider_locked(
     let mut file = ProvidersFile::for_update(paths)?;
     match provider_id {
         AZURE => {
-            file.azure = None;
+            if let Some(old) = file.azure.take() {
+                crate::vault::retire_labels(paths, AZURE, &old.key)?;
+            }
             file.legacy_off = true;
         }
-        OPENROUTER_ID => file.openrouter = None,
+        OPENROUTER_ID => {
+            if let Some(old) = file.openrouter.take() {
+                crate::vault::retire_labels(paths, OPENROUTER_ID, &old.key)?;
+            }
+        }
         other => return Err(EngineError::invalid(format!("{other} has no key to remove here."))),
     }
     file.write(paths)

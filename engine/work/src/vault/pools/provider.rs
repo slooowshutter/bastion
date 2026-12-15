@@ -12,8 +12,9 @@ struct Selection {
 }
 
 fn read_selection(paths: &Paths, provider: &str, endpoint: &str, key: &str) -> Result<(Selection, VaultFile), EngineError> {
-    let vault = parsed(paths)?.ok_or_else(|| EngineError::invalid("The Vault file is damaged."))?;
-    let current = Primaries::read(paths, &vault);
+    let mut vault = parsed(paths)?.ok_or_else(|| EngineError::invalid("The Vault file is damaged."))?;
+    let pools = vault.pools.iter().filter(|pool| pool.provider_id == provider).cloned().collect();
+    let current = Primaries::read(paths, &mut vault);
     if current.unavailable.contains(provider) || vault.keys.iter().any(|entry| entry.key_id == provider) {
         return Err(selection_changed());
     }
@@ -50,7 +51,6 @@ fn read_selection(paths: &Paths, provider: &str, endpoint: &str, key: &str) -> R
         .and_then(|pool| current.original(provider, &pool.endpoint))
         .map(|row| row.value.clone());
     let inactive = inactive.into_iter().filter(|pool| pool.provider_id == provider).collect();
-    let pools = vault.pools.iter().filter(|pool| pool.provider_id == provider).cloned().collect();
     Ok((
         Selection {
             active,
@@ -108,13 +108,13 @@ async fn save(
     let source = paths.clone();
     blocking("save provider original", move || {
         let guard = lock();
-        let (after, vault) = read_selection(&source, &provider, &endpoint, key.expose())?;
+        let (after, mut vault) = read_selection(&source, &provider, &endpoint, key.expose())?;
         if observed != after {
             return Err(selection_changed());
         }
         checked?.write(&guard, &source)?;
         let discovery = (provider == AZURE).then_some(endpoint);
-        Ok((answer(&source, &vault)?, discovery))
+        Ok((answer(&source, &mut vault)?, discovery))
     })
     .await
 }
@@ -167,6 +167,44 @@ mod tests {
 
     async fn accept(_: &str, _: &str, value: &str) -> Result<CheckedProvider, EngineError> {
         Ok(CheckedProvider::OpenRouter(Secret::new(value.to_owned())))
+    }
+
+    #[test]
+    fn e4203_a_provider_removal_waits_for_readable_labels() -> Result<(), Box<dyn Error>> {
+        let folder = tempfile::tempdir()?;
+        let paths = Paths::new(folder.path());
+        original(&paths, &new_id())?;
+        let before = std::fs::read(paths.voice_providers_file())?;
+        std::fs::create_dir(paths.vault_file())?;
+        assert!(voice_providers::remove_provider_locked(&lock(), &paths, OPENROUTER_ID).is_err());
+        assert!(std::fs::read(paths.voice_providers_file())? == before);
+        Ok(())
+    }
+
+    #[test]
+    fn e4203_a_provider_change_checks_labels_before_any_probe_and_keeps_retired_values_private() -> Result<(), Box<dyn Error>> {
+        let runtime = tokio::runtime::Builder::new_current_thread().enable_all().build()?;
+        let folder = tempfile::tempdir()?;
+        let paths = Paths::new(folder.path());
+        let mut vault = backups();
+        let old = new_id();
+        vault.pools[0].backups[0].name = old.clone();
+        write(&paths, &vault)?;
+        original(&paths, &old)?;
+        let seen = snapshot(&paths)?;
+        let mut bad = proposal();
+        bad.key = vault.pools[0].primary_name.clone();
+        let mut probed = false;
+        let result = runtime.block_on(save(&paths, bad, Some(seen.clone()), async |_, _, _| {
+            probed = true;
+            Err(EngineError::invalid("unexpected probe"))
+        }));
+        assert!(result.is_err() && !probed);
+        let (after, _) = runtime.block_on(save(&paths, proposal(), Some(seen), accept))?;
+        assert!(after.pools[0].keys.iter().all(|row| row.name != old));
+        assert_eq!(listed(&paths)?, after);
+        assert!(!read(&paths)?.labels().any(|label| label == old));
+        Ok(())
     }
 
     #[test]
