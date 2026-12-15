@@ -1121,8 +1121,7 @@ struct OverviewLaneMoment {
                 if agent.status == .needsYou, chat.state == .requiresAction, chat.pendingApprovals > 0,
                    let state = NeedsYouItem.heldState(target.shown, in: app.chat), target.matches(state.chat),
                    state.lastSeq == chat.lastSeq, state.sessionState == .requiresAction,
-                   let request = state.approvals.first, !request.itemID.isEmpty,
-                   let entry = state.entries.last(where: { $0.id == request.itemID }), entry.tsMs >= chat.createdMs {
+                   let entry = FeedWait.pending(in: state)?.entry, entry.tsMs >= chat.createdMs {
                     wait = entry.tsMs
                 }
                 readings[agent.id] = Self(agent: agent, offset: offset, result: outcomes[agent.id], wait: wait)
