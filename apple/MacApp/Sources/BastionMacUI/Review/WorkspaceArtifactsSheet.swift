@@ -38,6 +38,12 @@ final class WorkspaceArtifactsSheet {
         }
     }
 
+    struct ChatSource {
+        let path: String
+        let current: @MainActor () -> Bool
+    }
+
+    private let chat: ChatSource?
     private let id = UUID()
     private let target: Target
     private let generation: Task<Int?, Never>
@@ -48,18 +54,20 @@ final class WorkspaceArtifactsSheet {
     private var listing = UUID()
     private var allowed = Set<Data>()
 
-    private init(_ target: Target, app: AppModel) {
+    private init(_ target: Target, app: AppModel, chat: ChatSource?) {
+        self.chat = chat
         self.app = app
         self.target = target
         generation = Task { await target.machine.connection.chatActionGeneration }
         previous = app.host.window?.firstResponder as? NSView
     }
 
-    static func present(_ target: Target, in app: AppModel) {
+    static func present(_ target: Target, in app: AppModel, chat: ChatSource? = nil) {
         guard let dock = app.host as? DockAppHost, let window = dock.window,
               !dock.controller.palette.isOpen, !dock.controller.root.hasSheet,
-              !app.anySheetOpen(), app.host.shownSheet == nil, Target(app) == target else { return }
-        let sheet = WorkspaceArtifactsSheet(target, app: app)
+              !app.anySheetOpen(), app.host.shownSheet == nil, Target(app) == target,
+              chat?.current() != false else { return }
+        let sheet = WorkspaceArtifactsSheet(target, app: app, chat: chat)
         // The shared viewer asks whether it is current from its first body.
         // Give it a mounted overlay with a verified owner before that first call.
         let content = NSHostingView<Viewer?>(rootView: nil)
@@ -79,7 +87,7 @@ final class WorkspaceArtifactsSheet {
     private var current: Bool {
         guard let app, app.artifactSheet === self, let overlay, app.host.shownSheet === overlay,
               let window = app.host.window, overlay.window === window, !overlay.isHiddenOrHasHiddenAncestor,
-              !overlay.visibleRect.isEmpty, Target(app) == target, !cover.covered
+              !overlay.visibleRect.isEmpty, Target(app) == target, !cover.covered, chat?.current() != false
         else { return false }
         return true
     }
@@ -179,6 +187,7 @@ final class WorkspaceArtifactsSheet {
                 current: { sheet.current },
                 close: { sheet.dismiss(restoreFocus: true) }
             )
+            .openFromChat(sheet.chat?.path)
             .id(sheet.id)
             .onReceive(NotificationCenter.default.publisher(for: StyleModel.didChange, object: style)) { _ in
                 window = style.tokens.window
