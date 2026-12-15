@@ -1050,10 +1050,8 @@ struct PhoneLiveRoot: View {
         }
         // Card A3011: a thread of Chief works on a Mac: the mark of Chief's row in the drawer twinkles.
         let working = PhoneRoot.chiefWorking(model.hosts)
-        let contents = drawerValues(rows: rows, needs: needs, chiefWorking: working, shipping: shipping)
-        let usage = PhoneDrawerUsage(
-            shown: drawer == .menu && scenePhase == .active && showing == nil,
-            hosts: model.hosts, source: { PhoneUsageSource.live(recordID: $0, model: model, home: true) })
+        let usage = PhoneDrawerUsage(shown: drawer == .menu && scenePhase == .active && showing == nil, model: model)
+        let contents = drawerValues(rows: rows, needs: needs, chiefWorking: working, shipping: shipping, usage: usage)
         let rail = rail(for: contents, needs: needs, home: homeValues)
         let project = selectedProject(in: rail)
         let railOpen = drawer == .rail || rail?.hasPanel == true
@@ -1432,9 +1430,9 @@ struct PhoneLiveRoot: View {
 
     /// What the drawer shows, with the place in front.
     private func drawerValues(rows: [PhoneDrawerRow], needs: NeedsYouValues, chiefWorking: Bool,
-                              shipping: [PhoneGitKey: NeedsYouShipping]) -> PhoneDrawerValues {
+                              shipping: [PhoneGitKey: NeedsYouShipping], usage: PhoneDrawerUsage?) -> PhoneDrawerValues {
         let place = drawerPlace
-        let account = PhoneRoot.drawerAccount(hosts: model.hosts)
+        let account = PhoneRoot.drawerAccount(hosts: model.hosts, usage: usage)
         var contents = PhoneDrawerValues(
             rows: rows, place: place, needsYou: needs.count,
             needsDetail: needs.stale ? "\(NeedsYouValues.notUpToDate) · \(needs.summary)" : needs.summary,

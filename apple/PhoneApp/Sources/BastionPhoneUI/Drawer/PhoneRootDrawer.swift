@@ -50,8 +50,12 @@ extension PhoneRoot {
         return rows
     }
 
-    /// The account line of the drawer's foot: the organization, and its first account.
-    static func drawerAccount(hosts: [PhoneHost]) -> (name: String, detail: String) {
+    /// Derive the caption from the same verified account as the meter.
+    static func drawerAccount(hosts: [PhoneHost], usage: PhoneDrawerUsage? = nil) -> (name: String, detail: String) {
+        if let usage, usage.id.project == nil, usage.id.recordID == hosts.first?.id,
+           usage.source.currentLimits(on: usage.id.recordID) {
+            return (usage.organizationName, usage.id.window.account)
+        }
         let organization = hosts.first?.work.organizations.first
         return (organization?.name ?? hosts.first?.record.name ?? "", organization?.accounts.first?.name ?? "")
     }
