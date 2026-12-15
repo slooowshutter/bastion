@@ -1264,6 +1264,60 @@ public actor Connection {
         guard case .done = reply.result else { throw Self.otherKind }
     }
 
+    /// Review one open request. The caller also matches this target against the visible project and login.
+    public func preparePullMerge(
+        _ request: BNPreparePullMerge, generation: Int, expectedHostID: String
+    ) async throws -> BNPullMergeTarget {
+        try Task.checkCancellation()
+        try checkTarget(generation, expectedHostID)
+        guard request.unknownFields.data.isEmpty, BastionID.isValid(request.workspaceID),
+              BranchHistory.validTime(request.workspaceCreatedMs), request.number > 0 else {
+            throw CommandError(code: .invalidArgument, message: "Review the current pull request first.")
+        }
+        let reply = try await enqueue(.preparePullMerge(request), id: BastionID.make(), boundTo: generation)
+        try Task.checkCancellation()
+        try checkTarget(generation, expectedHostID)
+        if case .error(let error) = reply.result {
+            throw CommandError(code: error.code, message: "This Mac couldn’t verify the pull request. Check its status and host version.")
+        }
+        guard case .pullMergeTarget(let target) = reply.result, Self.validMergeTarget(target),
+              target.workspaceID == request.workspaceID, target.workspaceCreatedMs == request.workspaceCreatedMs,
+              target.number == request.number else { throw Self.otherKind }
+        return target
+    }
+
+    private static func validMergeTarget(_ target: BNPullMergeTarget) -> Bool {
+        target.unknownFields.data.isEmpty && target.number > 0
+            && BastionID.isValid(target.workspaceID) && BranchHistory.validTime(target.workspaceCreatedMs)
+            && BastionID.isValid(target.projectID) && BranchHistory.validTime(target.projectCreatedMs)
+            && BastionID.isValid(target.organizationID) && BastionID.isValid(target.gitLoginID)
+            && GitHubOrigin.repository("https://github.com/" + target.repo) == target.repo
+            && BranchHistory.Request.validRef(target.branch) && BranchHistory.Request.validRef(target.base)
+            && target.branch != target.base && BranchHistory.objectID(target.head)
+    }
+
+    /// Submit only the exact target shown to the owner, on the connection that prepared it.
+    public func confirmPullMerge(
+        _ target: BNPullMergeTarget, method: BNMergeMethod, generation: Int, expectedHostID: String
+    ) async throws -> BNPullRequest {
+        try Task.checkCancellation()
+        try checkTarget(generation, expectedHostID)
+        guard Self.validMergeTarget(target), method == .merge || method == .squash || method == .rebase else {
+            throw CommandError(code: .invalidArgument, message: "Review the commit and merge method again.")
+        }
+        let command = BNConfirmPullMerge.with { $0.target = target; $0.method = method }
+        let reply = try await enqueue(.confirmPullMerge(command), id: BastionID.make(), boundTo: generation)
+        try Task.checkCancellation()
+        try checkTarget(generation, expectedHostID)
+        if case .error(let error) = reply.result {
+            throw CommandError(code: error.code, message: "The merge couldn’t be confirmed. Check GitHub before trying again.")
+        }
+        guard case .pullRequest(let pull) = reply.result, pull.number == target.number,
+              pull.state == .merged || pull.state == .open || pull.state == .closed,
+              pull.url == "https://github.com/\(target.repo)/pull/\(target.number)" else { throw Self.otherKind }
+        return pull
+    }
+
     private func checkTarget(_ generation: Int, _ expectedHostID: String?) throws {
         guard generation == chatActionGeneration else { throw ConnectionError.stopped }
         if let expectedHostID {

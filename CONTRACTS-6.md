@@ -216,6 +216,14 @@ Reads only.
 
 An app that comes to the front sends it for the workspace on its screen, so it does not wait up to `PR_INTERVAL` for the next round. The PR of the branch as 5.7.2 rule 1, viewed as a round views it (`statusCheckRollup,mergeable,reviewDecision,mergeStateStatus`). The answer is that `pull_request`, or `done` when the branch has none, and the `git:` streams show it at once.
 
+#### 5.7.4 Review a specific commit before merging (E4199, A4200)
+
+This is a separate app action. The button and prompts of 5.6 and the commands of 5.7.1 to 5.7.3 stay as they are. Both commands require an app on protocol 2. They run beside other work and are bound to the displayed host and connection. An older host that does not know the commands cannot offer this action.
+
+1. On a click to review the merge, `prepare_pull_merge` (283, read only) takes the workspace ID, its creation time and the selected number. It answers `pull_merge_target` (241). Require the same ready, active workspace, project, organization and GitHub login. Resolve the repository from the origin. Require the exact open number, its GitHub URL and the branch in that repository. Refuse forks, drafts, conflicts, failed or pending checks, missing or incomplete verification, required reviews, changes requested and all refusals of 5.7.1. Read the actual base branch and verify the full head commit against the local branch.
+2. The target carries the workspace and project IDs and creation times, organization and GitHub login IDs, repository, branch, number, actual base branch and head commit. Show the owner what will merge and where. Ask for the method and an explicit, separate confirmation.
+3. `confirm_pull_merge` (284, stored) takes that target and the method of 5.7.1. Repeat the checks, require every field still matches and send the merge once for that repository and number with `--match-head-commit` bound to the reviewed head. Return `pull_request` only from a matching readback. An open request is still open. If the result cannot be established, show an uncertain outcome and ask the owner to check GitHub. Never retry automatically, including on reconnect or by using the earlier command.
+
 ## 6. Behind, and the rebase button (card A29)
 
 The `git:` stream has `behind` (CONTRACTS-2.md section 9). When `behind` is above 0, the workspace header shows "Behind <base> by <n>" and a button "Rebase". The button sends this prompt, with `<base>` filled in, to the chat on the screen (a prompt, so a checkpoint comes first, ARCHITECTURE.md 22.5); with no chat in the workspace it makes one first:

@@ -45,6 +45,8 @@ use serde_json::Value;
 use crate::git::Env;
 use crate::tools::{ToolRun, Tools, run, run_to_vec};
 
+pub(crate) mod checked_merge;
+
 /// 5.2: origin has commits that the branch does not have. The code is
 /// `FAILED_PRECONDITION`: the app offers "Push with force" by the code.
 pub const ORIGIN_MOVED: &str = "origin has commits that this branch does not have";
@@ -1255,7 +1257,7 @@ const MERGEABLE_STATES: [&str; 3] = ["CLEAN", "HAS_HOOKS", "UNSTABLE"];
 const REVIEW_STATES: [&str; 5] = ["APPROVED", "CHANGES_REQUESTED", "COMMENTED", "DISMISSED", "PENDING"];
 
 /// The flag of `gh pr merge` for a `MergeMethod`, or `None` for none.
-fn merge_flag(method: i32) -> Option<&'static str> {
+pub(crate) fn merge_flag(method: i32) -> Option<&'static str> {
     match MergeMethod::try_from(method).ok()? {
         MergeMethod::Merge => Some("--merge"),
         MergeMethod::Squash => Some("--squash"),
@@ -1285,8 +1287,12 @@ fn merge_refusal(pull_request: &pb::PullRequest) -> Option<&'static str> {
 fn head_of(json: &str) -> Option<String> {
     let value: Value = serde_json::from_str(json).ok()?;
     let head = value.get("headRefOid")?.as_str()?;
+    valid_head(head).then(|| head.to_string())
+}
+
+pub(crate) fn valid_head(head: &str) -> bool {
     let hex = head.bytes().all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b));
-    (hex && matches!(head.len(), 40 | 64)).then(|| head.to_string())
+    hex && matches!(head.len(), 40 | 64)
 }
 
 /// The last commit of `refs/heads/<branch>` in the worktree (5.7.1 rule 5).
@@ -1309,6 +1315,23 @@ async fn branch_head(place: Place<'_>) -> Result<String, EngineError> {
             Err(failed(BRANCH_UNREAD))
         }
     }
+}
+
+/// Both merge commands pin the exact number and commit on GitHub.
+async fn merge_at(place: Place<'_>, number: u32, flag: &str, head: &str) -> Result<(), EngineError> {
+    let number = number.to_string();
+    let match_head = format!("--match-head-commit={head}");
+    let args = ["pr", "merge", &number, "--repo", place.repo, flag, &match_head];
+    match run(&place.tools.gh, &args, place.worktree, place.env, TOOL_TIMEOUT).await {
+        Ok(merged) if merged.success() => {}
+        Ok(merged) => {
+            tracing::warn!(status = ?merged.status, "gh pr merge failed");
+            let text = gh_error(merged.status, &merged.stderr);
+            return Err(failed(if text == GH_FAILED { MERGE_REFUSED } else { text }));
+        }
+        Err(error) => return Err(gh_failure(&error)),
+    }
+    Ok(())
 }
 
 /// `merge_pull_request` (5.7.1): GitHub merges the open pull request of the
@@ -1349,19 +1372,7 @@ pub async fn merge_pull_request(place: Place<'_>, method: i32) -> Result<pb::Pul
         return Err(refused(MERGE_NOT_PUSHED));
     }
 
-    let number = pull_request.number.to_string();
-    let match_head = format!("--match-head-commit={head}");
-    let args = ["pr", "merge", &number, "--repo", place.repo, flag, &match_head];
-    match run(&place.tools.gh, &args, place.worktree, place.env, TOOL_TIMEOUT).await {
-        Ok(merged) if merged.success() => {}
-        Ok(merged) => {
-            let said = crate::logs::redact::hide(merged.stderr.trim());
-            tracing::warn!(status = ?merged.status, stderr = %said, "gh pr merge failed");
-            let text = gh_error(merged.status, &merged.stderr);
-            return Err(failed(if text == GH_FAILED { MERGE_REFUSED } else { text }));
-        }
-        Err(error) => return Err(gh_failure(&error)),
-    }
+    merge_at(place, pull_request.number, flag, &head).await?;
 
     let read_back = viewed(place.tools, place.worktree, place.env, place.repo, pull_request.number, MERGED_VIEW)
         .await

@@ -443,6 +443,17 @@ impl Engine {
         pull_request: Option<&pb::PullRequest>,
         timings: Vec<pb::CheckTiming>,
     ) {
+        self.record_pull(project_id, branch, pull_request, timings, true);
+    }
+
+    pub(crate) fn record_pull(
+        &self,
+        project_id: &str,
+        branch: &str,
+        pull_request: Option<&pb::PullRequest>,
+        timings: Vec<pb::CheckTiming>,
+        keep_missing_review: bool,
+    ) {
         let Ok(mut asks) = self.inner.git.pulls.lock() else {
             tracing::warn!(project = %project_id, "the pull request could not be saved: its lock is poisoned");
             self.inner.git.wake(project_id);
@@ -456,7 +467,8 @@ impl Engine {
             // one of the last round stays until the next, for the same pull
             // request, so it does not blink away. Not `merge_state`: a push
             // changes it.
-            if let Some(old) = asked.by_branch.get(branch)
+            if keep_missing_review
+                && let Some(old) = asked.by_branch.get(branch)
                 && old.number == pull_request.number
                 && pull_request.review_decision.is_empty()
             {

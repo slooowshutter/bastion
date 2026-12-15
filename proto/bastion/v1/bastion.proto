@@ -706,6 +706,10 @@ message Command {
     MergePullRequest merge_pull_request = 280;
     ReadPullRequest read_pull_request = 281;
     RefreshPullRequest refresh_pull_request = 282;
+    // 5.7.4. Only apps on protocol 2. Preparing is a read. Only a
+    // separate owner confirmation can submit the reviewed target.
+    PreparePullMerge prepare_pull_merge = 283;
+    ConfirmPullMerge confirm_pull_merge = 284;
     // Part 32 (CONTRACTS-32.md): project icons. Protocol 2 only. 340 to 349
     // are part 32's (272 to 339 are held by parts of other workspaces).
     // `list_project_icons` answers `project_icons`; `read_project_icon_file`
@@ -961,6 +965,7 @@ message CommandResult {
     RedisMetadata redis_metadata = 238;
     HabitActivity habit_activity = 239;
     McpHeaderList mcp_header_list = 240;
+    PullMergeTarget pull_merge_target = 241;
   }
 }
 
@@ -2684,6 +2689,34 @@ enum MergeMethod {
 // CONTRACTS-6.md 5.7.1. Only on the owner's click.
 message MergePullRequest {
   string workspace_id = 1;
+  MergeMethod method = 2;
+}
+
+// CONTRACTS-6.md 5.7.4. A read of the owner's selected pull request.
+message PreparePullMerge {
+  string workspace_id = 1;
+  uint64 workspace_created_ms = 2;
+  uint32 number = 3;
+}
+
+// The branch and base are names. The head is a full commit ID.
+// repo contains only owner/repository, never a URL or credentials.
+message PullMergeTarget {
+  string workspace_id = 1;
+  uint64 workspace_created_ms = 2;
+  string project_id = 3;
+  uint64 project_created_ms = 4;
+  string organization_id = 5;
+  string git_login_id = 6;
+  string repo = 7;
+  string branch = 8;
+  uint32 number = 9;
+  string base = 10;
+  string head = 11;
+}
+
+message ConfirmPullMerge {
+  PullMergeTarget target = 1;
   MergeMethod method = 2;
 }
 

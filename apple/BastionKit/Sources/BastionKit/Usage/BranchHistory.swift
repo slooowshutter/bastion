@@ -22,7 +22,7 @@ public struct BranchHistory: Equatable, Sendable {
             target = value
         }
 
-        private static func validRef(_ name: String) -> Bool {
+        static func validRef(_ name: String) -> Bool {
             ChatToolAccess.validID(name) && !name.hasPrefix("-") && !name.hasSuffix(".")
                 && !name.contains("..") && !name.contains("@{") && !name.contains(where: { "~^:?*[\\".contains($0) })
                 && name.split(separator: "/", omittingEmptySubsequences: false).allSatisfy {
@@ -46,11 +46,11 @@ public struct BranchHistory: Equatable, Sendable {
     public let commits: [BNBranchCommit]
     public let cut: Bool
 
-    private static func validTime(_ ms: UInt64) -> Bool {
+    static func validTime(_ ms: UInt64) -> Bool {
         ms > 0 && ms <= UInt64(Date.distantFuture.timeIntervalSince1970 * 1_000)
     }
 
-    private static func objectID(_ value: String) -> Bool {
+    static func objectID(_ value: String) -> Bool {
         let bytes = value.utf8
         // Git's full hexadecimal SHA-1 and SHA-256 object names.
         return (bytes.count == 40 || bytes.count == 64) && bytes.contains(where: { $0 != 48 })
