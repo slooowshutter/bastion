@@ -3,7 +3,7 @@ import BastionKit
 
 /// A command leads only to Review. The workspace's live Git bar decides
 /// which actions are available after navigation.
-private struct PaletteShipping: Equatable {
+struct PaletteShipping: Equatable {
     let target: ShippingReviewTarget
     let login: BNGitLogin
     let machine: String
@@ -61,14 +61,17 @@ private struct PaletteShipping: Equatable {
         return rows.filter { labels[[$0.title, $0.detail, $0.machine]]?.count == 1 }
     }
 
-    @MainActor func current(in app: AppModel) -> Bool {
-        let selection = target.selection
+    @MainActor static func current(for selection: WorkSelection, in app: AppModel) -> Self? {
         let key = ReviewController.Key(hostID: selection.hostID, workspaceID: selection.workspace.workspaceID)
         guard let owner = ReviewFileHistory.Owner(key, review: app.review), owner.matches(selection),
-              let row = Self.rows(in: app).first(where: { $0 == self }),
-              row.target.login.utf8.elementsEqual(target.login.utf8),
-              row.target.selection.workspace.branch.utf8.elementsEqual(selection.workspace.branch.utf8) else { return false }
-        return true
+              let row = rows(in: app).first(where: { $0.target.selection == selection }),
+              row.target.selection.workspace.branch.utf8.elementsEqual(selection.workspace.branch.utf8) else { return nil }
+        return row
+    }
+
+    @MainActor func current(in app: AppModel) -> Bool {
+        guard let row = Self.current(for: target.selection, in: app) else { return false }
+        return row == self && row.target.login.utf8.elementsEqual(target.login.utf8)
     }
 }
 

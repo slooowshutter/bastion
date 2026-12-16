@@ -47,14 +47,20 @@ struct WorkspaceMenuDetails: Equatable {
         let link = scope.machine.connection
         let generation = Task { await link.chatActionGeneration }
         var used = false
-        func action(_ title: String, _ run: @escaping @MainActor (AppModel, DockWindowController) -> Void) -> NSMenuItem {
+        func action(
+            _ title: String, review: Shipping? = nil,
+            _ run: @escaping @MainActor (AppModel, DockWindowController) -> Void
+        ) -> NSMenuItem {
             DockMenuAction.item(title) { [weak app, weak owner] in
                 guard !used else { return }
                 used = true
-                guard current(), let app, let owner, self.valid(app, owner) else { return }
+                guard let app, let owner else { return }
+                @MainActor func validAction() -> Bool {
+                    current() && self.valid(app, owner) && (review == nil || self.shipping(in: app, owner: owner) == review)
+                }
+                guard validAction() else { return }
                 Task {
-                    guard let ready = await generation.value, await link.chatActionGeneration == ready,
-                          current(), self.valid(app, owner) else { return }
+                    guard let ready = await generation.value, await link.chatActionGeneration == ready, validAction() else { return }
                     run(app, owner)
                 }
             }
@@ -68,6 +74,12 @@ struct WorkspaceMenuDetails: Equatable {
                 owner.dock.change { $0.activate(panel) }
                 app.work.focusTerminal()
             })
+        }
+        if let review = shipping(in: app, owner: owner) {
+            let item = action(review.title, review: review) { app, _ in app.review.openDrawer(.checks) }
+            item.toolTip = "Open Checks to review this branch. Nothing is sent."
+            item.setAccessibilityHelp(item.toolTip)
+            menu.addItem(item)
         }
         if canArchive(app) {
             let archive = action("Archive…") { app, _ in
@@ -83,6 +95,57 @@ struct WorkspaceMenuDetails: Equatable {
         guard let live = Self(app, owner), live == self, let project = selected.project, let current = live.selected.project else { return false }
         return live.selected.workspace.branch.utf8.elementsEqual(selected.workspace.branch.utf8)
             && current.originURL.utf8.elementsEqual(project.originURL.utf8)
+    }
+
+    private struct Shipping: Equatable {
+        let window: ObjectIdentifier
+        let row: PaletteShipping
+        let report: BNGitState
+        let revision: UUID
+        let title: String
+    }
+
+    /// The host publishes progress separately from Git. Offer a review only
+    /// while both streams describe the same next step on this branch.
+    private func shipping(in app: AppModel, owner: DockWindowController) -> Shipping? {
+        let id = selected.workspace.workspaceID
+        let name = layout == .notion ? SidebarID.row(id) : WorkID.row(id)
+        guard selected.project?.kind == .git, !app.stopping, let window = owner.window,
+              (app.host as? DockAppHost)?.controller === owner, owner.review === app.review,
+              app.review.feedApp === app, app.review.selection() == selected,
+              let list = owner.workShell?.view.list, let view = AppModel.moveView(in: list, withID: name),
+              view.window === window, !view.isHiddenOrHasHiddenAncestor, !view.visibleRect.isEmpty,
+              !PageCover.isCovered(view, in: view.visibleRect),
+              let git = app.review.currentGitReport(for: selected), let command = ComposerSlash.ReviewCommand(git),
+              let row = PaletteShipping.current(for: selected, in: app),
+              row.target.login.utf8.elementsEqual(scope.organization.gitLoginID.utf8) else { return nil }
+        let progress = row.target.progress
+        let title: String
+        let revision: UUID
+        switch command {
+        case .draft:
+            guard progress.stage == .readyForPr, let visit = app.review.checkRevision(selected) else { return nil }
+            revision = visit
+            title = "Create pull request…"
+        case .checks(_, _, let merge):
+            let request = git.pullRequest
+            guard request.state == .open, let observation = app.review.mergeObservation(for: selected),
+                  progress.left.first(where: { $0.id == "pr_open" })?.url.utf8.elementsEqual(request.url.utf8) == true
+            else { return nil }
+            revision = observation.revision
+            if progress.stage == .readyToMerge {
+                guard merge, WorkspaceAction.merge.offReason(git) == nil,
+                      ["", "APPROVED"].contains(request.reviewDecision),
+                      ["CLEAN", "HAS_HOOKS", "UNSTABLE"].contains(request.mergeState),
+                      request.checks.allSatisfy({ $0.state == .passed || $0.state == .skipped }),
+                      request.checks.count(where: { $0.state == .passed }) == request.checksPassed else { return nil }
+                title = "Review merge…"
+            } else {
+                guard progress.stage == .inReview else { return nil }
+                title = "Review pull request…"
+            }
+        }
+        return Shipping(window: ObjectIdentifier(window), row: row, report: git, revision: revision, title: title)
     }
 
     private func canArchive(_ app: AppModel) -> Bool {
