@@ -52,6 +52,7 @@ final class DashboardUsageMove {
             expected.chat.lastSeq = chat.lastSeq
             expected.chat.activeMs = chat.activeMs
             expected.chat.resetsAtMs = 0
+            expected.chat.clearResetTooFar()
             expected.chat.account = account
             return expected.chat == chat ? expected : nil
         }

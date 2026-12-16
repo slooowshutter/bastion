@@ -113,6 +113,7 @@ final class DashboardUsage: ObservableObject {
     private weak var switchingApp: AppModel?
     @Published private(set) var switching: [AccountSwitchAction.Target] = []
     @Published private(set) var resetDefaults: [UsageChange<ResetDefault>.Target] = []
+    @Published private var resetVisitID = UUID()
     @Published private(set) var waiting: Waiting?
     @Published private var limitOwners: [BNOrganization]?
     private var limitReport: DashboardUsageWarning.Report?
@@ -216,7 +217,10 @@ final class DashboardUsage: ObservableObject {
         let next = source?.switches ?? []
         if switching != next { switching = next }
         let defaults = restartTargets(source)
-        if resetDefaults != defaults { resetDefaults = defaults }
+        if resetDefaults != defaults {
+            resetVisitID = UUID()
+            resetDefaults = defaults
+        }
         let waits = source?.waiting
         if waiting != waits { waiting = waits }
         let owners = source?.work.organizations
@@ -294,6 +298,29 @@ final class DashboardUsage: ObservableObject {
                      revision: revision, epoch: epoch)
     }
 
+    struct ResetVisit: Equatable {
+        let target: ResetWindowEditor.Target
+        let mac: LiveMachineTarget
+        let placement: UUID
+        let registration: Int
+        let forward: Int
+        let id: UUID
+    }
+
+    /// A record ID identifies the selection. The command must use the verified welcome ID.
+    func resetVisit(for first: ResetWindowEditor.Target, checkCover: Bool) -> ResetVisit? {
+        guard let dashboard, let board = dashboard.owner?.dashboard, board.model === dashboard,
+              let app = switchingApp, let mac = LiveMachineTarget.resolve(first.hostID, in: app),
+              mac.connection === first.connection, BastionID.isValid(mac.welcome),
+              mac.record.name.utf8.elementsEqual(first.machine.utf8),
+              let stream = app.dashboardGeneration(first.hostID), let epoch = app.hosts[first.hostID]?.state.epoch,
+              currentResetDefault(first.policy.id) == first, !checkCover || uncovered(in: app) else { return nil }
+        let target = ResetWindowEditor.Target(hostID: mac.welcome, machine: first.machine, connection: mac.connection,
+                                              policy: first.policy, revision: stream, epoch: epoch)
+        return ResetVisit(target: target, mac: mac, placement: board.placement, registration: dashboard.appGeneration,
+                          forward: dashboard.forward, id: resetVisitID)
+    }
+
     struct ModeVisit: Equatable {
         let target: ClaudeModeEditor.Target
         let mac: LiveMachineTarget
@@ -366,6 +393,7 @@ final class DashboardUsage: ObservableObject {
     }
 
     func clearPreference() {
+        resetVisitID = UUID()
         clearMode()
         orderChange.updated(nil)
         if chosen != nil { chosen = nil }
@@ -509,6 +537,7 @@ final class DashboardUsage: ObservableObject {
         move.clear()
         clearDaily()
         closeSplit()
+        resetVisitID = UUID()
         asks += 1
         reportAsks += 1
         let mine = asks
