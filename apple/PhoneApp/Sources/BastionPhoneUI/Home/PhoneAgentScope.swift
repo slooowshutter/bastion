@@ -5,9 +5,13 @@ extension PhoneAgentsFilter {
         var states: [PhoneAgentState: Int] = [:]
         var lastKnown = false
 
-        func label(_ state: PhoneAgentState?) -> String {
+        func title(_ state: PhoneAgentState?) -> String {
             let count = state.map { states[$0, default: 0] } ?? states.values.reduce(0, +)
-            return (state?.spoken ?? "All") + " · \(count)" + (lastKnown ? " · Last known" : "")
+            return (state?.spoken ?? "All") + " · \(count)"
+        }
+
+        func label(_ state: PhoneAgentState?) -> String {
+            title(state) + (lastKnown ? " · Last known" : "")
         }
     }
 
@@ -97,13 +101,17 @@ struct PhoneAgentFilters: View {
 
     @ViewBuilder private var pickers: some View {
         let projects = filter.repositories(in: home)
-        Picker("State", selection: $filter.state) {
-            Text(verbatim: counts?.label(nil) ?? "All").tag(PhoneAgentState?.none)
-            ForEach(PhoneAgentState.allCases, id: \.self) { state in
-                Text(verbatim: counts?.label(state) ?? state.spoken).tag(Optional(state))
+        if filter.query.isEmpty, let counts {
+            PhoneAgentStateBar(counts: counts, selection: $filter.state)
+        } else {
+            Picker("State", selection: $filter.state) {
+                Text(verbatim: counts?.label(nil) ?? "All").tag(PhoneAgentState?.none)
+                ForEach(PhoneAgentState.allCases, id: \.self) { state in
+                    Text(verbatim: counts?.label(state) ?? state.spoken).tag(Optional(state))
+                }
             }
+            .accessibilityIdentifier("agents.state")
         }
-        .accessibilityIdentifier("agents.state")
         if !projects.isEmpty || filter.repository != nil {
             Picker("Project", selection: Binding(get: { filter.repository }, set: { filter.chooseRepository($0) })) {
                 Text("All").tag(PhoneHomeOrganizations.Repository?.none)
@@ -117,5 +125,84 @@ struct PhoneAgentFilters: View {
             }
             .accessibilityIdentifier("agents.project")
         }
+    }
+}
+
+struct PhoneAgentStateBar: View {
+    let counts: PhoneAgentsFilter.StateCounts
+    @Binding var selection: PhoneAgentState?
+    @Environment(\.layoutDirection) private var layout
+    @FocusState private var focused: Int?
+
+    static let states: [PhoneAgentState?] = [nil] + PhoneAgentState.allCases.map(Optional.some)
+
+    static func neighbor(of index: Int?, key: KeyEquivalent, modifiers: EventModifiers, rtl: Bool) -> Int? {
+        guard let index, states.indices.contains(index),
+              modifiers.intersection([.option, .shift, .command, .control]).isEmpty else { return nil }
+        switch key {
+        case .home: return states.startIndex
+        case .end: return states.count - 1
+        case .leftArrow, .rightArrow, .upArrow, .downArrow:
+            let forward = key == .downArrow || key == (rtl ? .leftArrow : .rightArrow)
+            return (index + (forward ? 1 : states.count - 1)) % states.count
+        default: return nil
+        }
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: PhoneTheme.Drawer.rowInset) {
+            if counts.lastKnown {
+                Label("Last known", systemImage: "clock").font(.footnote).foregroundStyle(.secondary)
+            }
+            ScrollViewReader { reader in
+                ScrollView(.horizontal) {
+                    HStack(spacing: PhoneTheme.Drawer.rowInset) {
+                        ForEach(Self.states.indices, id: \.self) { index in button(index) }
+                    }
+                }
+                .scrollIndicators(.hidden)
+                .onChange(of: selection, initial: true) { _, value in
+                    if let index = Self.states.firstIndex(of: value) { reader.scrollTo(index) }
+                }
+                .onKeyPress(keys: [.leftArrow, .rightArrow, .upArrow, .downArrow, .home, .end]) { key in
+                    guard let next = Self.neighbor(of: focused, key: key.key, modifiers: key.modifiers,
+                                                   rtl: layout == .rightToLeft) else { return .ignored }
+                    focused = next
+                    selection = Self.states[next]
+                    return .handled
+                }
+            }
+        }
+        .accessibilityElement(children: .contain)
+        .accessibilityLabel("State")
+        .accessibilityIdentifier("agents.state")
+    }
+
+    private func button(_ index: Int) -> some View {
+        let state = Self.states[index]
+        let selected = selection == state
+        let shape = RoundedRectangle(cornerRadius: PhoneTheme.Drawer.rowRadius)
+        return Button {
+            if focused != nil { focused = index }
+            selection = state
+        } label: {
+            Text(verbatim: counts.title(state))
+                .font(.subheadline.weight(selected ? .semibold : .regular))
+                .monospacedDigit()
+                .frame(maxWidth: PhoneTheme.Home.continueWidth)
+                .fixedSize(horizontal: false, vertical: true)
+                .padding(.horizontal, PhoneTheme.Home.gap)
+                .frame(minHeight: PhoneTheme.Metric.tap)
+                .background(selected ? PhoneTheme.Color.accentSoft : PhoneTheme.Color.sunk, in: shape)
+                .overlay { if selected { shape.strokeBorder(PhoneTheme.Color.accent) } }
+                .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .focusable()
+        .focused($focused, equals: index)
+        .accessibilityLabel(Text(verbatim: counts.label(state)))
+        .accessibilityAddTraits(selected ? .isSelected : [])
+        .accessibilityIdentifier("agents.state." + (state.map { String(describing: $0) } ?? "all"))
+        .id(index)
     }
 }
