@@ -12,17 +12,18 @@ struct PhoneChangesEntry: Identifiable {
         target(key, on: hosts) != nil
     }
 
-    private static func target(_ key: PhoneGitKey, on hosts: [PhoneHost]) -> PhoneArchiveTarget? {
+    private static func target(_ key: PhoneGitKey, on hosts: [PhoneHost]) -> BNWorkspace? {
         guard hosts.count(where: { $0.id == key.recordID }) == 1, let host = hosts.first(where: { $0.id == key.recordID }),
             PhoneMachineRow.link(of: host) == .connected, !host.catchingUp,
             host.work.workspaces.count(where: { $0.workspaceID == key.workspaceID }) == 1,
             let workspace = host.work.workspaces.first(where: { $0.workspaceID == key.workspaceID }),
             workspace.workspaceID.utf8.elementsEqual(key.workspaceID.utf8),
             workspace.state == .ready, workspace.movedMs == 0, workspace.archivedMs == 0,
-            workspace.moveID.isEmpty, workspace.movedToHostID.isEmpty,
-            host.work.projects.count(where: { $0.projectID == workspace.projectID }) == 1
+            workspace.movedToHostID.isEmpty,
+            host.work.projects.count(where: { $0.projectID == workspace.projectID }) == 1,
+            PhoneArchiveTarget(workspace, on: host) != nil
         else { return nil }
-        return PhoneArchiveTarget(workspace, on: host)
+        return workspace
     }
 
     struct Scope: Equatable, Sendable {
@@ -36,8 +37,10 @@ struct PhoneChangesEntry: Identifiable {
         let chatCreated: UInt64?
 
         @MainActor init?(_ model: PhoneModel, _ key: PhoneGitKey, on link: PhoneMachineLink) {
+            // A pending move keeps Ship details visible but must retire live diff reads.
             guard link.id.epoch != nil, link.id.commandGeneration > 0,
-                  let target = PhoneChangesEntry.target(key, on: model.hosts), !target.branch.isEmpty, !target.projectID.isEmpty,
+                  let target = PhoneChangesEntry.target(key, on: model.hosts), target.moveID.isEmpty,
+                  !target.branch.isEmpty, !target.projectID.isEmpty,
                   let row = link.host.work.projects.first(where: { $0.projectID == target.projectID }),
                   row.projectID.utf8.elementsEqual(target.projectID.utf8) else { return nil }
             machine = link.id
