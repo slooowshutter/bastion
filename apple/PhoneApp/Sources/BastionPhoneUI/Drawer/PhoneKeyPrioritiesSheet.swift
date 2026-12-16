@@ -24,9 +24,15 @@ struct PhoneKeyPrioritiesSheet: View {
 
     @Environment(\.scenePhase) private var phase
     @Environment(\.dismiss) private var dismiss
+    @State var query = ""
 
     private var current: Bool {
         phase == .active && visible() && reader.state != .closed && reader.target.connection(on: model) != nil
+    }
+
+    private func close() {
+        query = ""
+        reader.close()
     }
 
     var body: some View {
@@ -47,7 +53,7 @@ struct PhoneKeyPrioritiesSheet: View {
                     case .older:
                         Text("Update Bastion on this Mac to see key priorities.")
                     case .ready:
-                        if let report = reader.report { PhoneKeyPrioritiesRows(report: report) }
+                        if let report = reader.report { PhoneKeyPrioritiesSearch(report: report, search: $query) }
                     case .closed:
                         EmptyView()
                     }
@@ -58,38 +64,90 @@ struct PhoneKeyPrioritiesSheet: View {
             .navigationTitle("API key priorities")
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
-                    Button("Refresh") { reader.refresh(on: model, visible: { current }) }
-                        .disabled(!current || (reader.state != .ready && reader.state != .failed))
-                        .accessibilityIdentifier("keyPriorities.refresh")
+                    Button("Refresh") {
+                        query = ""
+                        reader.refresh(on: model, visible: { current })
+                    }
+                    .disabled(!current || (reader.state != .ready && reader.state != .failed))
+                    .accessibilityIdentifier("keyPriorities.refresh")
                 }
                 ToolbarItem(placement: .confirmationAction) {
                     Button("Done") {
-                        reader.close()
+                        close()
                         dismiss()
                     }
                 }
             }
         }
+        .onChange(of: reader.id) { query = "" }
+        .onChange(of: reader.state) {
+            if reader.state != .ready { query = "" }
+        }
         .onChange(of: current, initial: true) { _, active in
             if active {
                 reader.open(on: model, visible: { current })
             } else {
-                reader.close()
+                close()
                 dismiss()
             }
         }
-        .onDisappear { reader.close() }
+        .onDisappear(perform: close)
+    }
+}
+
+extension PhoneKeyPriorities {
+    // Keep the original ordinal for duplicate inactive headings and VoiceOver identifiers.
+    func matchingGroups(_ search: String) -> [Int] {
+        let text = search.trimmingCharacters(in: .whitespacesAndNewlines)
+        return groups.indices.filter { index in
+            let group = groups[index]
+            return text.isEmpty || heading(for: group, at: index).localizedStandardContains(text)
+                || group.keys.contains { $0.name.localizedStandardContains(text) }
+        }
+    }
+}
+
+struct PhoneKeyPrioritiesSearch: View {
+    let report: PhoneKeyPriorities
+    @Binding var search: String
+
+    var body: some View {
+        if !report.groups.isEmpty {
+            HStack {
+                Image(systemName: "magnifyingglass").foregroundStyle(.secondary).accessibilityHidden(true)
+                TextField("Search groups or key names", text: $search)
+                    .autocorrectionDisabled()
+                    #if os(iOS)
+                    .textInputAutocapitalization(.never)
+                    #endif
+                    .privacySensitive()
+                    .accessibilityIdentifier("keyPriorities.search")
+                if !search.isEmpty {
+                    Button("Clear search", systemImage: "xmark.circle.fill") { search = "" }
+                        .labelStyle(.iconOnly)
+                        .buttonStyle(.borderless)
+                        .accessibilityIdentifier("keyPriorities.clear")
+                }
+            }
+        }
+        PhoneKeyPrioritiesRows(report: report, query: search)
     }
 }
 
 struct PhoneKeyPrioritiesRows: View {
     let report: PhoneKeyPriorities
+    var query = ""
 
     var body: some View {
+        let matches = report.matchingGroups(query)
         if report.groups.isEmpty {
             Text("No key lists on this Mac.")
+        } else if matches.isEmpty {
+            Text("No groups or key names match.")
+                .accessibilityIdentifier("keyPriorities.noMatches")
         }
-        ForEach(Array(report.groups.enumerated()), id: \.offset) { index, group in
+        ForEach(matches, id: \.self) { index in
+            let group = report.groups[index]
             Section {
                 ForEach(Array(group.keys.enumerated()), id: \.offset) { rank, key in
                     let role = detail(group.use, rank: rank, original: key.original)
