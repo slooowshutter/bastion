@@ -25,6 +25,7 @@ struct BuildItSheet: View {
     private let namedProject: BuildChoice?
     @State private var version: Int?
     @State private var review: BuildReview?
+    @State private var bookmark: BuildBookmark?
     @State private var unconfirmed: BuildRequest?
     @State private var project: String
     @State private var agent: String
@@ -46,6 +47,7 @@ struct BuildItSheet: View {
         namedProject = named
         _version = State(initialValue: choices.version)
         _review = State(initialValue: choices.review)
+        _bookmark = State(initialValue: choices.bookmark(source))
         _project = State(initialValue: choices.initialProject(named: named))
         _agent = State(initialValue: choices.agent)
         _note = State(initialValue: draft)
@@ -56,6 +58,9 @@ struct BuildItSheet: View {
 
     private var request: BuildRequest? {
         guard version == choices.version else { return nil }
+        if version != nil, case .post = source {
+            guard let bookmark, choices.bookmark(source) == bookmark else { return nil }
+        }
         return Self.request(source, choices: choices, review: review, project: project, agent: agent, note: note)
     }
 
@@ -66,6 +71,10 @@ struct BuildItSheet: View {
         if choices.version != nil {
             guard let destination = review?.destination(project: project, agent: agent),
                   destination == choices.review?.destination(project: project, agent: agent) else { return nil }
+            if case .post = source, choices.postList != nil {
+                guard let bookmark = choices.bookmark(source) else { return nil }
+                request.bookmark = bookmark
+            }
             request.destination = destination
             request.projectName = choices.projects.first { $0.id == project }?.name
         }
@@ -159,6 +168,10 @@ struct BuildItSheet: View {
             return request == nil ? "Start unconfirmed. Check Asks on the original Mac." : "Start unconfirmed. Check Asks or resend the same request."
         }
         guard version == choices.version else { return "The Mac or source changed. Reopen Build it." }
+        if version != nil, case .post = source, choices.ready,
+           bookmark == nil || choices.bookmark(source) != bookmark {
+            return "This bookmark can’t be verified. Refresh Bookmarks and reopen Build it."
+        }
         if version != nil, choices.ready, !project.isEmpty, request == nil {
             return "The Mac, project or agent changed. Reopen Build it."
         }
