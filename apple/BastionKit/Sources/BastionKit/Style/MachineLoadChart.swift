@@ -76,6 +76,22 @@ struct MachineLoadChartState {
         count == 1 ? "1 observation" : "\(count.formatted()) observations"
     }
 
+    static func summary(_ window: MachineLoadSeries.Window) -> String? {
+        var lines: [String] = []
+        if let peak = window.peakProcessor {
+            lines.append("The highest CPU estimate this period was \(peak.processorPercent)% at \(time(peak.atMs)).")
+        }
+        if let first = window.firstMemory, let last = window.lastMemory {
+            let start = "\(first.memoryPercent)% at \(time(first.atMs))"
+            if first.atMs == last.atMs {
+                lines.append("The only memory reading this period was \(start).")
+            } else {
+                lines.append("The first memory reading was \(start) and the last was \(last.memoryPercent)% at \(time(last.atMs)).")
+            }
+        }
+        return lines.isEmpty ? nil : lines.joined(separator: "\n")
+    }
+
     static func detail(_ bucket: Bucket, readAt: UInt64? = nil) -> [String] {
         let interval = "\(time(bucket.startMs)) – \(time(bucket.endMs))"
         guard let last = bucket.last else { return [interval, "No observations in this interval."] }
@@ -152,6 +168,11 @@ public struct MachineLoadChart: View {
                 .font(.footnote).monospacedDigit()
                 .accessibilityElement(children: .combine)
                 .accessibilityIdentifier("machine.load.detail")
+                if let summary = Display.summary(window) {
+                    Text(verbatim: summary)
+                        .font(.footnote).monospacedDigit()
+                        .accessibilityIdentifier("machine.load.summary")
+                }
                 let cadence = Duration.seconds(Limits.hotSampleEvery).formatted(.units(width: .wide))
                 let interval = Duration.seconds(Int64(display.period.bucketSeconds)).formatted(.units(width: .wide))
                 Text(verbatim: "Read at \(Display.time(series.measuredMs)) by the host clock. Times shown in your time zone. Sampled every \(cadence) during this engine run. Each point covers \(interval). Processor usage is estimated from processes present in consecutive readings. Gaps mean no measurement.")

@@ -122,7 +122,7 @@ struct HomeWorkspaceViews: View {
                     case .board:
                         ScrollView(.horizontal) { board(layout.columns) }
                     case .table:
-                        ScrollView(.horizontal) { table(layout.columns.flatMap(\.rows)) }
+                        ScrollView(.horizontal) { table(layout.columns) }
                     case .calendar, .timeline:
                         let dates = HomeWorkspaceDates(timeZone: model.timeZone, nowMs: model.nowMs, rows: layout.rows)
                         HomeWorkspaceDateView(dates: dates, width: width, mode: presentation, look: model.look) { [filter] row in
@@ -262,7 +262,7 @@ struct HomeWorkspaceViews: View {
         .padding(.bottom, M.rowGap)
     }
 
-    private func table(_ rows: [HomeWorkspace]) -> some View {
+    private func table(_ groups: [HomeWorkspaceLayout.Column]) -> some View {
         // Column widths and distribution from Table in v12-notion.tsx.
         let width = max(width, 940)
         let flexible = width - 118 - 132 - 112 - 76
@@ -278,25 +278,33 @@ struct HomeWorkspaceViews: View {
             .foregroundStyle(Color(tokens.soft))
             .frame(height: 36)
             .accessibilityAddTraits(.isHeader)
-            ForEach(rows) { row in
-                workspaceButton(row) {
-                    HStack(spacing: 0) {
-                        HStack(spacing: M.lineGap) {
-                            title(row)
-                            counts(row)
+            ForEach(groups.filter { !$0.rows.isEmpty }) { group in
+                let count = group.rows.count
+                heading(group)
+                    .frame(maxWidth: self.width, alignment: .leading)
+                    .padding(.vertical, M.lineGap)
+                    .accessibilityLabel("\(group.title), \(count) \(count == 1 ? "workspace" : "workspaces")")
+                    .accessibilityIdentifier("home.table.heading")
+                ForEach(group.rows) { row in
+                    workspaceButton(row) {
+                        HStack(spacing: 0) {
+                            HStack(spacing: M.lineGap) {
+                                title(row)
+                                counts(row)
+                            }
+                            .padding(.trailing, M.rowGap)
+                            .frame(width: name, alignment: .leading)
+                            NotionTag(row.statusGroup.title, tone: tone(row.statusGroup)).frame(width: columns[1], alignment: .leading)
+                            agent(row).frame(width: columns[2], alignment: .leading)
+                            Text(row.hostName).padding(.trailing, M.lineGap).frame(width: columns[3], alignment: .leading)
+                            Text(row.branch).monospaced().truncationMode(.middle).padding(.trailing, M.lineGap)
+                                .frame(width: columns[4], alignment: .leading)
+                            Text(ago(row)).frame(width: columns[5], alignment: .leading)
                         }
-                        .padding(.trailing, M.rowGap)
-                        .frame(width: name, alignment: .leading)
-                        NotionTag(row.statusGroup.title, tone: tone(row.statusGroup)).frame(width: columns[1], alignment: .leading)
-                        agent(row).frame(width: columns[2], alignment: .leading)
-                        Text(row.hostName).padding(.trailing, M.lineGap).frame(width: columns[3], alignment: .leading)
-                        Text(row.branch).monospaced().truncationMode(.middle).padding(.trailing, M.lineGap)
-                            .frame(width: columns[4], alignment: .leading)
-                        Text(ago(row)).frame(width: columns[5], alignment: .leading)
+                        .lineLimit(1)
+                        .frame(height: 38)
+                        .overlay(alignment: .top) { Rectangle().fill(model.look.line).frame(height: 1) }
                     }
-                    .lineLimit(1)
-                    .frame(height: 38)
-                    .overlay(alignment: .top) { Rectangle().fill(model.look.line).frame(height: 1) }
                 }
             }
         }

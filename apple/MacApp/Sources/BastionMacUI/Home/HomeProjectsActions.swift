@@ -65,6 +65,8 @@ struct HomeFirstRepositoryChoice: Equatable {
     let place: HomeOrganizationTarget
     let addition: HomeRepositoryTarget
     let appGeneration: Int
+    let classicVisit: UUID?
+    let classicPlacement: UUID?
 }
 
 struct HomeFirstRepository: View {

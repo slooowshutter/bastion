@@ -88,7 +88,7 @@ struct HomeProjects<Row: View>: View {
     // A title-bar request takes precedence over a previous local filter.
     // Keeping the request also lets an empty organization stay open in Home.
     private var focus: HomeOrganization.ID? {
-        guard model.layout() == .notion else { return nil }
+        guard model.showsProjectOrganizations else { return nil }
         if opened == titleWhenPicked { return organization }
         return projects.first { $0.id == opened }?.organizationKey
     }
@@ -108,7 +108,7 @@ struct HomeProjects<Row: View>: View {
 
     var body: some View {
         let notion = model.layout() == .notion
-        let showOwners = notion && (!organizations.isEmpty || focus != nil || model.owner?.work != nil)
+        let showOwners = model.showsProjectOrganizations && (!organizations.isEmpty || focus != nil || (notion && model.owner?.work != nil))
         if !projects.isEmpty || showOwners {
             let requested = opened ?? selected
             let scope = focus
@@ -120,8 +120,12 @@ struct HomeProjects<Row: View>: View {
             layout {
                 if showOwners {
                     VStack(alignment: .leading, spacing: M.rowGap) {
-                        HomeOrganizationChoices(organizations: organizations, projects: projects, picked: scope, wide: wide, select: { pick($0) })
-                        if let controller = model.owner?.work {
+                        let keys = DashboardPageKeys(model)
+                        HomeOrganizationChoices(organizations: organizations, projects: projects, picked: scope, wide: wide) { id in
+                            guard notion || keys.canPress else { return }
+                            pick(id)
+                        }
+                        if notion, let controller = model.owner?.work {
                             HomeOrganizationCreate(controller: controller, model: model, organizations: organizations, select: { pick($0) })
                                 .id(current?.id)
                                 .id(scope)
@@ -240,7 +244,7 @@ struct HomeProjects<Row: View>: View {
                 }
                 .id(item.id)
             }
-            if model.layout() == .notion, !model.isFixture, !item.unavailable, !item.ambiguous,
+            if model.offersProjectTools, !item.unavailable, !item.ambiguous,
                let source = DashboardToolsSource.of(model), source.hub != nil {
                 HomeProjectTools(model: model, source: source, item: item) { stillSelected(item) }
                     .id(item.id)

@@ -41,6 +41,7 @@ mod probe;
 mod project_config;
 mod read;
 mod recent_tools;
+mod recent_turns;
 mod run_agent;
 mod start;
 // Part 12 (CONTRACTS-12.md sections 2, 3 and 5): the steps of a start of a

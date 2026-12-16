@@ -113,8 +113,7 @@ struct DashboardMachine: Equatable, Identifiable {
     }
 }
 
-/// How much room this Mac has: its memory in use and its disk free, as this Mac reads them. Another host's engine
-/// reports neither.
+/// This Mac's memory and home volume, separate from a paired Mac's root volume report.
 struct DashboardMachinesRoom: Equatable, Sendable {
     /// Bytes.
     var memoryUsed: UInt64

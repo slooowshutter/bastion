@@ -579,6 +579,35 @@ final class DockGroupView: NSView {
         return owner
     }
 
+    /// The tab and Home borrow the same dashboard. Check its owner even
+    /// between presentations, when its view has no window to check.
+    private func dashboardCheck(_ visit: (@MainActor (String?) -> Bool)?) -> @MainActor () -> Bool {
+        guard let owner = homeOwner, let dashboard = owner.dashboard, let window else { return { false } }
+        let dock = owner.dock
+        let layout = dock.model
+        let selection = owner.work?.selected
+        let host = owner.work?.currentHostID
+        let placement = dashboard.placement
+        let forward = dashboard.model.forward
+        let pages = dashboard.model.layout()
+        let home = owner.home.isOn
+        let chief = owner.chief.isOn
+        let current: @MainActor () -> Bool = { [weak self, weak owner, weak window, weak dashboard] in
+            guard let self, let owner, let window, let dashboard, self.window === window,
+                  self.homeOwner === owner, window.contentView === owner.root, dashboard.belongs(to: owner),
+                  dashboard.placement == placement, dashboard.model.forward == forward, dashboard.model.layout() == pages,
+                  owner.home.isOn == home, owner.chief.isOn == chief, owner.work?.selected == selection,
+                  owner.work?.currentHostID == host, owner.dock.model == layout,
+                  owner.dock.groupView(self.group.id) === self, self.superview === owner.dock,
+                  !owner.root.hasSheet, window.attachedSheet == nil, !owner.palette.isOpen, NSApp.modalWindow == nil,
+                  owner.dock.draggedPanel == nil, owner.dock.renaming == nil, visit?(nil) != false else { return false }
+            if let panel = owner.dock.panel(DashboardController.panelID), panel.view !== dashboard.panel.view { return false }
+            return !dashboard.isDetached || dashboard.canOpenWindow
+        }
+        guard current() else { return { false } }
+        return current
+    }
+
     private var menuData: DataController? {
         guard let owner = homeOwner, owner.dock.openDashboard != nil, owner.dock.groupView(group.id) === self,
               let data = owner.data, owner.root.data === data, data.button.window === window
@@ -591,16 +620,23 @@ final class DockGroupView: NSView {
         guard let dock else { return NSMenu() }
         let id = group.id
         let source = dock.plusSource
+        let agents = source?.agents()
+        let machines = source?.machines()
+        let check = DockToolMenu.actionCheck(self, machines: machines)
+        let currentDashboard = dashboardCheck(check)
         // Card A955. "Dashboard", in a window that has one.
         var dashboard: (@MainActor () -> Void)?
         if dock.openDashboard != nil {
-            dashboard = { [weak dock] in dock?.openDashboard?(id) }
+            dashboard = { [weak dock] in
+                guard currentDashboard() else { return }
+                dock?.openDashboard?(id)
+            }
         }
         var home: (@MainActor () -> Void)?
         if let owner = homeOwner {
-            home = { [weak self, weak owner] in
-                guard let owner, self?.homeOwner === owner, !owner.root.hasSheet else { return }
-                owner.showHome(nil)
+            home = { [weak owner] in
+                guard currentDashboard() else { return }
+                owner?.showHome(nil)
             }
         }
         let tools = homeOwner.flatMap { DockToolMenu(owner: $0, group: self, data: menuData) }
@@ -621,9 +657,6 @@ final class DockGroupView: NSView {
                 tab?.show(target, in: self)
             }
         }
-        let agents = source?.agents()
-        let machines = source?.machines()
-        let check = DockToolMenu.actionCheck(self, machines: machines)
         return DockPlusMenu.make(
             tokens: tokens, closed: dock.closedPanels.filter {
                 !$0.isProjectTab && $0.id != WorkspaceFeedPanel.id && tools?.lists($0.id) != true

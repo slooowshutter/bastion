@@ -17,6 +17,11 @@ public struct RecentToolHistory: Sendable {
         return target
     }
 
+    // Before filtering, each sequence number needs at least one byte of the journal page.
+    static func validPage(first: UInt64, through: UInt64) -> Bool {
+        first > 0 && first <= through && through < .max && through - first < UInt64(Limits.readEventsMaxBytes)
+    }
+
     private struct Observation {
         let id: String
         let turn: String
@@ -29,7 +34,7 @@ public struct RecentToolHistory: Sendable {
         guard page.hasTarget, page.target == target,
               page.target.workspaceID.utf8.elementsEqual(target.workspaceID.utf8),
               page.target.chatID.utf8.elementsEqual(target.chatID.utf8),
-              page.firstSeq > 0, page.firstSeq <= target.throughSeq else { return nil }
+              Self.validPage(first: page.firstSeq, through: target.throughSeq) else { return nil }
 
         // Filtering on the host leaves gaps. Sequence numbers must still
         // advance and each item must belong to one and only one turn.

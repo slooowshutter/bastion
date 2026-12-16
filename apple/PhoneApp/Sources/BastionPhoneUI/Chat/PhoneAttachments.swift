@@ -100,6 +100,33 @@ final class PhoneAttachments {
         items.filter { $0.route == target?.route }
     }
 
+    /// PhoneModel omits whitespace-only text when it sends attachments.
+    static func maximumFiles(for text: String) -> Int {
+        Limits.promptBlocksMax - (text.allSatisfy(\.isWhitespace) ? 0 : 1)
+    }
+
+    func capacityProblem(adding count: Int, to target: PhoneAttachmentTarget, text: String) -> String? {
+        let remaining = Self.maximumFiles(for: text) - chips(for: target).count
+        guard count > remaining else { return nil }
+        if remaining < 0 { return "Remove an attachment or clear the text before sending." }
+        if remaining == 0 { return "This message is full. Remove an attachment to add another." }
+        let slots = remaining == 1 ? "1 more attachment" : "\(remaining) more attachments"
+        return "Nothing added. Choose up to \(slots) for this message."
+    }
+
+    /// Validate the whole selection before the first read. Uploads that
+    /// complete stay on the Mac even when their chips are removed.
+    func addSelection<Item: Sendable>(
+        _ selection: [Item], to target: PhoneAttachmentTarget, text: String, name: (Item) -> String,
+        read: @escaping @Sendable (Item) async throws -> PhoneAttachmentFile
+    ) -> String? {
+        if let problem = capacityProblem(adding: selection.count, to: target, text: text) { return problem }
+        for item in selection {
+            add(name: name(item), to: target) { try await read(item) }
+        }
+        return nil
+    }
+
     /// An empty list is a text prompt. Nil means the entire draft must wait.
     func ready(for target: PhoneAttachmentTarget?) -> [BNAttachment]? {
         var ready: [BNAttachment] = []
@@ -201,6 +228,7 @@ final class PhoneAttachments {
 struct PhoneAttachmentButton: View {
     let files: PhoneAttachments
     let target: PhoneAttachmentTarget
+    let draft: () -> String
     let openTerminal: (@MainActor () -> Void)?
     let changes: PhoneChangesEntry?
     @Environment(\.isEnabled) private var enabled
@@ -210,12 +238,18 @@ struct PhoneAttachmentButton: View {
     @State private var choosingFiles = false
     @State private var choosingPhotos = false
     @State private var photos: [PhotosPickerItem] = []
+    @State private var capacityProblem: String?
     #if os(iOS)
     @State private var camera = PhoneCamera()
     #endif
 
     private func available(_ action: PhoneAttachmentAction) -> Bool {
         action.available(on: target.route, thread: openTerminal == nil, changes: changes?.id)
+    }
+
+    private func canAddOne() -> Bool {
+        capacityProblem = files.capacityProblem(adding: 1, to: target, text: draft())
+        return capacityProblem == nil
     }
 
     /// Wait for dismissal so iOS never presents a picker over the outgoing sheet.
@@ -225,10 +259,11 @@ struct PhoneAttachmentButton: View {
         switch picked {
         case .camera:
             #if os(iOS)
+            guard canAddOne() else { return }
             Task { await camera.open(for: target) }
             #endif
-        case .photos: choosingPhotos = true
-        case .files: choosingFiles = true
+        case .photos: choosingPhotos = canAddOne()
+        case .files: choosingFiles = canAddOne()
         case .terminal: openTerminal?()
         case .changes: showingChanges = changes
         }
@@ -257,7 +292,10 @@ struct PhoneAttachmentButton: View {
         #if os(iOS)
         .fullScreenCover(isPresented: $camera.isPresented) {
             IdeaCamera(
-                taken: { image in camera.finish(in: files) { try IdeaCamera.jpeg(image) } },
+                taken: { image in
+                    guard canAddOne() else { camera.isPresented = false; return }
+                    camera.finish(in: files) { try IdeaCamera.jpeg(image) }
+                },
                 canceled: { camera.isPresented = false }
             )
             .ignoresSafeArea()
@@ -270,14 +308,21 @@ struct PhoneAttachmentButton: View {
             Text(verbatim: camera.problem ?? "")
         }
         #endif
+        .alert("Attachment limit", isPresented: Binding(
+            get: { capacityProblem != nil }, set: { if !$0 { capacityProblem = nil } }
+        )) {
+            Button("OK", role: .cancel) {}
+        } message: {
+            Text(verbatim: capacityProblem ?? "")
+        }
         .fileImporter(isPresented: $choosingFiles, allowedContentTypes: [.data], allowsMultipleSelection: true) { result in
             switch result {
             case .success(let urls):
-                for url in urls {
-                    files.add(name: url.lastPathComponent, to: target) { try await PhoneAttachmentFile.read(url) }
+                capacityProblem = files.addSelection(urls, to: target, text: draft(), name: \.lastPathComponent) {
+                    try await PhoneAttachmentFile.read($0)
                 }
             case .failure(let error):
-                if (error as? CocoaError)?.code != .userCancelled {
+                if (error as? CocoaError)?.code != .userCancelled, canAddOne() {
                     files.add(name: "File", to: target) { throw error }
                 }
             }
@@ -287,13 +332,11 @@ struct PhoneAttachmentButton: View {
         .onChange(of: photos) { _, selected in
             guard !selected.isEmpty else { return }
             photos = []
-            for item in selected {
-                files.add(name: "Photo", to: target) {
-                    guard let photo = try await item.loadTransferable(type: PhoneAttachmentFile.self) else {
-                        throw CocoaError(.fileReadUnknown)
-                    }
-                    return photo
+            capacityProblem = files.addSelection(selected, to: target, text: draft(), name: { _ in "Photo" }) { item in
+                guard let photo = try await item.loadTransferable(type: PhoneAttachmentFile.self) else {
+                    throw CocoaError(.fileReadUnknown)
                 }
+                return photo
             }
         }
     }

@@ -82,15 +82,26 @@ struct FeedCommitDay: View {
     }
 }
 
-struct FeedCommitLink: View {
+@MainActor extension WorkspaceFeed.Event {
+    func commitChanges(in display: FeedCommits.Display?) -> (@MainActor () -> Void)? {
+        guard commit, filter == .code, !pending, turn == nil, request == nil, agent == nil, chatID == nil,
+              display?.report != nil else { return nil }
+        return display?.changes
+    }
+}
+
+struct FeedCommitLink<Label: View>: View {
     let event: WorkspaceFeed.Event
+    let calendar: Calendar
     let open: @MainActor () -> Void
+    @ViewBuilder let label: () -> Label
 
     var body: some View {
-        Button(action: open) { Image(systemName: "arrow.up.right") }
-            .buttonStyle(.link)
+        Button(action: open) { label().contentShape(Rectangle()) }
+            .buttonStyle(.plain)
             .help("Open current workspace changes")
             .accessibilityLabel(Text(verbatim: "Open current workspace changes, \(event.title)"))
+            .accessibilityValue(Text(verbatim: "\(event.detail) · \(event.laneClock(calendar))"))
             .accessibilityIdentifier("feed.changes." + event.id)
     }
 }

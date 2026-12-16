@@ -35,6 +35,7 @@ struct IdeasHost: Sendable {
     var work: @MainActor @Sendable () -> WorkState = { WorkState() }
     var deletionMachine: @MainActor @Sendable () -> PhoneMachineLink.ID? = { nil }
     var retryMachine: (@MainActor @Sendable () -> PhoneMachineLink.ID?)?
+    var runReviewedBuild: (@MainActor @Sendable (PhoneMachineLink.ID, BNStartBuild) async throws -> BNCommandResult)?
     var runVoiceSettings: (@MainActor @Sendable (PhoneMachineLink.ID, BNCommand.OneOf_Body) async throws -> BNCommandResult)?
     var newChatModel: @MainActor @Sendable () -> NewChatModel? = { nil }
 }
@@ -61,8 +62,21 @@ extension IdeasHost {
 
     /// The first record of `model`.
     @MainActor static func firstRecord(of model: PhoneModel) -> IdeasHost {
-        IdeasHost(
+        let build: @MainActor @Sendable (PhoneMachineLink.ID, BNStartBuild) async throws -> BNCommandResult = { target, start in
+            guard let link = firstLink(model), target.epoch != nil, link.id == target else { throw ConnectionError.stopped }
+            let result = try await link.connection.runReviewedBuild(
+                start, generation: target.commandGeneration, expectedHostID: target.source.hostID)
+            guard firstLink(model)?.id == target else { throw ConnectionError.stopped }
+            return result
+        }
+
+        return IdeasHost(
             run: { body in
+                // Direct callers have no sheet, but their start must also end with this connection.
+                if case .startBuild(let start) = body {
+                    guard let target = firstLink(model)?.id else { throw ConnectionError.stopped }
+                    return try await build(target, start)
+                }
                 guard let recordID = model.hosts.first?.id, let connection = model.connection(ofRecord: recordID) else {
                     throw IdeasError.noHost
                 }
@@ -84,6 +98,7 @@ extension IdeasHost {
                 guard let link = firstLink(model), link.id.epoch != nil else { return nil }
                 return link.id
             },
+            runReviewedBuild: build,
             runVoiceSettings: { target, command in
                 guard let link = firstLink(model), target.epoch != nil, link.id == target else { throw ConnectionError.stopped }
                 let result = try await link.connection.runVoiceSettings(

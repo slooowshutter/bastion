@@ -174,7 +174,7 @@ struct PhoneRunningPanel: View {
                     .accessibilityValue(open ? "Expanded" : "Collapsed")
                     .accessibilityIdentifier("machines.running.\(mac.recordID)")
                     if open {
-                        ForEach(rows) { workspace in card(workspace) }
+                        ForEach(rows) { workspace in Self.card(workspace) }
                     }
                 }
                 .padding(.horizontal, M.side)
@@ -184,13 +184,14 @@ struct PhoneRunningPanel: View {
         }
     }
 
-    private func card(_ workspace: PhoneRunningServers.Workspace) -> some View {
-        VStack(alignment: .leading, spacing: PhoneTheme.Home.gap) {
+    static func card(_ workspace: PhoneRunningServers.Workspace, on mac: String? = nil) -> some View {
+        let key = mac.map { $0 + "." + workspace.id } ?? workspace.id
+        return VStack(alignment: .leading, spacing: PhoneTheme.Home.gap) {
             Text(verbatim: workspace.project + " / " + workspace.name)
                 .font(.subheadline.weight(.semibold))
                 .foregroundStyle(C.text)
                 .accessibilityAddTraits(.isHeader)
-                .accessibilityIdentifier("running.workspace.\(workspace.id)")
+                .accessibilityIdentifier("running.workspace.\(key)")
             ForEach(workspace.listeners) { listener in
                 VStack(alignment: .leading) {
                     Text(verbatim: "\(listener.command) · Port \(listener.id)")
@@ -200,7 +201,7 @@ struct PhoneRunningPanel: View {
                     }
                 }
                 .accessibilityElement(children: .combine)
-                .accessibilityIdentifier("running.port.\(workspace.id).\(listener.id)")
+                .accessibilityIdentifier("running.port.\(key).\(listener.id)")
             }
         }
         .fixedSize(horizontal: false, vertical: true)

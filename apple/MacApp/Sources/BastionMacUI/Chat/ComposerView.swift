@@ -658,6 +658,7 @@ public final class ComposerView: NSView {
             NotificationCenter.default.removeObserver(self, name: ChatSettings.didChange, object: oldValue)
             NotificationCenter.default.addObserver(self, selector: #selector(chatSettingsChanged(_:)), name: ChatSettings.didChange, object: settings)
             updatePlaceholder()
+            updateSendHelp()
         }
     }
 
@@ -821,6 +822,16 @@ public final class ComposerView: NSView {
 
     @objc private func chatSettingsChanged(_ note: Notification) {
         updatePlaceholder()
+        updateSendHelp()
+    }
+
+    private func updateSendHelp() {
+        guard case .send = builtSend, let sendOrStop else { return }
+        let help = settings.sendsWithCommand
+            ? "Command-Return sends. Return adds a new line."
+            : "Return sends. Shift-Return adds a new line."
+        sendOrStop.toolTip = help
+        sendOrStop.setAccessibilityHelp(help)
     }
 
     /// Card A951. The text of the box, its placeholder and its lines at the
@@ -1425,6 +1436,7 @@ public final class ComposerView: NSView {
             button.isEnabled = on
         }
         sendOrStop = button
+        updateSendHelp()
         // In the row's order: after attach, before dictate.
         box.addSubview(button, positioned: .above, relativeTo: attachButton)
     }

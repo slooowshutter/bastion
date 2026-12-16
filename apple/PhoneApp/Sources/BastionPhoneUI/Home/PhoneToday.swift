@@ -84,14 +84,24 @@ enum PhoneToday {
         private(set) var yesterday: Double?
         private var unpricedToday = false
         var partialSpend: Bool { spend != nil && unpricedToday }
+        private var timed = false
+        private var untimed = false
+        var partialTime: Bool { timed && untimed }
+        var timeText: String {
+            guard timed || turns == 0 else { return "Not reported" }
+            return WorkspaceBreakdown.groupedDuration(durationMs, exact: false) ?? ChatRows.duration(0)
+        }
         private var comparable = true
 
         private init() {}
 
         init?(_ report: BNUsageReport, window: Window) {
-            guard !report.cut else { return nil }
+            let days = report.dayCoverage
+            guard !report.cut, report.rows.count <= Limits.usageRowsMax,
+                  report.priceCoverage.isEmpty, report.workspaceModels.isEmpty,
+                  days.isEmpty || days.count == report.rows.count else { return nil }
             var seen: Set<String> = []
-            for raw in report.rows {
+            for (index, raw) in report.rows.enumerated() {
                 guard raw.keys.count == 1, let key = raw.keys.first, seen.insert(key).inserted,
                     window.today.contains(key) || window.yesterday.contains(key),
                     raw.turns > 0, raw.sharedTurns <= raw.turns, raw.tsMs == 0, raw.chatID.isEmpty, raw.turnID.isEmpty,
@@ -101,15 +111,25 @@ enum PhoneToday {
                 else { return nil }
                 let row = UsageRowValue(raw)
                 var part = Self()
-                // Cost is a scalar with no presence flag. Zero does not
-                // establish that an agent reported a price.
-                let cost = row.costUsd > 0 ? row.costUsd : nil
-                part.comparable = cost != nil
+                let day = days.isEmpty ? nil : days[index]
+                if let day {
+                    guard day.day.utf8.elementsEqual(key.utf8), day.unknownFields.data.isEmpty,
+                          day.rows >= row.turns, day.reported <= day.rows, day.timedTurns <= row.turns,
+                          day.reported > 0 || row.costUsd == 0, day.timedTurns > 0 || row.durationMs == 0,
+                          [raw.inputNew, raw.cacheRead, raw.cacheWrite, raw.output, raw.reasoning]
+                            .allSatisfy({ $0.reported <= day.rows }) else { return nil }
+                }
+                // Older hosts omit the counts, so a scalar zero alone cannot prove a measurement.
+                let priced = day.map { $0.reported > 0 } ?? (row.costUsd > 0)
+                let cost = priced ? row.costUsd : nil
+                part.comparable = day.map { $0.reported == $0.rows } ?? priced
                 if window.today.contains(key) {
                     part.turns = row.turns
                     part.durationMs = row.durationMs
+                    part.timed = day.map { $0.timedTurns > 0 } ?? (row.durationMs > 0)
+                    part.untimed = day.map { $0.timedTurns < row.turns } ?? !part.timed
                     part.spend = cost
-                    part.unpricedToday = cost == nil
+                    part.unpricedToday = !part.comparable
                     // The host already disjoins cached input and reasoning.
                     for amount in row.buckets.compactMap({ $0 }) {
                         guard let sum = Self.plus(part.tokens ?? 0, amount) else { return nil }
@@ -140,6 +160,8 @@ enum PhoneToday {
             guard let turns = Self.plus(turns, other.turns), let duration = Self.plus(durationMs, other.durationMs) else { return false }
             self.turns = turns
             durationMs = duration
+            timed = timed || other.timed
+            untimed = untimed || other.untimed
             if let value = other.tokens {
                 guard let sum = Self.plus(tokens ?? 0, value) else { return false }
                 tokens = sum
@@ -154,11 +176,11 @@ enum PhoneToday {
         var spendText: String {
             guard let spend else { return "Not reported" }
             let formatted = UsageBoard.costText(spend)
-            return formatted == UsageBoard.costText(0) ? "<$0.01" : formatted
+            return spend > 0 && formatted == UsageBoard.costText(0) ? "<$0.01" : formatted
         }
 
         var comparison: String? {
-            guard comparable, let spend, let yesterday,
+            guard comparable, let spend, let yesterday, yesterday > 0,
                 let change = Int(exactly: ((spend / yesterday - 1) * 100).rounded())
             else { return nil }
             return (change > 0 ? "+" : "") + "\(change)% vs yesterday"

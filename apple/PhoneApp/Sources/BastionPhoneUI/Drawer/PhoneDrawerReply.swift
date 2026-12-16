@@ -1,7 +1,7 @@
 import BastionKit
 import SwiftUI
 
-/// One expanded workspace. Resolve its chat identities locally, and only
+/// One workspace. Resolve its chat identities locally, and only
 /// open the checked agent inspection source for the owner's chosen row.
 struct PhoneDrawerReply {
     struct Target: Equatable {
@@ -9,6 +9,8 @@ struct PhoneDrawerReply {
         let agent: PhoneAgentDetails.Target
         let machine: PhoneMachineLink.ID
         let branch: [UInt8]
+        let project: BNProject
+        let chatCount: Int
         let chat: BNChat
         let place: PhoneDrawerPlace
         let panel: PhoneRailProject.ID?
@@ -26,44 +28,85 @@ struct PhoneDrawerReply {
 
     @MainActor init?(_ row: PhoneDrawerRow, owner: PhoneDrawerGroups, place: PhoneDrawerPlace,
                      project: PhoneRailProject?, model: PhoneModel, controls: PhoneAgentControls) {
-        guard row.fromSyncedHost, row.chats.count > 1, row.menu?.ready == true,
-              BastionID.isValid(row.workspace.id), let host = row.currentHost(owner, in: model),
-              let connection = model.connection(ofRecord: row.recordID),
-              let machine = PhoneMachineLink(row.recordID, hosts: model.hosts, connection: connection,
-                                            generation: model.modelListsConnection[row.recordID, default: 0]),
-              machine.id.epoch != nil, machine.id.epoch == owner.epoch,
-              let space = host.work.workspaces.first(where: { $0.workspaceID == row.workspace.id }),
-              space.branch.utf8.elementsEqual(row.workspace.branch.utf8) else { return nil }
-        if let project {
-            guard project.source == owner, project.id.project == row.projectID, project.current(model) else { return nil }
+        let values = PhoneDrawerValues(rows: [row], place: place, groupHosts: [owner])
+        guard let source = Self.projected([row], in: values, project: project, model: model, controls: controls)[row.id]
+        else { return nil }
+        self = source
+    }
+
+    /// Share the host and chat indexes across the visible rows. A tap and a
+    /// pending response rebuild this same projection for the chosen row.
+    @MainActor static func projected(_ rows: [PhoneDrawerRow], in values: PhoneDrawerValues,
+                                     project: PhoneRailProject?, model: PhoneModel,
+                                     controls: PhoneAgentControls) -> [String: Self] {
+        guard !rows.isEmpty, project?.current(model) ?? true else { return [:] }
+        let listed = Dictionary(grouping: values.rows, by: \.id)
+        let owners = Dictionary(grouping: values.groupHosts, by: \.recordID)
+        let details = controls.details(in: .of(rows: rows, needsYou: 0, machines: []))
+        var sources: [String: Self] = [:]
+        for (record, candidates) in Dictionary(grouping: rows, by: \.recordID) {
+            guard owners[record]?.count == 1, let owner = owners[record]?.first,
+                  let connection = model.connection(ofRecord: record),
+                  let machine = PhoneMachineLink(record, hosts: model.hosts, connection: connection,
+                                                generation: model.modelListsConnection[record, default: 0]),
+                  owner.isLive(on: machine.host, connection: connection), machine.id.epoch != nil,
+                  machine.id.commandGeneration == owner.commandGeneration, machine.id.device == owner.deviceID,
+                  machine.id.source.generation == owner.recordGeneration else { continue }
+            if let project, project.source != owner { continue }
+            let work = machine.host.work
+            let projects = Dictionary(grouping: work.projects, by: \.projectID)
+            let records = Dictionary(grouping: work.chats, by: \.chatID)
+            let counts = Dictionary(grouping: work.chats, by: \.workspaceID).mapValues(\.count)
+            for row in candidates {
+                guard listed[row.id]?.count == 1, row.fromSyncedHost, row.menu?.ready == true,
+                      row.recordID.utf8.elementsEqual(record.utf8), BastionID.isValid(row.workspace.id),
+                      counts[row.workspace.id] == row.chats.count, let repository = projects[row.projectID]?.first,
+                      project == nil || project?.id.project == row.projectID else { continue }
+                sources[row.id] = Self(row, owner: owner, place: values.place, project: project, model: model,
+                                       controls: controls, machine: machine.id, repository: repository,
+                                       records: records, agents: details.agents(row))
+            }
         }
-        let home = PhoneHomeValues.of(rows: [row], needsYou: 0, machines: [])
-        let details = controls.details(in: home)
-        // Agent details allow only unique projects, workspaces and chat IDs.
-        let records = Dictionary(grouping: host.work.chats, by: \.chatID)
+        return sources
+    }
+
+    @MainActor private init?(_ row: PhoneDrawerRow, owner: PhoneDrawerGroups, place: PhoneDrawerPlace,
+                             project: PhoneRailProject?, model: PhoneModel, controls: PhoneAgentControls,
+                             machine: PhoneMachineLink.ID, repository: BNProject, records: [String: [BNChat]],
+                             agents: [PhoneAgentDetails.Agent]) {
+        if row.chats.count == 1 {
+            guard row.workspace.state != .needsYou, row.chats.first?.state != .needsYou else { return nil }
+            if case .workspace(let record, let workspace, _) = place,
+               record == row.recordID, workspace == row.workspace.id { return nil }
+        }
+        // Agent details already require a unique, ready workspace and its project.
         var available: [String: Target] = [:]
-        for agent in details.agents(row) {
+        for agent in agents {
             let id = agent.chat.id
             guard agent.target.start == nil, agent.target.projectCreated > 0, BastionID.isValid(id),
-                  agent.target.pairing.utf8.elementsEqual(machine.id.source.hostID.utf8),
-                  agent.target.generation == machine.id.source.generation, agent.target.connection == owner.connectionID,
+                  agent.target.branch.utf8.elementsEqual(row.workspace.branch.utf8),
+                  agent.target.pairing.utf8.elementsEqual(machine.source.hostID.utf8),
+                  agent.target.generation == machine.source.generation, agent.target.connection == owner.connectionID,
                   !(model.chatRecordID == row.recordID && model.chat?.chatID == id),
                   records[id]?.count == 1, let chat = records[id]?.first,
                   chat.activeMs == agent.chat.activeMs, chat.lastSeq == agent.chat.replySequence,
                   chat.lastSeq > 0, chat.lastSeq < UInt64.max, chat.pendingApprovals == 0, chat.state != .requiresAction
             else { continue }
-            available[id] = Target(row: row.id, agent: agent.target, machine: machine.id, branch: Array(space.branch.utf8),
-                                   chat: chat, place: place,
+            available[id] = Target(row: row.id, agent: agent.target, machine: machine, branch: Array(agent.target.branch.utf8),
+                                   project: repository, chatCount: row.chats.count, chat: chat, place: place,
                                    panel: project?.id, watch: model.chat.map(ObjectIdentifier.init))
         }
         guard !available.isEmpty else { return nil }
         targets = available
         inspection = { [weak controls, weak model] target in
+            let home = PhoneHomeValues.of(rows: [row], needsYou: 0, machines: [])
             guard let controls, let model,
                   let family = PhoneAgentFamily(target.agent, in: controls.details(in: home)),
                   let access = controls.toolAccess(family.id, in: home, selected: { [weak model] in
                       guard let model, model.chat.map(ObjectIdentifier.init) == target.watch,
                             let host = row.currentHost(owner, in: model),
+                            host.work.projects.first(where: { $0.projectID == row.projectID }) == target.project,
+                            host.work.chats.count(where: { $0.workspaceID == row.workspace.id }) == target.chatCount,
                             let current = host.work.workspaces.first(where: { $0.workspaceID == row.workspace.id }),
                             current.branch.utf8.elementsEqual(target.branch) else { return false }
                       return project?.current(model) ?? true

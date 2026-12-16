@@ -40,6 +40,26 @@ struct PhoneWorkspaceProject: Equatable, Identifiable {
     }
 }
 
+extension PhoneProject {
+    @MainActor func workspaceLabel(in projects: [PhoneProject], model: PhoneModel?) -> String {
+        func numbered(_ text: String, id: String, among ids: [String]) -> String {
+            let peers = Set(ids).sorted()
+            guard peers.count > 1, let index = peers.firstIndex(of: id) else { return text }
+            return "\(text) (\(index + 1))"
+        }
+        let mac: String
+        if let model {
+            mac = PhoneArchiveActions.live(model).machine(recordID, named: machine.name)
+        } else {
+            // The standalone list has no paired addresses. Count each Mac once, independent of row order.
+            let records = projects.filter { $0.machine.name == machine.name }.map(\.recordID)
+            mac = numbered(machine.name, id: recordID, among: records)
+        }
+        let ids = projects.filter { $0.recordID == recordID && $0.name == name }.map(\.projectID)
+        return "\(numbered(name, id: projectID, among: ids)) · \(mac)"
+    }
+}
+
 /// One explicit Create. Home keeps unsubmitted drafts in memory between presentations.
 @MainActor @Observable
 final class PhoneWorkspaceStart {
@@ -68,6 +88,10 @@ final class PhoneWorkspaceStart {
 
     var projects: [PhoneWorkspaceProject] {
         PhoneRoot.projects(of: model.hosts).compactMap { PhoneWorkspaceProject($0, model: model) }
+    }
+
+    func projectLabel(_ target: PhoneWorkspaceProject, in projects: [PhoneWorkspaceProject]) -> String {
+        target.choice.workspaceLabel(in: projects.map(\.choice), model: model)
     }
 
     var busy: Bool { phase != .editing && phase != .stopped && phase != .sent }

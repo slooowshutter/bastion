@@ -61,6 +61,14 @@ final class DashboardModel: ObservableObject {
     @Published private var directProjects = false
     var showingProjects: Bool { directProjects || titleProject != nil }
 
+    var showsProjectOrganizations: Bool {
+        layout() == .notion || (page == .overview && showingProjects && !isFixture)
+    }
+
+    var offersProjectTools: Bool {
+        page == .overview && !isFixture && (layout() == .notion || showingProjects) && owner?.chief.isOn != true
+    }
+
     /// The project opened from the workspace title is local to this visit to Home.
     @Published var titleProject: AgentsProject.ID? {
         didSet {
@@ -116,6 +124,7 @@ final class DashboardModel: ObservableObject {
     }
     @Published private(set) var state = DashboardState()
     @Published private(set) var agentTargets: [String: DashboardAgentTarget] = [:]
+    @Published private(set) var overviewMoments: [String: OverviewLaneMoment] = [:]
     @Published private(set) var chief = AgentsChief()
     weak var activeAtWorkMenu: NSMenu?
     @Published private(set) var now = Date()
@@ -241,6 +250,10 @@ final class DashboardModel: ObservableObject {
         let threads = AgentsChief.read(next, in: self)
         if threads != chief { chief = threads }
         if next != state { state = next }
+        // The host clock can change independently of the chat. Resolve it once
+        // here so hovering a dot never walks the connected Macs.
+        let moments = page == .overview ? OverviewLaneMoment.readings(next.all, in: self) : [:]
+        if moments != overviewMoments { overviewMoments = moments }
         if let branchUsage, !branchUsage.matches(in: self, link: AgentsLink.of(self)) {
             self.branchUsage = nil
         }
@@ -377,7 +390,9 @@ final class DashboardModel: ObservableObject {
     /// changed, when that time is known and in the last three hours.
     var events: [DashboardEvent] {
         state.all.compactMap { agent in
-            guard filter.matches(agent.status), let at = agent.changedMs, at >= spanStartMs, at <= nowMs + 60_000 else { return nil }
+            guard filter.matches(agent.status), let activity = agent.changedMs else { return nil }
+            let at = overviewMoments[agent.id].flatMap { UInt64(exactly: ($0.date.timeIntervalSince1970 * 1000).rounded()) } ?? activity
+            guard at >= spanStartMs, at <= nowMs + 60_000 else { return nil }
             switch agent.status {
             case .done: return DashboardEvent(id: agent.id, kind: .done, atMs: at)
             case .needsYou: return DashboardEvent(id: agent.id, kind: .needs, atMs: at)

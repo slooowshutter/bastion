@@ -3,6 +3,13 @@ import Foundation
 /// A tool in the loaded transcript, in display order. A waiting request is
 /// absent from history but still owns its ID. Validate all IDs before filtering.
 public struct LoadedToolCall: Identifiable, Sendable {
+    public struct HelperStep: Equatable, Sendable {
+        public let verb: String
+        public let status: String
+        public let duration: String?
+    }
+
+    public private(set) var helperSteps: [HelperStep] = []
     public let line: ToolLine
     public let when: UInt64
     public let inputCut: Bool
@@ -24,6 +31,17 @@ public struct LoadedToolCall: Identifiable, Sendable {
         return durationMs < 1_000 ? "\(durationMs) ms" : ChatRows.duration(durationMs)
     }
     public var id: String { line.id }
+
+    /// Only the direct steps visible in this transcript, never a lifetime total.
+    public var helperSummary: (title: String, text: String)? {
+        guard !helperSteps.isEmpty else { return nil }
+        let rows = helperSteps.enumerated().map { index, step in
+            let detail = [step.verb, step.status, step.duration].compactMap { $0 }.joined(separator: " · ")
+            return "\(index + 1). \(detail)"
+        }
+        return ("Helper steps · \(rows.count) loaded", rows.joined(separator: "\n"))
+    }
+
     public var failed: Bool { line.status == .failed || line.status == .declined }
     public var status: String { line.status == .running ? "running" : line.status.label }
 
@@ -94,6 +112,7 @@ public struct LoadedToolCall: Identifiable, Sendable {
         }
 
         private var calls: [String: Call] = [:]
+        fileprivate var hasLinkedTools = false
 
         public init(in state: ChatState) {
             var seen = Set<String>()
@@ -114,6 +133,7 @@ public struct LoadedToolCall: Identifiable, Sendable {
                 else { continue }
                 if case .UNRECOGNIZED = item.status { continue }
                 if case .UNRECOGNIZED = item.toolKind { continue }
+                if !item.parentItemID.isEmpty { hasLinkedTools = true }
                 calls[entry.id] = Call(id: entry.id, when: entry.tsMs, status: item.status, inputCut: item.inputCut,
                                        durationMs: ChatRows.status(item.status) == .running ? nil : entry.toolDurationMs,
                                        measuredStartMs: entry.toolStartedAtMs,
@@ -131,10 +151,22 @@ public struct LoadedToolCall: Identifiable, Sendable {
     public static func history(in state: ChatState, rows: [ChatRow]) -> [Self] {
         let observed = Observations(in: state)
         var calls: [Self] = []
+        var claimed = Set(state.approvals.map(\.itemID))
+        var visible: [String: Int] = [:]
         for row in rows {
+            if case .approval(let request) = row {
+                claimed.insert(request.itemID)
+                visible[request.itemID] = nil
+            }
             guard case .tools(let tools) = row else { continue }
             for line in tools.lines {
-                guard let entry = observed[line] else { continue }
+                // Even a stale or malformed line makes a second claim ambiguous.
+                let entry = observed[line]
+                if observed.hasLinkedTools {
+                    let unique = claimed.insert(line.id).inserted
+                    visible[line.id] = unique && entry != nil ? calls.endIndex : nil
+                }
+                guard let entry else { continue }
                 var call = Self(line: line, when: entry.when, inputCut: entry.inputCut, pending: entry.status == .pending)
                 call.durationMs = entry.durationMs
                 call.measuredStartMs = entry.measuredStartMs
@@ -142,6 +174,28 @@ public struct LoadedToolCall: Identifiable, Sendable {
                 calls.append(call)
             }
         }
+        if !visible.isEmpty { groupSteps(in: state, visible: visible, calls: &calls) }
         return calls
+    }
+
+    private static func groupSteps(in state: ChatState, visible: [String: Int], calls: inout [Self]) {
+        // Only roots already encountered in transcript order can own direct children.
+        var roots: [String: (index: Int, turn: String)] = [:]
+        for entry in state.entries {
+            guard let index = visible[entry.id], case .item(let item) = entry.body, !item.synthetic,
+                  entry.id.utf8.count <= Limits.eventNameMaxBytes,
+                  entry.turnID.utf8.count <= Limits.eventNameMaxBytes, ChatToolAccess.validID(entry.turnID)
+            else { continue }
+            if item.parentItemID.isEmpty {
+                if item.toolKind == .agent { roots[entry.id] = (index, entry.turnID) }
+                continue
+            }
+            guard let root = roots[item.parentItemID], root.index < index,
+                  calls[root.index].id.utf8.elementsEqual(item.parentItemID.utf8),
+                  root.turn.utf8.elementsEqual(entry.turnID.utf8) else { continue }
+            let activity = LoadedToolActivity(calls[index])
+            let step = HelperStep(verb: ChatRows.verb(item.toolKind), status: activity.word, duration: activity.duration)
+            calls[root.index].helperSteps.append(step)
+        }
     }
 }

@@ -418,7 +418,7 @@ extension ChatScreen {
     /// A ready file also counts. A pending or failed chip holds the entire prompt.
     static func canSend(_ text: String, values: ChatValues, files: [BNAttachment]? = []) -> Bool {
         guard let files, !isWaiting(values), !values.running || values.steers else { return false }
-        return !files.isEmpty || !text.allSatisfy(\.isWhitespace)
+        return files.isEmpty ? !text.allSatisfy(\.isWhitespace) : files.count <= PhoneAttachments.maximumFiles(for: text)
     }
 
     /// The stop button shows in place of Send: the chat runs, and it cannot
@@ -892,13 +892,13 @@ private struct ChatList: View {
                 }
             }
             .environment(\.phoneStepFiles, fileLinks)
-            .defaultScrollAnchor(.bottom)
+            .transcriptAnchor(live: live != nil)
             .scrollDismissesKeyboard(.interactively)
             .modifier(ChatPullGesture(transcriptAtTop: atTop))
             .preference(key: ChatPullBlocked.self, value: sheet != nil || artifact != nil)
             // The newest stays in view while the owner is at the bottom (it
             // is asked before the change: the new row is not in view yet).
-            .onChange(of: blocks.last) { old, new in
+            .onChange(of: blocks.last, initial: true) { old, new in
                 guard live != nil, let new else { return }
                 let owner = if case .owner = new.block { new.id != old?.id } else { false }
                 let atBottom = reader.scroll.goesToNewest || reader.scroll.atBottom(newest: old?.id)
@@ -1019,6 +1019,17 @@ private struct ChatList: View {
 }
 
 extension View {
+    /// Live chats already follow the newest row explicitly on iOS 18. Anchoring
+    /// lazy height estimates too can keep the list resizing during a large-text replay.
+    @ViewBuilder fileprivate func transcriptAnchor(live: Bool) -> some View {
+        if #available(iOS 18, macOS 15, *), live {
+            // Keep short transcripts against the composer without moving the viewport.
+            defaultScrollAnchor(.bottom, for: .alignment)
+        } else {
+            defaultScrollAnchor(.bottom)
+        }
+    }
+
     /// While `on`, each change of the height of the content or of the list
     /// goes to `last`; the owner's own scroll calls `touched`. Before iOS 18
     /// nothing is added (`ChatScroll.chatChanged` sets nothing there).
@@ -1777,8 +1788,17 @@ private struct Composer: View {
         }
         .onChange(of: strip.map(\.id)) { _, ids in composer.stripChanged(Set(ids)) }
         .sheet(isPresented: $showingSettings) {
+            let source = choices?.source
             PhoneChatSettings(choices: choices?.newChatModels ?? [], selected: $preferredModel,
-                              save: { live?.actions.saveDefaultModel($0) }, done: { showingSettings = false })
+                              save: { live?.actions.saveDefaultModel($0) }, done: { showingSettings = false },
+                              effort: live?.actions.defaultEffort() ?? "",
+                              efforts: { model in
+                                  guard let source else { return [] }
+                                  return live?.actions.effortChoices(model, source) ?? []
+                              }, saveEffort: { value, model in
+                                  guard let source else { return }
+                                  live?.actions.saveDefaultEffort(value, model, source)
+                              })
         }
     }
 
@@ -1827,6 +1847,16 @@ private struct Composer: View {
             if editing == nil, let target, !attachments.chips(for: target).isEmpty {
                 PhoneAttachmentChips(files: attachments, target: target)
                     .disabled(composer.isSending(chat: chat))
+                if let problem = attachments.capacityProblem(adding: 0, to: target, text: text) {
+                    Text(verbatim: problem)
+                        .phoneFont(A.detailSize)
+                        .foregroundStyle(C.del)
+                        .fixedSize(horizontal: false, vertical: true)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .padding(.horizontal, Z.textSide)
+                        .accessibilityIdentifier("composer.attachment.limit")
+                        .onAppear { AccessibilityNotification.Announcement(problem).post() }
+                }
             }
             field(menu)
                 .padding(.horizontal, Z.textSide)
@@ -2044,7 +2074,8 @@ private struct Composer: View {
             .layoutPriority(-1)
             if let target, let live {
                 PhoneAttachmentButton(
-                    files: attachments, target: target, openTerminal: live.values.thread ? nil : live.actions.openTerminal,
+                    files: attachments, target: target, draft: { composer.text(of: target.route.chatID) },
+                    openTerminal: live.values.thread ? nil : live.actions.openTerminal,
                     changes: changes)
                     .id(target.route)
                     .disabled(editing != nil || composer.isSending(chat: chat) || ChatScreen.isWaiting(live.values))

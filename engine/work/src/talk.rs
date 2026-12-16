@@ -472,7 +472,11 @@ impl Engine {
         let (first_line, resume) = variables(earlier.as_ref());
         let file = self.paths().voice_file();
         // Part 23: Bastion's own agent, with its setup ready before the wait of the start.
-        let own = match self.own_agent_talks() {
+        let own = match self
+            .store_blocking(|engine| Ok(engine.own_agent_talks()))
+            .await
+            .map_err(Failure::Refused)?
+        {
             true => Some(self.local_setup(&voice_id, &first_line, &resume).await.map_err(|error| {
                 tracing::warn!(talk_id, %error, "Bastion's own voice agent cannot start");
                 Failure::Refused(error)

@@ -164,6 +164,7 @@ private struct A4151Mac: Sendable {
         let model = scene.model
         let id = "rec-box"
         let original = try #require(scene.app.hosts[id])
+        let child = try #require(original.work.chats.firstIndex { $0.chatID == scene.source.child })
         let card = AgentsID.card(scene.source.child) + ".usage"
         try await scene.check()
         try await a923Until("the observed helper") { scene.node(card) != nil }
@@ -171,9 +172,9 @@ private struct A4151Mac: Sendable {
         for change: (inout AppModel.Host) -> Void in [
             { $0.welcomeHostID = "replacement" }, { $0.connectionState = .disconnected }, { $0.state.epoch = 2 },
             { $0.work.workspaces[0].createdMs += 1 }, { $0.work.projects[0].createdMs += 1 },
-            { $0.work.chats[1].nativeSessionID = "replacement" }, { $0.work.chats[1].turnStartedMs += 1 },
-            { $0.work.chats[1].createdMs += 1 }, { $0.work.chats[1].lastSeq += 1 },
-            { $0.work.chats[1].parentChatID = "" },
+            { $0.work.chats[child].nativeSessionID = "replacement" }, { $0.work.chats[child].turnStartedMs += 1 },
+            { $0.work.chats[child].createdMs += 1 }, { $0.work.chats[child].lastSeq += 1 },
+            { $0.work.chats[child].parentChatID = "" },
         ] {
             var changed = original
             change(&changed)
@@ -181,7 +182,7 @@ private struct A4151Mac: Sendable {
             #expect(!read.matches(in: model, link: scene.link))
             scene.app.hosts[id] = original
         }
-        scene.app.hosts[id]?.work.chats[1].lastSeq += 1
+        scene.app.hosts[id]?.work.chats[child].lastSeq += 1
         model.refresh()
         try await a923Until("a later turn clears the entire report") { scene.node(card) == nil && model.branchUsage == nil }
         #expect(scene.source.queries.value.count == 1)

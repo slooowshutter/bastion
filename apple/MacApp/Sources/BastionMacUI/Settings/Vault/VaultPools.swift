@@ -56,7 +56,7 @@ extension BNVaultPool {
             if let azureResource { return "Only for the Azure resource at \(azureResource)." }
             return "Only for this Azure resource."
         case "elevenlabs" where !isInactiveBackupList:
-            return "Each ElevenLabs alternative needs Text to Speech access. Grant Voices Read to list voices and ElevenAgents Write for Talk through ElevenAgents."
+            return "Each ElevenLabs alternative needs Text to Speech access. Grant Voices Read to list voices and ElevenAgents Write for Talk through ElevenAgents. For previews and speech, Bastion may try the key that listed the voice first."
         case "elevenlabs", "openrouter":
             return "Only for \(name)."
         case _ where name.lowercased() == "azure speech":
@@ -64,6 +64,40 @@ extension BNVaultPool {
         default:
             return "Custom key. Bastion stores this order but does not use these keys automatically."
         }
+    }
+}
+
+enum KeyPriorityMove {
+    case up, down, first
+
+    func order(_ ids: [String], moving id: String) -> [String]? {
+        guard let from = ids.firstIndex(of: id) else { return nil }
+        let to = switch self {
+        case .up: from - 1
+        case .down: from + 1
+        case .first: 0
+        }
+        guard from != to, ids.indices.contains(to) else { return nil }
+        var ordered = ids
+        let key = ordered.remove(at: from)
+        ordered.insert(key, at: to)
+        return ordered
+    }
+}
+
+struct KeyPriorityFirstButton: View {
+    let name: String
+    let action: () -> Void
+
+    var body: some View {
+        Button(action: action) {
+            Image(systemName: "arrow.up.to.line")
+                .frame(width: AgentsMetrics.smallButtonHeight, height: AgentsMetrics.smallButtonHeight)
+                .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .help("Move to first")
+        .accessibilityLabel(Text(verbatim: "Move \(name) to first"))
     }
 }
 
@@ -83,7 +117,7 @@ struct VaultPools: View {
     var body: some View {
         VStack(alignment: .leading, spacing: VaultMetrics.underSpacing) {
             SettingsHeading(title: "API key priority", tokens: tokens) { EmptyView() }
-            note("The host tries the top key first. Move a key up to give it priority. Replace or remove the original in its provider or Vault row above.")
+            note("Use the arrows to set priority. Supported services can try the next key if the provider refuses a request before work starts. Replace or remove the original in its provider or Vault row above.")
             if feed.facts.host?.isReady != true {
                 note("Connect to this machine to change its keys.")
             }
@@ -188,6 +222,13 @@ struct VaultPools: View {
                     }
                     .accessibilityLabel("Check \(key.name) for \(check.scope)")
                     .help("Check this saved key for \(check.scope).")
+                }
+                if index > 0, let listing = facts.checkedOrderListing {
+                    KeyPriorityFirstButton(name: key.name) {
+                        feed.during(visit) {
+                            feed.movePoolKey(key.keyID, move: .first, in: pool, hostID: hostID, listing: listing)
+                        }
+                    }
                 }
                 moveButton(key, in: pool, up: true, enabled: index > 0)
                 moveButton(key, in: pool, up: false, enabled: index < pool.keys.count - 1)

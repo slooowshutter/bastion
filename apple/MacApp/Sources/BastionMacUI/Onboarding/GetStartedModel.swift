@@ -237,12 +237,12 @@ public enum GetStartedText {
         switch state {
         case .signedOut:
             tool == .codex
-                ? "Log in opens a terminal on \(mac) with \(tool.login) ready to run."
+                ? "Log in starts \(tool.login) in a terminal on \(mac)."
                 : "Log in opens a terminal on \(mac). Type \(tool.login) there."
         case .missing: tool.isAgent ? "Install it to use \(tool.name) in chats." : "Needed for branches, pull requests and checks."
         case .inTerminal:
             tool == .codex
-                ? "Press Return to run \(tool.login) on \(mac). Finish there, then close the terminal."
+                ? "Follow the prompts for \(tool.login) in the terminal on \(mac). Close the terminal when you finish."
                 : "Type \(tool.login) in the terminal on \(mac). Finish there, then close the terminal."
         case .checking, .ready, .failed: nil
         }

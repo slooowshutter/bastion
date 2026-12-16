@@ -30,7 +30,7 @@ enum DashboardMachinesID {
 enum DashboardMachinesWords {
     /// What the page does not show, and why.
     static let leftOut =
-        "A recent round trip includes processing at both ends and cannot identify the network route. Load history estimates processor use from matching processes. Only this Mac shows memory in use and free disk space in bytes."
+        "A recent round trip includes processing at both ends and cannot identify the network route. Load history estimates processor use from matching processes. Memory size comes from this Mac. A paired Mac reports disk space on the volume where Bastion stores its work."
     static let usageUnavailable = "Usage unavailable"
     static let notKnown = "Not known until it connects"
     static let notReported = "Size unavailable"
@@ -230,8 +230,8 @@ enum DashboardMachinesMetrics {
     static let glyph: CGFloat = 16
     static let dot: CGFloat = 7
     static let workHeight: CGFloat = 44
-    static let mark: CGFloat = 20
-    static let marks = 5
+    static let mark = AgentMark.machineSize
+    static let marks = AgentMark.machineLimit
     /// A card narrower than this shows three marks and the rest as a number (the web's `@[300px]`).
     static let narrowCard: CGFloat = 300
     static let loadLabel: CGFloat = 62
@@ -433,7 +433,11 @@ private struct DashboardMachineCard: View {
                         .foregroundStyle(look.soft)
                         .fixedSize(horizontal: false, vertical: true)
                 }
-                DashboardMachinesRoomView(room: room, look: look)
+                if !machine.isLocal, let row = source.sleepRows[machine.id] {
+                    DashboardReportedDisk(row: row, look: look, summary: true)
+                } else {
+                    DashboardMachinesRoomView(room: room, look: look)
+                }
                 if selected { DashboardMachineMeters(machine: machine, look: look, load: source.load) }
             }
             .frame(maxHeight: .infinity, alignment: .top)
@@ -503,6 +507,32 @@ private struct DashboardMachinesMarks: View {
                 }
             }
             .accessibilityHidden(true)
+        }
+    }
+}
+
+/// A paired Mac measures the volume containing its Bastion root.
+private struct DashboardReportedDisk: View {
+    @ObservedObject var row: DashboardMachineSleep
+    let look: DashboardLook
+    let summary: Bool
+
+    var body: some View {
+        if let disk = row.disk {
+            VStack(alignment: .leading, spacing: 2) {
+                Text(verbatim: (summary ? "Disk · " : "") + disk.space)
+                    .font(look.ui(summary ? DashboardMetrics.smallFont : DashboardMetrics.bodyFont))
+                    .foregroundStyle(look.ink)
+                Text(verbatim: "Measured \(disk.measured.formatted(date: .abbreviated, time: .standard))")
+                    .font(look.ui(DashboardMetrics.smallFont))
+                    .foregroundStyle(look.soft)
+            }
+            .fixedSize(horizontal: false, vertical: true)
+            .accessibilityElement(children: .combine)
+        } else if summary {
+            DashboardMachinesRoomView(room: nil, look: look)
+        } else {
+            Text(DashboardMachinesWords.notReported).font(look.ui(DashboardMetrics.bodyFont)).foregroundStyle(look.faint)
         }
     }
 }
@@ -628,9 +658,13 @@ private struct DashboardMachinesFacts: View {
                 fact("Workspaces", workspaces, known: machine.workspaces != nil)
                 fact("Agents", agents)
                 fact("Memory", room.map { "\($0.memoryText) in use" } ?? DashboardMachinesWords.usageUnavailable, known: room != nil)
-                fact(
-                    "Disk", room.map { "\(Int((Double($0.diskFree) / DashboardMachinesRoom.gigabyte).rounded())) of \(Int((Double($0.diskTotal) / DashboardMachinesRoom.gigabyte).rounded())) GB free" }
-                        ?? DashboardMachinesWords.notReported, known: room != nil)
+                if !machine.isLocal, let row = source.sleepRows[machine.id] {
+                    fact("Disk") { DashboardReportedDisk(row: row, look: look, summary: false) }
+                } else {
+                    fact(
+                        "Disk", room.map { "\(Int((Double($0.diskFree) / DashboardMachinesRoom.gigabyte).rounded())) of \(Int((Double($0.diskTotal) / DashboardMachinesRoom.gigabyte).rounded())) GB free" }
+                            ?? DashboardMachinesWords.notReported, known: room != nil)
+                }
                 fact(
                     "Round trip", machine.isLocal ? "None: it runs here" : (machine.latency ?? "No recent measurement"),
                     known: machine.isLocal || machine.latency != nil)

@@ -179,6 +179,10 @@ struct PhoneAgentCallsSheet: View {
                 expanded = open ? nil : call.id
             } label: {
                 HStack {
+                    Image(systemName: PhoneStep.Kind.of(verb: call.line.verb).symbol)
+                        .phoneFont(PhoneTheme.Steps.icon)
+                        .foregroundStyle(C.soft)
+                        .accessibilityHidden(true)
                     VStack(alignment: .leading, spacing: H.gap) {
                         Text(verbatim: title).phoneFont(H.rowSize, .medium)
                         Text(verbatim: detail).phoneFont(H.detailSize).foregroundStyle(call.failed ? C.del : C.soft)
@@ -194,6 +198,9 @@ struct PhoneAgentCallsSheet: View {
             .accessibilityValue(open ? "Expanded" : "Collapsed")
             .accessibilityIdentifier("calls.row.\(index)")
             if open {
+                if let steps = call.helperSummary {
+                    field(steps.title, text: steps.text, id: "calls.helper")
+                }
                 field("Input", text: call.input, id: "calls.input")
                 field(call.resultTitle, text: call.output, id: "calls.output")
             }

@@ -578,7 +578,7 @@ final class DashboardUsage: ObservableObject {
                                                   partial: WorkspaceBreakdown.partialTokens(reports.1))
             result.loadingRows = false
             self.turnOrigin = source?.origin
-            if let source, !reports.0.workspaceModels.isEmpty {
+            if let source {
                 self.modelWorkspaces = ModelWorkspace.index(source.work, through: toMs)
             }
             self.data = result
@@ -862,13 +862,30 @@ final class DashboardUsage: ObservableObject {
             work: host.work, verifiedOffset: host.verifiedClockOffset)
     }
 
-    func workspaceTurns(_ row: DashboardUsageShare, period: SpendRequest, checkCover: Bool) -> DashboardWorkspaceTurns.Source? {
-        guard row.opens, period == workspaceRequest, row.hostID == period.host, allWorkspaceRows.contains(row),
+    private func workspaceSource(for period: SpendRequest) -> (DashboardWorkspaceTurns.Source, DashboardWorkspaceTurns.Origin, AppModel)? {
+        guard period == workspaceRequest,
               let app = switchingApp, app.usage.timeZone == period.timeZone,
               Self.startOfDay(data.now, timeZone: period.timeZone) == Self.startOfDay(app.usage.now(), timeZone: period.timeZone),
               let turnOrigin, let generation = dailyGeneration, let source = turnSource(generation: generation),
-              source.origin.visit == turnOrigin.visit, source.origin.visit.welcome.utf8.elementsEqual(turnOrigin.visit.welcome.utf8),
-              source.allows(row.id, from: turnOrigin, through: period.interval.upperBound, chat: app.chat),
+              source.origin.visit == turnOrigin.visit, source.origin.visit.welcome.utf8.elementsEqual(turnOrigin.visit.welcome.utf8)
+        else { return nil }
+        return (source, turnOrigin, app)
+    }
+
+    func workspaceActivity(in period: SpendRequest) -> [String: WorkspaceUsageActivity] {
+        guard let (source, loaded, app) = workspaceSource(for: period), dashboard?.owner?.chat === app.chat,
+              let offset = source.verifiedOffset, offset.isFinite,
+              app.chat.hosts().first(where: { $0.chip.id == period.host })?.work == source.work else { return [:] }
+        let now = app.usage.now().addingTimeInterval(offset)
+        return WorkspaceUsageActivity.index(work: source.work, interval: period.interval, hostNow: now) { record in
+            source.allowsActivity(record, from: loaded, chat: app.chat)
+        }
+    }
+
+    func workspaceTurns(_ row: DashboardUsageShare, period: SpendRequest, checkCover: Bool) -> DashboardWorkspaceTurns.Source? {
+        guard row.opens, row.hostID == period.host, allWorkspaceRows.contains(row),
+              let (source, loaded, app) = workspaceSource(for: period),
+              source.allows(row.id, from: loaded, through: period.interval.upperBound, chat: app.chat),
               !checkCover || uncovered(in: app)
         else { return nil }
         return source
@@ -984,6 +1001,20 @@ final class DashboardUsage: ObservableObject {
                 zone: period.timeZone)
         else { return nil }
         return ModelComparison(visit: modelVisit, target: target, request: request)
+    }
+
+    func spendToolCalls(_ target: Daily.Target, visit: UUID) async throws -> UInt64 {
+        func current() -> Bool {
+            !Task.isCancelled && visit == modelVisit && target.spend.period == .today
+                && displayedDaily?.target == target && data.breakdown != nil
+                && switchingApp.map { uncovered(in: $0) } == true
+        }
+        guard let connection, current() else { throw CancellationError() }
+        let count = try await connection.spendToolCalls(
+            interval: target.spend.interval, offsetMinutes: target.query.offsetMinutes,
+            generation: target.generation, expectedHostID: target.welcome)
+        guard await connection.chatActionGeneration == target.generation, current() else { throw CancellationError() }
+        return count
     }
 
     func compareModels(_ shown: ModelComparison) async throws -> ModelSpendChange {

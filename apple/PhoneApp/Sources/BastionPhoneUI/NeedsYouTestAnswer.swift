@@ -86,13 +86,21 @@ struct NeedsYouTestTarget: Equatable, Sendable {
     }
 
     static func == (lhs: Self, rhs: Self) -> Bool {
-        let a = lhs.request, b = rhs.request
+        lhs.request.progressUpdatedMs == rhs.request.progressUpdatedMs && lhs.sameQuestion(as: rhs)
+    }
+
+    /// A sibling answer advances the workspace revision, even for untouched questions.
+    /// Only the scroll destination may survive this. Submitting still uses full equality.
+    func sameQuestion(as other: Self) -> Bool {
+        var a = request
+        let b = other.request
+        a.progressUpdatedMs = b.progressUpdatedMs
         // Swift's Unicode equality can conflate two different host IDs or commands.
-        return lhs.source == rhs.source && lhs.projectCreated == rhs.projectCreated && a == b
+        return source == other.source && projectCreated == other.projectCreated && a == b
             && a.projectID.utf8.elementsEqual(b.projectID.utf8)
             && a.branch.utf8.elementsEqual(b.branch.utf8)
             && a.answer.workspaceID.utf8.elementsEqual(b.answer.workspaceID.utf8)
-            && sameItem(a.expectedItem, b.expectedItem)
+            && Self.sameItem(a.expectedItem, b.expectedItem)
     }
 
     private static func sameItem(_ first: BNTestItem, _ second: BNTestItem) -> Bool {

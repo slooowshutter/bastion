@@ -35,10 +35,15 @@ struct PhoneMachineDetails: View {
         let agent: String
         let state: PhoneAgentState
         let target: PhoneAgentDetails.Target?
+        // The same idle session can fail again while its inspector is open.
+        let failure: BNChatTurnOutcome?
 
         var line: String { agent + " · " + state.spoken }
     }
 
+    // Inspection compares Activity across updates. A label or clock change must not retire it.
+    typealias Reading = (model: String?, turnStarted: Date?)
+    let readings: [PhoneAgentDetails.Target: Reading]
     let name: String
     let recordID: String
     let activity: [Activity]
@@ -64,22 +69,48 @@ struct PhoneMachineDetails: View {
         scoped.organizations = PhoneHomeOrganizations([live.host], rows: rows)
         home = scoped
         let agents = controls?.details(in: scoped)
+        let models = agents.flatMap { controls?.treeModels(in: scoped, details: $0) } ?? [:]
+        var readings: [PhoneAgentDetails.Target: Reading] = [:]
         activity = rows.flatMap { row -> [Activity] in
             guard row.menu?.ready == true else { return [] }
-            let candidates = agents?.agents(row) ?? []
+            let candidates = Dictionary(grouping: agents?.agents(row) ?? [], by: \.chat.id)
+            func current(_ id: String) -> PhoneAgentDetails.Agent? {
+                guard let matches = candidates[id], matches.count == 1, let agent = matches.first,
+                      agent.chat.id.utf8.elementsEqual(id.utf8), agent.target.connection == live.id.source.connection,
+                      agent.target.generation == live.id.source.generation, agent.target.epoch == live.id.epoch,
+                      agent.target.pairing.utf8.elementsEqual(live.id.source.hostID.utf8) else { return nil }
+                return agent
+            }
             return row.chats.compactMap { chat in
-                guard chat.state == .working || chat.state == .needsYou,
+                let state = chat.displayState
+                guard state == .working || state == .needsYou || state == .failed,
                       PhoneRoot.canOpenAgent(row, chatID: chat.id, in: [live.host]) else { return nil }
                 let space = row.workspace.name
-                let title = space == chat.title ? space : space + " · " + chat.title
-                let target = candidates.first {
-                    $0.chat.id.utf8.elementsEqual(chat.id.utf8) && $0.chat.state == chat.state
-                        && $0.target.connection == live.id.source.connection && $0.target.generation == live.id.source.generation
-                        && $0.target.epoch == live.id.epoch && $0.target.pairing.utf8.elementsEqual(live.id.source.hostID.utf8)
-                }?.target
-                return Activity(id: chat.id, title: title, agent: chat.agent, state: chat.state, target: target)
+                var title = space == chat.title ? space : space + " · " + chat.title
+                var agent = current(chat.id)
+                if agent?.chat.state != chat.state { agent = nil }
+                if !chat.parentID.isEmpty {
+                    if let parent = current(chat.parentID), parent.target.chat == agent?.target.parent {
+                        title += " · Started by " + parent.chat.title
+                    } else {
+                        agent = nil
+                    }
+                }
+                let failure = state == .failed ? chat.outcome : nil
+                if state == .failed {
+                    guard let agent, let failure, failure.status == .failed, agent.lastTurn == failure,
+                          agent.target.start == nil, chat.failureSetAside != true else { return nil }
+                }
+                if let agent {
+                    let model = models[agent.id].flatMap { $0 == "Unavailable" ? nil : $0 }
+                    let start = state == .working && agent.isWorking ? agent.turnStarted : nil
+                    if model != nil || start != nil { readings[agent.target] = (model, start) }
+                }
+                return Activity(id: chat.id, title: title, agent: chat.agent, state: state,
+                                target: agent?.target, failure: failure)
             }
         }
+        self.readings = readings
         if store.loadTarget(mac)?.link == live.id, let health = store.entry(mac.id).health {
             storage = Self.storage(health)
         } else {
@@ -103,11 +134,10 @@ struct PhoneMachineDetails: View {
                 .accessibilityAddTraits(.isHeader)
                 .accessibilityIdentifier("machines.details.\(recordID).title")
             if activity.isEmpty {
-                Text("No working or waiting chats to show.")
+                Text("No working, waiting or failed chats to show.")
                     .foregroundStyle(C.soft)
             }
             ForEach(activity) { item in
-                let label = Text(verbatim: item.title + ", " + item.line)
                 let id = "machines.details.\(recordID).chat.\(item.id)"
                 if item.target != nil, let inspect {
                     Button { inspect(item) } label: {
@@ -120,14 +150,10 @@ struct PhoneMachineDetails: View {
                         .contentShape(Rectangle())
                     }
                     .buttonStyle(PhonePlainStyle())
-                    .accessibilityLabel(label)
                     .accessibilityHint("Shows this agent’s details")
                     .accessibilityIdentifier(id)
                 } else {
-                    line(item)
-                        .accessibilityElement(children: .ignore)
-                        .accessibilityLabel(label)
-                        .accessibilityIdentifier(id)
+                    line(item).accessibilityIdentifier(id)
                 }
             }
             ForEach(terminals) { terminal in
@@ -171,14 +197,31 @@ struct PhoneMachineDetails: View {
         .padding(.vertical, W.rowVertical)
     }
 
-    private func line(_ item: Activity) -> some View {
-        HStack(alignment: .firstTextBaseline, spacing: W.machineGap) {
-            PhoneDot(color: item.state.color, size: W.machineDot)
+    @ViewBuilder private func line(_ item: Activity) -> some View {
+        let reading = item.target.flatMap { readings[$0] }
+        let content = HStack(alignment: .firstTextBaseline, spacing: W.machineGap) {
+            AgentMark.machine(item.id)
                 .alignmentGuide(.firstTextBaseline) { $0[.bottom] }
             VStack(alignment: .leading, spacing: W.rowLineGap) {
                 Text(verbatim: item.title).foregroundStyle(C.body)
-                Text(verbatim: item.line).foregroundStyle(C.soft)
+                HStack(spacing: W.machineGap) {
+                    PhoneDot(color: item.state.color, size: W.machineDot)
+                        .accessibilityHidden(true)
+                    Text(verbatim: item.line).foregroundStyle(C.soft)
+                }
+                if let model = reading?.model {
+                    Text(verbatim: "Selected model · " + model).foregroundStyle(C.soft)
+                }
+                if let start = reading?.turnStarted {
+                    PhoneAgentElapsed(start: start).foregroundStyle(C.soft)
+                }
             }
+        }
+        if reading != nil {
+            content.accessibilityElement(children: .combine)
+        } else {
+            content.accessibilityElement(children: .ignore)
+                .accessibilityLabel(Text(verbatim: item.title + ", " + item.line))
         }
     }
 }

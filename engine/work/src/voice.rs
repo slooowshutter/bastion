@@ -95,7 +95,7 @@ impl Engine {
     /// of the key, in ElevenLabs' order.
     pub(crate) async fn list_voices(&self) -> Result<pb::VoiceList, EngineError> {
         // Part 23: Bastion's own agent speaks with the voices of every provider with a key.
-        if self.own_agent_talks() {
+        if self.store_blocking(|engine| Ok(engine.own_agent_talks())).await? {
             return self.all_voices().await;
         }
         self.elevenlabs_voices().await

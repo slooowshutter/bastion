@@ -67,6 +67,7 @@ struct PalettePick {
     var placeholder: String
     var items: @MainActor (String) -> [PaletteItem]
     var onLeave: (@MainActor () -> Void)?
+    var previews = false
 }
 
 /// What the app gives the bar that its window does not know: the commands
@@ -233,7 +234,7 @@ extension PaletteController {
 
     private func commandItems(_ query: String) -> [PaletteItem] {
         var all: [(item: PaletteItem, score: Double, order: Int)] = []
-        let commands = commands()
+        let commands = standardCommands()
         for command in commands {
             // Keep the native Usage command and its rank for existing queries.
             // The palette spells out whose usage the command shows.
@@ -258,7 +259,11 @@ extension PaletteController {
             guard let match = Self.settingMatch(query, title: title, more: more) else { continue }
             let item = PaletteItem(
                 key: "set:\(row.id)", label: title, hits: match.hits, aside: Self.aside(of: row, value: values.value(of: row.field)),
-                gear: { [weak self] in self?.openInSettings(.theme, row: row.id) }, run: { [weak self] in self?.choose(row) })
+                gear: { [weak self] in self?.openInSettings(.theme, row: row.id) },
+                run: { [weak self, rowGeneration] in
+                    guard let self, self.isOpen, self.rowGeneration == rowGeneration else { return }
+                    self.choose(row)
+                })
             all.append((item, match.score, all.count))
         }
         // Card A956. Every other built page's rows, as the web lists its settings; a row that is also a command
@@ -276,11 +281,19 @@ extension PaletteController {
             else { configureLocalSetting(&item, page: page, row: row) }
             all.append((item, match.score, all.count))
         }
-        for (item, score) in chatSendCommands(in: rows, matching: query) {
+        for (item, score) in chatSettingCommands(in: rows, matching: query) {
+            all.append((item, score, all.count))
+        }
+        if let (item, score) = notificationSoundCommand(in: rows, matching: query) {
             all.append((item, score, all.count))
         }
         if !query.isEmpty {
-            return all.sorted { $0.score != $1.score ? $0.score > $1.score : $0.order < $1.order }.map(\.item)
+            if let (talk, score) = talkItem(query) {
+                all.append((talk, score, all.count))
+            }
+            let ranked = all.sorted { $0.score != $1.score ? $0.score > $1.score : $0.order < $1.order }.map(\.item)
+            guard ranked.count < Self.fileLimit else { return ranked }
+            return ranked + shippingItems().prefix(Self.fileLimit - ranked.count)
         }
         let recent = recentCommands.compactMap { id in all.first { $0.item.key == id }?.item }
         let rest = all.map(\.item).filter { !recentCommands.contains($0.key) }.sorted { $0.label.localizedCompare($1.label) == .orderedAscending }
@@ -314,11 +327,17 @@ extension PaletteController {
     /// cannot run now (no workspace, no file in front, no chat that waits)
     /// is left out, as the web's `when`.
     func commands() -> [PaletteCommand] {
+        // VoiceOver rechecks live command IDs before pressing a result.
+        standardCommands() + shippingItems().map { PaletteCommand(id: $0.key, title: $0.label, keepOpen: true, run: $0.run) }
+    }
+
+    private func standardCommands() -> [PaletteCommand] {
         guard let owner else { return [] }
         let actions = owner.paletteActions
         let plus = owner.dock.plusSource
         var list: [PaletteCommand] = []
         if let forgetAllowedCommand { list.append(forgetAllowedCommand) }
+        if let suggestedCommand { list.append(suggestedCommand) }
         if owner.review?.key != nil {
             list.append(PaletteCommand(id: "go.file", title: "Go to file", keys: ["⌘", "P"], keepOpen: true) { [weak self] in self?.setText("") })
         }
@@ -483,6 +502,7 @@ extension PaletteController {
                 ?? Shortcut.caps(of: NextUnreadMenu.makeItem(target: nil, action: nil))
             list.append(PaletteCommand(id: "chat.nextUnread", title: "Chat: Next unread", keys: keys, run: next.run))
         }
+        if let markReadCommand { list.append(markReadCommand) }
         // Card A926. Part 8's sheets: "Add a machine…" always, and the move
         // while one can start; with more than one place, they are a second step.
         if let add = actions.addMachine, add.isOn() {
@@ -547,8 +567,18 @@ extension PaletteController {
 
     /// What a setting does when it is chosen: a switch flips, a choice opens its list, a color asks for its value.
     func choose(_ row: ThemeRow) {
-        let previews = row.field == .preset || row.field == .codePreset
-        let preview = previews ? style.beginPreview() : nil
+        let title = "\(Self.settingsCategory): \(row.label)"
+        if row.field == .preset || row.field == .codePreset {
+            let preview = style.beginPreview()
+            let saved = settings.value(of: row.field)
+            // An empty filter result restores the saved look without ending this picker's preview.
+            pickSetting("set:\(row.id)", title: title, label: row.label, options: row.choices, saved: saved,
+                        current: { [style] in style.previewID == preview },
+                        focus: { [style] in style.preview(row.field, value: $0 ?? saved, id: preview) },
+                        leave: { [style] in style.endPreview(preview) },
+                        set: { [settings] in settings.set(row.field, to: $0) })
+            return
+        }
         let now = settings.value(of: row.field)
         switch row.control {
         case .toggle:
@@ -556,41 +586,21 @@ extension PaletteController {
         case .color:
             enter(.input(row), text: now)
         case .themes, .segmented, .slider, .menu:
-            let items: @MainActor (String) -> [PaletteItem] = { [weak self] query in
-                self?.optionItems(row, query: query, now: now, preview: preview) ?? []
-            }
-            var onLeave: (@MainActor () -> Void)?
-            if let preview { onLeave = { [style] in style.endPreview(preview) } }
             let pick = PalettePick(
-                title: "\(Self.settingsCategory): \(row.label)",
-                placeholder: previews ? "\(row.label): the arrow keys show each one" : "Choose the \(row.label.lowercased())",
-                items: items, onLeave: onLeave)
+                title: title, placeholder: "Choose the \(row.label.lowercased())",
+                items: { [weak self] query in
+                    row.choices.compactMap { option in
+                        guard let match = PaletteMatch.fuzzy(query, option.label) else { return nil }
+                        return PaletteItem(
+                            key: option.value, label: option.label, hits: match.hits, detail: option.note, checked: option.value == now,
+                            run: { [weak self] in self?.commit(row, option.value) })
+                    }
+                })
             enter(.pick(pick), text: "", index: row.choices.firstIndex { $0.value == now } ?? 0)
         }
     }
 
-    /// Keep the checkmark on the saved choice as the highlight moves.
-    private func optionItems(_ row: ThemeRow, query: String, now: String, preview: UUID?) -> [PaletteItem] {
-        var found: [PaletteItem] = []
-        for option in row.choices {
-            guard let match = PaletteMatch.fuzzy(query, option.label) else { continue }
-            let value = option.value
-            var item = PaletteItem(
-                key: value, label: option.label, hits: match.hits, detail: option.note, checked: value == now,
-                run: { [weak self] in
-                    guard let self, preview == nil || self.style.previewID == preview else { return }
-                    self.commit(row, value)
-                })
-            if let preview {
-                item.focus = { [style] in style.preview(row.field, value: value, id: preview) }
-                item.contentAvailable = { [style] in style.previewID == preview }
-            }
-            found.append(item)
-        }
-        return found
-    }
-
-    /// Sets a row, closes the bar and says so. A theme shown while the arrows moved stays in front.
+    /// Sets a row, closes the bar and says so.
     func commit(_ row: ThemeRow, _ value: String) {
         settings.set(row.field, to: value)
         remember("set:\(row.id)")

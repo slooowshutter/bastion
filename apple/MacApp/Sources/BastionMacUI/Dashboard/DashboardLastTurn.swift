@@ -1,5 +1,5 @@
+import AppKit
 import BastionKit
-import Foundation
 
 /// A passive summary alone cannot authorize an acknowledgement.
 struct DashboardLastTurn: Equatable, Sendable {
@@ -80,6 +80,50 @@ struct DashboardLastTurn: Equatable, Sendable {
         return reports
     }
 
+    /// The detail is pinned to one chat. The tree checks the same recorded
+    /// turn against a single live snapshot for all its unfolded rows.
+    @MainActor static func stopped(
+        _ agents: [DashboardAgent], in model: DashboardModel, link: AgentsLink
+    ) -> Set<String> {
+        guard model.page == .agents, link.arming.onScreen, link.accessCover?.covered == false,
+              let chat = link.chat else { return [] }
+        return verifiedStops(agents, in: model, chat: chat, project: link.projectID)
+    }
+
+    /// The Overview has its own visibility and filters, independent of the Agents tree.
+    @MainActor static func stoppedOnOverview(in model: DashboardModel, visit: UUID) -> Set<String> {
+        guard model.page == .overview, model.layout() == .classic, !model.showingProjects,
+              model.overviewVisit == visit, !model.needsYou.windowHidden, !model.needsYou.cover.covered,
+              model.activeAtWorkMenu == nil, let owner = model.owner, let chat = owner.chat,
+              let board = owner.dashboard, board.canOpenWindow, board.allowsPresentationAction,
+              !board.view.isHiddenOrHasHiddenAncestor else { return [] }
+        let children = model.openLead.map { model.subAgents(of: $0) } ?? []
+        return verifiedStops(model.shownLeads + children, in: model, chat: chat, project: nil)
+    }
+
+    @MainActor private static func verifiedStops(
+        _ agents: [DashboardAgent], in model: DashboardModel, chat: ChatController, project: AgentsProject.ID?
+    ) -> Set<String> {
+        guard let owner = model.owner, let board = owner.dashboard, board.model === model, board.belongs(to: owner),
+              board.presentationWindow != nil, board.isInHome || board.isInFront,
+              owner.chat === chat, let work = owner.work,
+              let app = model.registeredApp(), app.chat === chat, app.work === work else { return [] }
+        let candidates = agents.filter {
+            ($0.status == .idle || $0.status == .done) && $0.lastTurn?.outcome.status == .interrupted
+        }
+        guard !candidates.isEmpty else { return [] }
+        let drawn = Dictionary(grouping: model.state.all, by: \.id)
+        let reports = read(work.hosts(), chat: chat)
+        let hosts = Set(candidates.map(\.hostID)).filter { LiveMachineTarget.resolve($0, in: app) != nil }
+        return Set(candidates.compactMap { agent in
+            guard hosts.contains(agent.hostID), project == nil || project == agent.project?.id,
+                  let rows = drawn[agent.id], rows.count == 1, rows.first == agent,
+                  let turn = agent.lastTurn, model.destination(for: agent) == turn.target,
+                  reports[agent.id] == turn else { return nil }
+            return agent.id
+        })
+    }
+
     @MainActor func line(for agent: DashboardAgent, in model: DashboardModel, link: AgentsLink) -> String? {
         guard model.page == .agents, link.arming.onScreen, link.isPinned(target.shown),
               let chat = link.chat, model.owner?.chat === chat, model.destination(for: agent) == target,
@@ -87,6 +131,45 @@ struct DashboardLastTurn: Equatable, Sendable {
               let hosts = model.owner?.work?.hosts(), Self.read(hosts, chat: chat)[agent.id] == self else { return nil }
         guard let line = outcome.outcomeLine else { return nil }
         return setAside ? "\(line) · Set aside" : line
+    }
+
+    // Display only. A progress update must not change a failure or retry identity.
+    struct WorkspaceSource {
+        let branch: String
+        let generation: Int
+        let epoch: UInt32
+    }
+
+    @MainActor func workspaceCounts(
+        for agent: DashboardAgent, in model: DashboardModel, link: AgentsLink, work: WorkController, source: WorkspaceSource
+    ) -> (added: UInt64, removed: UInt64)? {
+        guard outcome.status == .completed, agent.status == .done || agent.status == .idle,
+              !model.isFixture, !agent.isChief, !link.showsChief, model.titleProject == nil,
+              !model.needsYou.cover.covered, !model.needsYou.windowHidden,
+              let board = model.owner?.dashboard, board.allowsPresentationAction, board.presentationWindow != nil,
+              !board.view.isHiddenOrHasHiddenAncestor, board.isInHome || board.isInFront,
+              let app = model.registeredApp(), app.work === work, model.owner?.work === work,
+              link.chat === app.chat, app.chat.sampleState(agent.id) == nil,
+              let machine = LiveMachineTarget.resolve(agent.hostID, in: app),
+              let host = app.hosts[agent.hostID], host.state.epoch == source.epoch,
+              app.dashboardGeneration(agent.hostID) == source.generation,
+              let access = AgentsAccessTarget(agent, in: model, link: link), access.identity == target,
+              access.displayedConnection(in: model, link: link) === machine.connection,
+              line(for: agent, in: model, link: link) != nil else { return nil }
+        let state = host.work
+        let id = agent.workspaceID
+        guard !state.isChiefWorkspace(id),
+              let space = state.workspaces.first(where: { $0.workspaceID.utf8.elementsEqual(id.utf8) }),
+              !space.hasError, space.createdMs == target.workspaceCreated, space.createdMs > 0,
+              !source.branch.isEmpty, source.branch.utf8.elementsEqual(space.branch.utf8),
+              !agent.taskIsCode || agent.task.utf8.elementsEqual(space.branch.utf8),
+              let project = state.projects.first(where: { $0.projectID.utf8.elementsEqual(space.projectID.utf8) }),
+              project.kind == .git, !project.chief, project.createdMs == target.projectCreated,
+              let progress = WorkspaceStages.progress(ofWorkspace: id, in: state),
+              progress.workspaceID.utf8.elementsEqual(id.utf8), progress.updatedMs >= space.createdMs,
+              progress.updatedMs >= outcome.completedMs, progress.updatedMs <= app.chat.hostNowMs(agent.hostID),
+              progress.hasLinesAdded, progress.hasLinesRemoved else { return nil }
+        return (UInt64(progress.linesAdded), UInt64(progress.linesRemoved))
     }
 }
 

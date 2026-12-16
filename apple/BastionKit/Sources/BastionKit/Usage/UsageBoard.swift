@@ -38,31 +38,44 @@ public struct UsageRowValue: Equatable, Sendable {
 
     var pricesIncomplete: Bool { prices == .partial || reportedCost == nil }
 
-    /// Keep a bad coverage record from attributing another group's prices to this row.
-    public static func pricedRows(in report: BNUsageReport) -> [Self] {
-        var rows = report.rows.map(Self.init)
+    /// Prices and token buckets count contributing model rows, which can outnumber distinct turns.
+    static func validatedPriceCoverage(in report: BNUsageReport) -> [BNUsagePriceCoverage]? {
         let coverage = report.priceCoverage
-        guard !coverage.isEmpty else { return rows }
+        guard report.dayCoverage.isEmpty, !coverage.isEmpty, report.rows.count == coverage.count else { return nil }
         var seen = Set<String>()
-        let valid = rows.count == coverage.count && zip(rows, coverage).allSatisfy { row, price in
-            row.keys.count == 1 && row.keys[0].utf8.elementsEqual(price.key.utf8) && seen.insert(price.key).inserted
+        let valid = zip(report.rows, coverage).allSatisfy { row, price in
+            let cost = row.costReportedUsd
+            return row.keys.count == 1 && row.keys[0].utf8.elementsEqual(price.key.utf8) && seen.insert(price.key).inserted
                 && row.turns > 0 && row.sharedTurns <= row.turns && row.calls == 0 && row.failures == 0 && row.outputBytes == 0
                 && row.tsMs == 0 && row.chatID.isEmpty && row.turnID.isEmpty
                 && price.rows >= row.turns && price.reported <= price.rows
-                && row.costUsd.isFinite && row.costUsd >= 0 && (price.reported > 0 || row.costUsd == 0)
+                && cost.isFinite && cost >= 0 && (price.reported > 0 || cost == 0)
+        }
+        return valid ? coverage : nil
+    }
+
+    /// Keep a bad coverage record from attributing another group's prices to this row.
+    public static func pricedRows(in report: BNUsageReport) -> [Self] {
+        var rows = report.rows.map(Self.init)
+        if report.priceCoverage.isEmpty && report.dayCoverage.isEmpty { return rows }
+        guard let coverage = validatedPriceCoverage(in: report) else {
+            for index in rows.indices { rows[index].prices = .invalid }
+            return rows
         }
         for index in rows.indices {
-            guard valid else {
-                rows[index].prices = .invalid
-                continue
-            }
             let price = coverage[index]
             rows[index].prices = price.reported == 0 ? .missing : price.reported == price.rows ? .complete : .partial
         }
-        if valid, let summaries = modelSummaries(in: report) {
+        if let summaries = modelSummaries(in: report) {
             for index in rows.indices { rows[index].workspaceModelSummary = summaries[index] }
         }
         return rows
+    }
+
+    static func displayableModel(_ name: String) -> Bool {
+        name.utf8.count <= Limits.titleMaxBytes && name.lowercased() != "unknown"
+            && name.wholeMatch(of: /[a-zA-Z0-9][a-zA-Z0-9_.+:-]*(\/[a-zA-Z0-9][a-zA-Z0-9_.+:-]*)*/) != nil
+            && !ToolCallText.sensitive(name)
     }
 
     /// Each model contributes at most once to a turn. A turn can still
@@ -90,11 +103,7 @@ public struct UsageRowValue: Equatable, Sendable {
                 remaining -= item.turns
                 cursor += 1
                 let name = item.model
-                if name.utf8.count > Limits.titleMaxBytes || name.lowercased() == "unknown"
-                    || name.wholeMatch(of: /[a-zA-Z0-9][a-zA-Z0-9_.+:-]*(\/[a-zA-Z0-9][a-zA-Z0-9_.+:-]*)*/) == nil
-                    || ToolCallText.sensitive(name) {
-                    identified = false
-                }
+                if !displayableModel(name) { identified = false }
                 if item.turns > best {
                     leader = name
                     best = item.turns

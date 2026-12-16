@@ -17,9 +17,21 @@ struct DataHomeView: View {
     private let tags: [BNDataTag] = [.unspecified, .local, .remote, .production]
 
     var body: some View {
+        Group {
+            if appearance.layout == .notion {
+                DataNotionHome(page: self, model: model)
+            } else {
+                classic
+            }
+        }
+        .accessibilityElement(children: .contain)
+        .accessibilityIdentifier("data.home")
+    }
+
+    private var classic: some View {
         let rows = connections
         let current = rows.first(where: { $0.connectionID == model.selectedID }) ?? rows.first
-        GeometryReader { box in
+        return GeometryReader { box in
             let compactWidth: CGFloat = 660
             let compact = box.size.width < compactWidth
             let inspectorWidth: CGFloat = box.size.width >= 1280 ? 348 : 312
@@ -39,17 +51,16 @@ struct DataHomeView: View {
                 }
             }
         }
-        .accessibilityElement(children: .contain)
-        .accessibilityIdentifier("data.home")
     }
 
-    private func toolbar(compact: Bool, stacked: Bool, current: BNDataConnection?) -> some View {
+    func toolbar(compact: Bool, stacked: Bool, current: BNDataConnection?, submit: (@MainActor () -> Void)? = nil) -> some View {
         VStack(spacing: 8) {
             HStack(spacing: 8) {
                 windowButton
                 DataSearchField(prompt: "Filter", text: $model.search, connectionLayout: appearance.layout)
                     .onSubmit { [revision = model.pickerID] in
-                        if let current { open(current, revision: revision) }
+                        if let submit { submit() }
+                        else if let current { open(current, revision: revision) }
                     }
                 if stacked { Spacer(minLength: 0) } else { connectionFilters }
                 if let openRedis {
@@ -255,24 +266,9 @@ struct DataHomeView: View {
                         Text(verbatim: failure).foregroundStyle(DataLook.mute).textSelection(.enabled)
                     }
                 }
-                Button { [revision = model.pickerID] in open(c, revision: revision) } label: {
-                    Text(failure == nil ? "Open its tables" : "Try again")
-                        .font(DataLook.ui(13, .medium)).foregroundStyle(DataLook.work)
-                        .frame(maxWidth: .infinity, minHeight: 32)
-                        .background(DataLook.text, in: RoundedRectangle(cornerRadius: 8))
-                }
-                .disabled(model.busy || !unique).keyboardShortcut(.return, modifiers: [])
-                .accessibilityIdentifier("data.open")
-                if let settingsLink {
-                    Button("Connection settings") { [revision = model.pickerID] in
-                        let rows = connections
-                        guard (rows.first { $0.connectionID == model.selectedID } ?? rows.first) == c else { return }
-                        inspecting = false
-                        settingsLink.open(c, revision)
-                    }
-                    .disabled(model.busy || !unique || !model.currentDiscovery)
-                    .accessibilityHint("Inspect connection details without opening the database")
-                    .accessibilityIdentifier("data.connection.settings")
+                connectionActions(c) {
+                    let rows = connections
+                    return (rows.first { $0.connectionID == model.selectedID } ?? rows.first) == c
                 }
                 VStack(alignment: .leading, spacing: 12) {
                     fact("Holds", holds(c))
@@ -294,6 +290,38 @@ struct DataHomeView: View {
         }
         .background(DataLook.text.opacity(0.032), in: RoundedRectangle(cornerRadius: radius))
         .dataProductionFrame(c.tag, cornerRadius: radius)
+    }
+
+    @ViewBuilder func connectionActions(_ c: BNDataConnection, current: @escaping @MainActor () -> Bool) -> some View {
+        let unique = model.uniqueConnection(c.connectionID)
+        let retry = unique && model.failures[c.connectionID] != nil
+        let revision = model.pickerID
+        let action = Button {
+            guard current() else { return }
+            model.openFromHome(c, revision: revision)
+        } label: {
+            Text(retry ? "Try again" : "Open its tables")
+                .font(DataLook.ui(13, .medium)).foregroundStyle(DataLook.work)
+                .frame(maxWidth: .infinity, minHeight: 32)
+                .background(DataLook.text, in: RoundedRectangle(cornerRadius: 8))
+        }
+        .disabled(model.busy || !unique)
+        .accessibilityIdentifier("data.open")
+        if appearance.layout == .classic {
+            action.keyboardShortcut(.return, modifiers: [])
+        } else {
+            action
+        }
+        if let settingsLink {
+            Button("Connection settings") {
+                guard current(), revision == model.pickerID else { return }
+                inspecting = false
+                settingsLink.open(c, revision)
+            }
+            .disabled(model.busy || !unique || !model.currentDiscovery)
+            .accessibilityHint("Inspect connection details without opening the database")
+            .accessibilityIdentifier("data.connection.settings")
+        }
     }
 
     private func fact(_ title: String, _ value: String, code: Bool = false) -> some View {
@@ -332,7 +360,7 @@ struct DataHomeView: View {
         model.uniqueConnection(c.connectionID) ? model.homeState(c.connectionID) : "Duplicate or missing ID"
     }
 
-    private func holds(_ c: BNDataConnection) -> String {
+    func holds(_ c: BNDataConnection) -> String {
         guard model.uniqueConnection(c.connectionID), let schema = model.schemas[c.connectionID] else { return "" }
         let objects = schema.namespaces.flatMap(\.objects)
         let views = objects.filter { $0.kind == .view || $0.kind == .materializedView }.count

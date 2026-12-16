@@ -63,6 +63,7 @@ private struct ModelBreakdown: View {
     let request: DashboardUsage.SpendRequest
     @State private var report: DashboardUsage.ModelReport?
     @State private var comparison: DashboardUsage.ModelComparison?
+    @State private var loadedVisit: UUID?
     @State private var beside = false
     @State private var hovered: String?
     @FocusState private var focused: String?
@@ -77,6 +78,16 @@ private struct ModelBreakdown: View {
                 } else {
                     Text(spend.partial ? "No usable prices in this report." : "No model costs reported for this period.")
                 }
+                if request.period == .today, selected == nil, hovered == nil, focused == nil,
+                   let visit = loadedVisit, visit == usage.modelVisit,
+                   let target = usage.displayedDaily?.target, target.spend == request,
+                   let breakdown = usage.data.breakdown {
+                    SpendFooter(breakdown) {
+                        guard selected == nil, hovered == nil, focused == nil else { throw CancellationError() }
+                        return try await usage.spendToolCalls(target, visit: visit)
+                    }
+                    .id(visit)
+                }
             case .failed(let reason):
                 Text(verbatim: reason)
                 Text("Hide models and reopen to try again.")
@@ -90,6 +101,7 @@ private struct ModelBreakdown: View {
             let response = await usage.modelSpend(request)
             guard !Task.isCancelled, request == usage.spendRequest else { return }
             if visit == usage.modelVisit, case .reported(let spend) = response {
+                loadedVisit = visit
                 comparison = usage.comparison(for: spend, period: request)
             }
             report = response

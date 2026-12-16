@@ -19,6 +19,8 @@ struct PhoneAgentTurnsSource {
     var previewQuery: (@Sendable (AgentTurnCalls.Request) async throws -> AgentTurnPreview)?
     var recentQuery: (@Sendable (BNChat) async throws -> RecentToolHistory)?
     var replyQuery: (@Sendable (BNChat) async throws -> String?)?
+    var turnQuery: (@Sendable (BNChat) async throws -> RecentTurnHistory)?
+    var turnClock: @MainActor () -> PhoneModel.HostClock? = { nil }
     var historyHeld: @MainActor () -> Bool = { false }
 
     @MainActor func request(in zone: TimeZone) -> Request? {

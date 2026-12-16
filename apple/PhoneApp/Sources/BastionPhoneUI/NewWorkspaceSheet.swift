@@ -25,6 +25,7 @@ struct NewWorkspaceSheet: View {
     /// The project whose workspace is on its way.
     @State private var making: PhoneProject.ID?
     @State private var failure: String?
+    @State private var offered: [PhoneProject] = []
 
     /// The machine names show when the projects come from more than one Mac.
     private var manyMachines: Bool { Set(projects.map(\.recordID)).count > 1 }
@@ -90,6 +91,8 @@ struct NewWorkspaceSheet: View {
             }
             .contentMargins(.bottom, W.listBottom, for: .scrollContent)
         }
+        .onChange(of: projects, initial: true) { _, next in offered = next }
+        .onDisappear { offered = [] }
     }
 
     /// The host that makes the workspace: its name when every project is of one host.
@@ -134,8 +137,15 @@ struct NewWorkspaceSheet: View {
         .frame(minHeight: N.headHeight)
     }
 
+    private func collisionLabel(_ project: PhoneProject, in choices: [PhoneProject]) -> String? {
+        guard choices.contains(where: { $0.name == project.name && $0.id != project.id }) else { return nil }
+        return project.workspaceLabel(in: choices, model: model)
+    }
+
     private func row(_ project: PhoneProject) -> some View {
-        Button { pick(project) } label: {
+        let label = collisionLabel(project, in: projects)
+        let target = model.flatMap { PhoneWorkspaceProject(project, model: $0) }
+        return Button { pick(project, label: label, target: target) } label: {
             HStack(spacing: N.rowGap) {
                 Image(systemName: "folder")
                     .phoneFont(N.icon)
@@ -143,12 +153,14 @@ struct NewWorkspaceSheet: View {
                     .frame(width: N.iconWidth)
                     .accessibilityHidden(true)
                 VStack(alignment: .leading, spacing: W.rowLineGap) {
-                    Text(project.name)
+                    Text(verbatim: label ?? project.name)
                         .phoneFont(W.nameSize)
                         .foregroundStyle(C.text)
-                        .lineLimit(1)
+                        .lineLimit(label == nil ? 1 : nil)
                         .truncationMode(.tail)
-                    if manyMachines {
+                        .fixedSize(horizontal: false, vertical: label != nil)
+                        .multilineTextAlignment(.leading)
+                    if label == nil, manyMachines {
                         PhoneMachineName(machine: project.machine, size: W.machineSize, dot: W.machineDot, gap: W.machineGap, color: project.machine.color)
                     }
                 }
@@ -168,18 +180,26 @@ struct NewWorkspaceSheet: View {
             .contentShape(Rectangle())
         }
         .buttonStyle(NewWorkspaceRowStyle())
-        .disabled(making != nil)
+        .disabled(making != nil || (model != nil && target == nil))
         .opacity(making != nil && making != project.id ? PhoneTheme.Metric.pressed : 1)
-        .accessibilityLabel(manyMachines ? "\(project.name), on \(project.machine.name)" : project.name)
+        .accessibilityLabel(label ?? (manyMachines ? "\(project.name), on \(project.machine.name)" : project.name))
         .accessibilityHint("Makes a new workspace in this project")
         .accessibilityIdentifier("newWorkspace.project.\(project.projectID)")
+        .id(label ?? project.name)
     }
 
-    private func pick(_ project: PhoneProject) {
-        guard making == nil else { return }
+    private func pick(_ project: PhoneProject, label: String?, target: PhoneWorkspaceProject?) {
+        func current() -> Bool {
+            guard offered == projects, offered.count(where: { $0.id == project.id }) == 1, start == nil else { return false }
+            guard let model else { return true }
+            // A sibling can change the number shown for an otherwise unchanged project.
+            return target?.current(model) != nil && collisionLabel(project, in: PhoneRoot.projects(of: model.hosts)) == label
+        }
+        guard making == nil, current() else { return }
         making = project.id
         failure = nil
         Task {
+            guard current() else { making = nil; return }
             do {
                 try await make(project)
                 making = nil

@@ -25,7 +25,8 @@ extension PaletteController {
         guard vaultRow != nil || target.allSatisfy({ $0.isASCII && ($0.isLetter || $0.isNumber || ":.-_".contains($0)) })
         else { return unsupported }
         let layout = owner.dashboard?.model.layout() ?? AppearanceSettings.current.layout
-        if let hint = parts.dropFirst().first {
+        let servers = local == "?show=dashboard:tools&part=mcp"
+        if !servers, let hint = parts.dropFirst().first {
             guard hint.hasPrefix("layout="), let choice = PageLayout(rawValue: String(hint.dropFirst("layout=".count)))
             else { return unsupported }
             guard choice == layout else {
@@ -37,15 +38,20 @@ extension PaletteController {
         let generation = rowGeneration
         func row(_ label: String, run: @escaping @MainActor (PaletteController, DockWindowController) -> Void)
             -> (items: [PaletteItem], note: String?) {
-            let item = PaletteItem(key: "show.local", label: label, run: { [weak self, weak owner] in
-                guard let self, let owner, self.owner === owner, self.rowGeneration == generation,
+            let current: @MainActor () -> Bool = { [weak self, weak owner, text] in
+                guard let self, let owner, self.owner === owner, owner.palette === self, self.rowGeneration == generation,
+                      self.text.utf8.elementsEqual(text.utf8),
                       let card = self.card, let window = owner.window, window === card.window,
                       !owner.root.hasSheet, window.attachedSheet == nil, NSApp.modalWindow == nil,
                       owner.work?.selected == selection,
                       (owner.dashboard?.model.layout() ?? AppearanceSettings.current.layout) == layout
-                else { return }
+                else { return false }
+                return true
+            }
+            let item = PaletteItem(key: "show.local", label: label, run: { [weak self, weak owner] in
+                guard let self, let owner, current() else { return }
                 run(self, owner)
-            })
+            }, contentAvailable: current)
             return ([item], nil)
         }
         if target == "chat:command-center" {
@@ -58,6 +64,28 @@ extension PaletteController {
                 bar.close()
                 guard !bar.isOpen, visit == button.linkVisit, button.canShowLink(in: owner) else { return }
                 button.lightLink()
+            }
+        }
+        if target == "chat:title-project" {
+            guard let project = owner.root.projectButton.linkProject(in: owner),
+                  let source = PaletteWorkspaceSource(project.id.hostID, in: owner)
+            else { return ([], "The project name isn’t visible in this window.") }
+            let visit = owner.root.commandCenter.linkVisit
+            let sidebar = (owner.workShell?.view.list as? WorkPanelView)?.sidebar
+            let workspaceVisit = sidebar?.workspaceVisit
+            return row("Show project · " + project.name) { [weak sidebar] bar, owner in
+                let button = owner.root.projectButton
+                @MainActor func current() -> Bool {
+                    owner.root.commandCenter.linkVisit == visit && owner.work?.selected == selection
+                        && (owner.workShell?.view.list as? WorkPanelView)?.sidebar === sidebar
+                        && sidebar?.workspaceVisit == workspaceVisit && owner.dashboard?.model.layout() == layout
+                        && PaletteWorkspaceSource(project.id.hostID, in: owner) == source
+                        && button.linkProject(in: owner) == project
+                }
+                guard current() else { return }
+                bar.close()
+                guard !bar.isOpen, current() else { return }
+                owner.root.commandCenter.lightLink(on: button)
             }
         }
         if target.hasPrefix("data:") {
@@ -119,6 +147,40 @@ extension PaletteController {
             }
             guard let command = commands().first(where: { $0.id == id }) else { return unsupported }
             let placement = dashboard.placement
+            if servers {
+                guard let source = DashboardToolsSource.of(dashboard.model), source.currentApp(dashboard.model),
+                      let window = owner.window, let card else { return unsupported }
+                let host = source.chosenHost, part = source.part
+                let registration = dashboard.model.appGeneration, visit = dashboard.model.forward
+                let focus = DashboardPageFocus.selected(in: dashboard.model)
+                let tab = owner.dock.model.group(holding: DashboardController.panelID)
+                let home = dashboard.isInHome
+                return row(command.title + " · MCP servers") { [weak source, weak dashboard, weak window, weak card] bar, owner in
+                    guard let dashboard, let source, let window, let card, bar.card === card, bar.step.isRoot,
+                          card.field.stringValue.utf8.elementsEqual(bar.text.utf8) else { return }
+                    let model = dashboard.model
+                    @MainActor func current() -> Bool {
+                        dashboard.belongs(to: owner) && owner.window === window && window.windowController === owner
+                            && bar.owner === owner && owner.palette === bar && bar.rowGeneration == generation
+                            && owner.work?.selected == selection && model.layout() == layout && model.appGeneration == registration
+                            && source.currentApp(model) && DashboardToolsSource.of(model) === source
+                            && source.chosenHost == host && source.part == part
+                    }
+                    @MainActor func originalTab() -> Bool {
+                        current() && dashboard.placement == placement && dashboard.isInHome == home
+                            && model.forward == visit && DashboardPageFocus.selected(in: model) == focus
+                            && owner.dock.model.group(holding: DashboardController.panelID) == tab
+                    }
+                    guard originalTab() else { return }
+                    bar.close()
+                    guard !bar.isOpen, originalTab(), dashboard.canOpenWindow else { return }
+                    command.run()
+                    // The ordinary Tools command can decline navigation to preserve an open draft.
+                    guard !bar.isOpen, current(), model.forward != visit, model.page == .tools,
+                          dashboard.isInFront, dashboard.canOpenWindow, source.part != .servers else { return }
+                    source.part = .servers
+                }
+            }
             return row(command.title) { [weak dashboard] bar, window in
                 guard let dashboard, window.dashboard === dashboard, dashboard.placement == placement else { return }
                 bar.close()

@@ -32,13 +32,15 @@ final class DashboardMachineLoad: ObservableObject {
         enum Page: Equatable {
             case dashboard(ObjectIdentifier, appGeneration: Int, forward: Int, home: Bool)
             case settings(ObjectIdentifier, app: ObjectIdentifier)
+            case setup(ObjectIdentifier, app: ObjectIdentifier)
         }
         let page: Page
     }
 
     private weak var source: DashboardMachinesSource?
     private weak var settings: SettingsModel?
-    private var app: AppModel? { settings?.app ?? source?.app }
+    private weak var setup: GetStartedController?
+    private var app: AppModel? { settings?.app ?? source?.app ?? setup?.app }
     private var selected: String?
     private var target: Target?
     private var generation: Int?
@@ -54,7 +56,16 @@ final class DashboardMachineLoad: ObservableObject {
     // Both checks share a verified host but have independent buttons and replies.
     private var detailsRequest: Task<Void, Never>?
     private(set) var detailsVisit = UUID()
-    @Published private(set) var details: Details = .unavailable
+    @Published private(set) var details: Details = .unavailable {
+        didSet { setup?.view.updateMachineDetails() }
+    }
+
+    func showDetails(in setup: GetStartedController) {
+        guard setup.machineDetails === self, source == nil, settings == nil else { return }
+        self.setup = setup
+        selected = setup.model.chosen?.id
+        refresh()
+    }
 
     func show(_ id: String?, from source: DashboardMachinesSource) {
         guard source.load === self else { return }
@@ -74,7 +85,12 @@ final class DashboardMachineLoad: ObservableObject {
         guard let selected, let app, let connectionGeneration = app.dashboardGeneration(selected) else { return nil }
         let host: AppModel.Host
         let page: Target.Page
-        if let settings {
+        if let setup {
+            guard setup.machineDetails === self, let current = setup.selectedMachineHost,
+                  current.record.id.utf8.elementsEqual(selected.utf8) else { return nil }
+            host = current
+            page = .setup(ObjectIdentifier(setup), app: ObjectIdentifier(app))
+        } else if let settings {
             guard settings.page == .machines, settings.query.isEmpty,
                   let verified = LiveMachineTarget.resolve(selected, in: app),
                   let current = app.hosts[selected], verified.connection === current.connection else { return nil }
@@ -104,7 +120,7 @@ final class DashboardMachineLoad: ObservableObject {
                 (window.windowController as? SettingsWindowController)?.model === settings && window.attachedSheet != nil
             }
         }
-        guard let app = source?.app, let controller = (app.host as? DockAppHost)?.controller,
+        guard let app, let controller = (app.host as? DockAppHost)?.controller,
               controller.window != nil else { return false }
         return !app.anySheetOpen() && !controller.root.hasSheet && !controller.palette.isOpen &&
             controller.window?.attachedSheet == nil && NSApp.modalWindow == nil &&
@@ -158,7 +174,7 @@ final class DashboardMachineLoad: ObservableObject {
     }
 
     func read(_ id: String, visit ticket: UUID) {
-        guard ticket == visit, request == nil, let (target, generation, connection) = checked(id) else { return }
+        guard setup == nil, ticket == visit, request == nil, let (target, generation, connection) = checked(id) else { return }
         switch phase {
         case .closed, .report, .failed: break
         default: return

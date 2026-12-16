@@ -73,7 +73,7 @@ struct DataBrowserView: View {
             .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
             if inspectorVisible {
                 DataLook.line.frame(width: 1)
-                DataCellInspector(model: model).frame(width: DataLook.inspector(width))
+                DataCellInspector(model: model, wide: true).frame(width: DataLook.inspector(width))
                     .onAppear { inspecting = false }
             }
         }
@@ -143,8 +143,7 @@ struct DataBrowserView: View {
         .help("Find a table or view").accessibilityLabel("Connections and tables")
         .accessibilityValue(Text(verbatim: path)).accessibilityIdentifier("data.table.search")
         .popover(isPresented: $choosingTable) {
-            DataSidebar(model: model, focusSearch: $focusTableSearch) { choosingTable = false }
-                .frame(width: DataLook.sidebar, height: 440)
+            DataBrowserPopover(model: model, presented: $choosingTable, panel: .tables($focusTableSearch))
         }
     }
 
@@ -167,8 +166,7 @@ struct DataBrowserView: View {
                     Button { inspecting.toggle() } label: { Image(systemName: "sidebar.right") }
                         .accessibilityLabel("Inspect cell")
                         .popover(isPresented: $inspecting) {
-                            DataCellInspector(model: model).frame(width: 300, height: 440)
-                                .onExitCommand { inspecting = false }
+                            DataBrowserPopover(model: model, presented: $inspecting, panel: .cell)
                         }
                 }
             }
@@ -197,6 +195,32 @@ struct DataBrowserView: View {
         case .sql: "SQL definition"
         case .console: "SQL console"
         }
+    }
+}
+
+/// Popovers can cover the tab's warning. Observe the same connection while a panel is open.
+struct DataBrowserPopover: View {
+    enum Panel {
+        case tables(Binding<Bool>)
+        case cell
+    }
+
+    @ObservedObject var model: DataModel
+    @Binding var presented: Bool
+    let panel: Panel
+
+    var body: some View {
+        Group {
+            switch panel {
+            case .tables(let search):
+                DataSidebar(model: model, focusSearch: search) { presented = false }
+                    .frame(width: DataLook.sidebar, height: 440)
+            case .cell:
+                DataCellInspector(model: model).frame(width: 300, height: 440)
+                    .onExitCommand { presented = false }
+            }
+        }
+        .dataProductionFrame(model.browsing ? model.selected?.tag : nil, cornerRadius: CGFloat(Theme.style.panelRadius))
     }
 }
 

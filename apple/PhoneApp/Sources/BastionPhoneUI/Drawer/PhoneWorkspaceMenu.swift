@@ -138,15 +138,41 @@ struct PhoneWorkspacePreview: View {
     let row: PhoneDrawerRow
     let machine: String
     var review: PhoneDrawerReview?
+    var displayed: PhoneWorkspace?
 
-    var body: some View {
-        let space = row.workspace
+    private var space: PhoneWorkspace { displayed ?? row.displayWorkspace }
+    private var pending: Bool { row.pendingChecks(review) }
+    private var number: UInt32? { row.group == .inReview ? review?.number : row.menu?.pull }
+    private var progress: PhoneCompactProgress? {
+        guard row.fromSyncedHost, row.menu?.canShip == true, row.group != .inReview || review != nil else { return nil }
+        return PhoneCompactProgress(row.stage, number: number, checksRunning: pending)
+    }
+
+    private var summary: String {
         let count = row.chats.count
         let changes = row.menu?.changes ?? ""
-        let pending = row.pendingChecks(review)
-        let number = row.group == .inReview ? review?.number : row.menu?.pull
         let pull = review?.title ?? number.map { "PR #\($0)" } ?? ""
-        let summary = ["\(count) \(count == 1 ? "chat" : "chats")", changes, pull].filter { !$0.isEmpty }.joined(separator: " · ")
+        var parts = ["\(count) \(count == 1 ? "chat" : "chats")", changes, pull]
+        if pending { parts.append("Checks pending") }
+        return parts.filter { !$0.isEmpty && $0 != space.detail }.joined(separator: " · ")
+    }
+
+    private var facts: [String] { [machine, space.branch, summary].filter { !$0.isEmpty } }
+
+    var spoken: String {
+        let state = space.state.spoken
+        let status = space.detail == state || space.detail.hasPrefix(state + " · ") ? "" : state
+        return ([space.name, status, space.detail] + facts).filter { !$0.isEmpty }.joined(separator: ", ")
+    }
+
+    var heading: some View {
+        Text(verbatim: ([space.name, space.detail] + facts).filter { !$0.isEmpty }.joined(separator: " · "))
+            .accessibilityLabel(Text(verbatim: spoken))
+            .accessibilityAddTraits(.isHeader)
+            .accessibilityIdentifier("drawer.workspace.heading")
+    }
+
+    var body: some View {
         VStack(alignment: .leading, spacing: PhoneTheme.Drawer.placeGap) {
             HStack {
                 PhoneProjectBadge(face: row.face, size: PhoneTheme.Drawer.project, state: space.state)
@@ -157,14 +183,13 @@ struct PhoneWorkspacePreview: View {
                     }
                 }
             }
-            if row.fromSyncedHost, row.menu?.canShip == true, row.group != .inReview || review != nil,
-               let progress = PhoneCompactProgress(row.stage, number: number, checksRunning: pending) {
+            if let progress {
                 HStack {
                     PhoneCompactTrack(progress: progress)
                     if pending { ProgressView().controlSize(.mini).accessibilityHidden(true) }
                 }
             }
-            Text(verbatim: pending ? "Checks pending" : space.detail).phoneFont(PhoneTheme.Drawer.detailSize)
+            Text(verbatim: space.detail).phoneFont(PhoneTheme.Drawer.detailSize)
             Text(verbatim: machine).phoneFont(PhoneTheme.Drawer.detailSize, .medium)
             Text(verbatim: summary).phoneFont(PhoneTheme.Drawer.detailSize).monospacedDigit()
                 .foregroundStyle(PhoneTheme.Color.soft)
@@ -174,6 +199,8 @@ struct PhoneWorkspacePreview: View {
         .frame(width: PhoneTheme.Drawer.width, alignment: .leading)
         .foregroundStyle(PhoneTheme.Color.text)
         .background(PhoneTheme.Color.bg)
-        .accessibilityElement(children: .combine)
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel(Text(verbatim: [spoken, progress?.spoken].compactMap { $0 }.joined(separator: ", ")))
+        .accessibilityIdentifier("drawer.workspace.preview")
     }
 }

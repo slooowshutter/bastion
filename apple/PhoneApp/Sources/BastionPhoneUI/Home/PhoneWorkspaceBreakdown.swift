@@ -12,20 +12,34 @@ struct PhoneWorkspaceBreakdown: View {
     let reader: ScrollViewProxy
     @Binding var measure: WorkspaceBreakdown.Measure?
     var turns: PhoneWorkspaceTurns?
-    @State private var selected: (id: String, visit: UUID)?
+    var activity: [String: WorkspaceUsageActivity] = [:]
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    // Closing retires the visit but leaves the button mounted at the same position.
+    @State private var anchor: (id: String, visit: UUID?)?
+    private var selected: (id: String, visit: UUID)? {
+        guard let anchor, let visit = anchor.visit else { return nil }
+        return (anchor.id, visit)
+    }
     @Environment(\.scenePhase) private var phase
     @State private var jump: String?
     @AccessibilityFocusState private var focused: String?
 
     private var expanded: Bool { verified && measure != nil }
 
+    private var topCostID: String? {
+        guard expanded, let id = data.topID, let name = names[id],
+              names.values.count(where: { $0.localizedCaseInsensitiveCompare(name) == .orderedSame }) == 1 else { return nil }
+        return id
+    }
+
     var body: some View {
+        let top = topCostID
         let rows = data.rows(by: expanded ? measure ?? .tokens : .tokens)
         VStack(alignment: .leading, spacing: 0) {
             if verified {
                 Button {
                     measure = expanded ? nil : .cost
-                    selected = nil
+                    anchor = nil
                     jump = nil
                 } label: {
                     HStack {
@@ -40,31 +54,49 @@ struct PhoneWorkspaceBreakdown: View {
                 .accessibilityValue(expanded ? "Expanded" : "Collapsed")
                 .accessibilityIdentifier("usage.workspace.explore")
             }
-            if expanded { totals(rows) }
-            LazyVStack(spacing: 0) {
-                ForEach(Array(rows.enumerated()), id: \.element.id) { index, row in
-                    VStack(alignment: .leading, spacing: 0) {
-                        if index > 0 || expanded { PhoneHairline() }
-                        if expanded {
-                            workspace(row, index: index)
-                        } else {
-                            amount(row, value: exact(row.tokens))
-                                .padding(.vertical, H.gap)
-                                .accessibilityElement(children: .combine)
-                        }
-                    }
-                    .id(row.id)
-                }
+            if expanded { totals(rows, topID: top) }
+            // The open row can grow by more than a screen when a preview arrives.
+            // Keep it out of the lazy stack's height estimates while scrolling.
+            if expanded, let anchor, let index = rows.firstIndex(where: { $0.id == anchor.id }) {
+                otherRows(rows[..<index], top: top)
+                step(rows[index], index: index, top: top)
+                otherRows(rows[(index + 1)...], top: top)
+            } else {
+                otherRows(rows[...], top: top)
             }
         }
         .padding(.horizontal, M.cardInside)
         .background(RoundedRectangle(cornerRadius: M.cardRadius).fill(C.surface))
-        .onChange(of: turns?.request.attempt) { selected = nil }
-        .onChange(of: phase) { if phase != .active { selected = nil } }
-        .onDisappear { selected = nil }
+        .onChange(of: turns?.request.attempt) { anchor = nil }
+        .onChange(of: phase) { if phase != .active { anchor = nil } }
+        .onDisappear { anchor = nil }
     }
 
-    private func totals(_ rows: [WorkspaceBreakdown.Row]) -> some View {
+    @ViewBuilder private func otherRows(_ rows: ArraySlice<WorkspaceBreakdown.Row>, top: String?) -> some View {
+        if !rows.isEmpty {
+            LazyVStack(spacing: 0) {
+                ForEach(Array(rows.enumerated()), id: \.element.id) { offset, row in
+                    step(row, index: rows.startIndex + offset, top: top)
+                }
+            }
+        }
+    }
+
+    private func step(_ row: WorkspaceBreakdown.Row, index: Int, top: String?) -> some View {
+        VStack(alignment: .leading, spacing: 0) {
+            if index > 0 || expanded { PhoneHairline() }
+            if expanded {
+                workspace(row, index: index, top: row.id == top)
+            } else {
+                amount(row, value: exact(row.tokens))
+                    .padding(.vertical, H.gap)
+                    .accessibilityElement(children: .combine)
+            }
+        }
+        .id(row.id)
+    }
+
+    private func totals(_ rows: [WorkspaceBreakdown.Row], topID: String?) -> some View {
         VStack(alignment: .leading, spacing: H.gap) {
             HStack(spacing: 0) {
                 ForEach(WorkspaceBreakdown.Measure.allCases, id: \.rawValue) { option in
@@ -89,11 +121,9 @@ struct PhoneWorkspaceBreakdown: View {
                 Label("Output \(exact(data.output))", systemImage: "circle.fill").foregroundStyle(C.blue)
             }
             .accessibilityElement(children: .combine)
-            if let id = data.topID, let name = names[id],
-               names.values.count(where: { $0.localizedCaseInsensitiveCompare(name) == .orderedSame }) == 1,
-               let top = rows.first(where: { $0.id == id }) {
+            if let id = topID, let name = names[id], let top = rows.first(where: { $0.id == id }) {
                 Button {
-                    selected = (id, UUID())
+                    anchor = (id, UUID())
                     jump = id
                     reader.scrollTo(id, anchor: .center)
                 } label: {
@@ -115,26 +145,57 @@ struct PhoneWorkspaceBreakdown: View {
         .padding(.bottom, H.gap)
     }
 
-    private func workspace(_ row: WorkspaceBreakdown.Row, index: Int) -> some View {
+    private func workspace(_ row: WorkspaceBreakdown.Row, index: Int, top: Bool) -> some View {
         let open = selected?.id == row.id
+        let state = open ? Text("Expanded") : Text("Collapsed")
+        let running = activity[row.id].flatMap { status -> String? in
+            guard status.running > 0 else { return nil }
+            return status.running == 1 ? "1 chat running now" : "\(status.running) chats running now"
+        }
+        let failed = activity[row.id].flatMap { status -> String? in
+            guard status.failed > 0 else { return nil }
+            return status.failed == 1 ? "Latest turn failed in 1 chat" : "Latest turn failed in \(status.failed) chats"
+        }
         let value = measure == .cost ? cost(row.cost) : UsageBoard.tokensText(row.tokens)
         return VStack(alignment: .leading, spacing: H.gap) {
-            Button { selected = open ? nil : (row.id, UUID()) } label: {
+            Button { anchor = (row.id, open ? nil : UUID()) } label: {
                 VStack(alignment: .leading, spacing: H.gap) {
                     amount(row, value: value)
+                    if top {
+                        Text("Top cost")
+                            .phoneFont(H.detailSize, .semibold).foregroundStyle(C.accent)
+                            .fixedSize(horizontal: false, vertical: true)
+                    }
+                    if let running {
+                        Label {
+                            Text(verbatim: running)
+                        } icon: {
+                            if reduceMotion { Image(systemName: "play.circle.fill") }
+                            else { ProgressView().controlSize(.small).tint(C.blue) }
+                        }
+                        .foregroundStyle(C.blue)
+                        .fixedSize(horizontal: false, vertical: true)
+                    }
+                    if let failed {
+                        Label { Text(verbatim: failed) } icon: { Image(systemName: "exclamationmark.triangle.fill") }
+                            .foregroundStyle(C.del)
+                            .fixedSize(horizontal: false, vertical: true)
+                    }
                     bar(row)
                 }
+                .phoneFont(H.detailSize)
+                .multilineTextAlignment(.leading)
                 .frame(minHeight: M.tap)
                 .contentShape(Rectangle())
             }
-            .accessibilityLabel(Text(verbatim: [names[row.id] ?? "Unknown workspace", value, model(row)]
+            .accessibilityLabel(Text(verbatim: [names[row.id] ?? "Unknown workspace", value, model(row), running, failed]
                 .compactMap { $0 }.joined(separator: ", ")))
-            .accessibilityValue(open ? "Expanded" : "Collapsed")
+            .accessibilityValue(top ? Text("\(state), Top cost") : state)
             .accessibilityIdentifier("usage.workspace.row.\(index)")
             .accessibilityFocused($focused, equals: row.id)
             if open {
                 let price = row.cost.map { $0 == 0 ? WorkspaceSpend.reportedDollars($0) : "USD \($0)" } ?? "Not reported"
-                let time = row.durationMs == 0 ? "Not reported" : "\(ChatRows.duration(row.durationMs)) (\(row.durationMs.formatted()) ms)"
+                let time = WorkspaceBreakdown.groupedDuration(row.durationMs, exact: true) ?? "Not reported"
                 Text(verbatim: "Reported cost \(price)\nTokens \(exact(row.tokens))\n\(split(row.input, row.output))\nTurn time \(time)")
                     .phoneFont(H.detailSize).foregroundStyle(C.body)
                     .fixedSize(horizontal: false, vertical: true)

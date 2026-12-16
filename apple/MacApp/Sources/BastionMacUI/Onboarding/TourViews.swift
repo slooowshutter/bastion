@@ -119,6 +119,7 @@ final class TourCardView: NSView {
     private static let padTop: CGFloat = 15
     private static let padBottom: CGFloat = 16
     private static let endPad: CGFloat = 20
+    private static let buttonGap: CGFloat = 8
 
     var onSkip: (@MainActor () -> Void)?
     var onNext: (@MainActor () -> Void)?
@@ -221,6 +222,9 @@ final class TourCardView: NSView {
             _ = button(TourText.again, .quiet, .medium, id: Self.againID) { [weak self] in self?.onAgain?() }
             if let destination {
                 let label = gsLabel(destination, 12.5, color: GS.mute)
+                label.lineBreakMode = .byTruncatingMiddle
+                label.setAccessibilityLabel(destination)
+                label.toolTip = destination
                 addSubview(label)
                 whereLabel = label
             }
@@ -244,6 +248,12 @@ final class TourCardView: NSView {
         needsDisplay = true
     }
 
+    private func destinationBelowButtons(_ width: CGFloat) -> Bool {
+        guard let whereLabel else { return false }
+        let buttonsWidth = buttons.reduce(CGFloat.zero) { $0 + ceil($1.width) + Self.buttonGap }
+        return width < 600 || fittedSize(whereLabel).width > width - 2 * Self.endPad - buttonsWidth - 16
+    }
+
     /// The height of the whole view (with the room of its shadow) at this card width.
     func height(forCardWidth width: CGFloat) -> CGFloat {
         let pad = isEnd ? Self.endPad : Self.padX
@@ -253,7 +263,7 @@ final class TourCardView: NSView {
         height += 6 + bodyField.height(forWidth: inner)
         if isEnd {
             height += 18 + 36
-            if whereLabel != nil, width < 600 { height += 10 + 18 }
+            if destinationBelowButtons(width) { height += 10 + 18 }
             height += 18
         } else {
             height += 16 + 30 + Self.padBottom
@@ -289,15 +299,14 @@ final class TourCardView: NSView {
             var x = left
             for button in buttons {
                 button.frame = CGRect(x: x, y: y, width: ceil(button.width), height: 36)
-                x = button.frame.maxX + 8
+                x = button.frame.maxX + Self.buttonGap
             }
             if let whereLabel {
                 let size = fittedSize(whereLabel)
-                if card.width >= 600 {
-                    let width = min(size.width, card.maxX - pad - x - 16)
-                    whereLabel.frame = CGRect(x: card.maxX - pad - width, y: y + (36 - size.height) / 2, width: max(0, width), height: size.height)
-                } else {
+                if destinationBelowButtons(card.width) {
                     whereLabel.frame = CGRect(x: left, y: y + 36 + 10, width: min(size.width, inner), height: size.height)
+                } else {
+                    whereLabel.frame = CGRect(x: card.maxX - pad - size.width, y: y + (36 - size.height) / 2, width: size.width, height: size.height)
                 }
             }
         } else {

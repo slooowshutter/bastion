@@ -196,9 +196,11 @@ public final class AppCommands: NSObject, NSMenuItemValidation {
     /// "Start your first agent" goes on in the app's window (`AppModel.startFirstAgent`).
     public func startTour(handOff: Bool) {
         let destination = TourDestination(model)
+        // A project awaiting its first workspace is a hint, never a destination for Start.
+        let line = destination?.line ?? TourDestination.reviewLine(model.getStarted)
         do {
             try TourPresenter.play(
-                over: model.host.window, style: style, destination: destination?.line, handOff: handOff
+                over: model.host.window, style: style, destination: line, handOff: handOff
             ) { [model] in model.startFirstAgent(at: destination) }
         } catch {
             NSLog("Bastion: the tour did not start: %@", "\(error)")
@@ -272,6 +274,11 @@ private struct TourDestination: Equatable {
         workspaceID = Data(workspace.workspaceID.utf8)
         workspaceCreated = workspace.createdMs
         line = TourText.destination(project: project.name, mac: Self.displayName(mac))
+    }
+
+    @MainActor static func reviewLine(_ setup: GetStartedController) -> String? {
+        guard let target = GetStartedFirstWorkspace(setup), target == setup.firstWorkspace else { return nil }
+        return TourText.reviewWorkspace(project: target.project.name, mac: displayName(target.mac))
     }
 
     /// Old records can have the network address as their display name.

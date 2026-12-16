@@ -21,7 +21,12 @@ public final class PaletteController: NSObject, NSTextFieldDelegate {
     var settingsGroups = SettingsPage.groups {
         didSet { pageModel = nil }
     }
-    var pageModel: SettingsModel?
+    var pageModel: SettingsModel? {
+        didSet {
+            // Retire the old store's live override before another page can replace it.
+            if oldValue !== pageModel, case .pick(let pick) = step, pick.previews { back() }
+        }
+    }
     /// Card A956. Opens the Settings window at a page for one of its rows (the page and the row's id). `nil`: the
     /// app's Settings window. A test records it instead, so no window comes on the screen.
     var openSettingsPage: (@MainActor (_ page: SettingsPageID, _ rowID: String) -> Void)?

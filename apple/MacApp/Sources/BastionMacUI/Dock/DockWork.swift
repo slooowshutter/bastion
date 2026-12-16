@@ -78,6 +78,7 @@ final class DockWorkShell: WorkShell {
         // Part 22, card A2205: the Sidebar shows the same marks.
         panel.sidebar.agentDots = dots
         panel.sidebar.retrying = retrying
+        panel.sidebar.checkAccountMenu()
         showCounts()
     }
 
@@ -135,6 +136,43 @@ final class DockWorkShell: WorkShell {
     static func usage(_ window: DockWindowController?) -> SidebarUsage? {
         guard let item = window?.statusBar?.items.first(where: { $0.id == .usage }), !item.text.isEmpty else { return nil }
         return SidebarUsage(text: item.text, tooltip: item.tooltip)
+    }
+
+    /// The switcher can outlive a Mac selection. Resolve its own window's active
+    /// host and the already loaded summary together while checking the menu.
+    static func accountUsage(for sidebar: SidebarView) -> [String] {
+        guard AppearanceSettings.current.layout == .notion, !sidebar.isHiddenOrHasHiddenAncestor,
+              let window = sidebar.window?.windowController as? DockWindowController,
+              let panel = window.workShell?.view.list as? WorkPanelView, panel.sidebar === sidebar, panel.layoutShown == .notion,
+              let board = window.dashboard, board.belongs(to: window), !board.model.isFixture,
+              let app = board.model.registeredApp(), window.work === app.work, app.work.isListOpen,
+              let id = sidebar.hostID, app.work.currentHostID == id, app.work.isConnected(id),
+              let mac = LiveMachineTarget.resolve(id, in: app), sidebar.workspaceConnection == ObjectIdentifier(mac.connection),
+              let host = app.hosts[id], host.state.epoch != nil,
+              let source = app.usage.verifiedSummary(for: id, on: mac.connection), source.limitsComplete else { return [] }
+        let matches = app.work.hosts().filter { $0.chip.id == id }
+        guard matches.count == 1, let shown = matches.first, shown.work == host.work,
+              shown.chip.name.utf8.elementsEqual(mac.record.name.utf8) else { return [] }
+        let owners = host.work.organizations
+        let now = app.usage.now()
+        let summary = app.usage.summary
+        let points = Dictionary(grouping: summary.points, by: \.account)
+        return UsagePageData.accounts(of: app).compactMap { account in
+            let name = account.name
+            guard name != id, name != mac.welcome, !name.contains("@"), UUID(uuidString: name) == nil, !ToolCallText.sensitive(name),
+                  let owner = OrganizationAccounts.claudeOwner(of: name, in: owners),
+                  owner.name.utf8.elementsEqual(account.organization.utf8),
+                  !owners.contains(where: {
+                      $0.organizationID != owner.organizationID && ChatAccounts.names(of: $0.accounts).contains(name)
+                  }),
+                  summary.names[owner.organizationID]?.utf8.elementsEqual(owner.name.utf8) == true,
+                  sidebar.sections.contains(where: { $0.id == owner.organizationID && $0.name.utf8.elementsEqual(owner.name.utf8) }),
+                  let samples = points[name],
+                  let reading = AppStatusState.Usage.latest(UsageSummary.session, account: name, points: samples,
+                                                          interval: source.interval, now: now),
+                  reading.tsMs >= owner.createdMs, let used = reading.usedPercent else { return nil }
+            return "\(ChatAccounts.label(name)) · \(Int(used.rounded()))% used"
+        }
     }
 
     private func retryingWorkspaces() -> Set<String> {

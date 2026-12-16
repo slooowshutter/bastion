@@ -65,6 +65,7 @@ struct DashboardAgentsPage: View {
 
     var body: some View {
         let state = link.visible(in: model.state)
+        let ordered = AgentsData.forTree(state, keeping: leadOrder)
         let front = link.front(in: state)
         let visit = link.projectVisit
         GeometryReader { proxy in
@@ -73,14 +74,14 @@ struct DashboardAgentsPage: View {
             ScrollViewReader { scroller in
                 ScrollView {
                     VStack(alignment: .leading, spacing: DashboardMetrics.gap) {
-                        AgentsHead(model: model, link: link, state: state) { choose($0, visit: visit) }
+                        AgentsHead(model: model, link: link, state: model.layout() == .notion ? ordered : state) { choose($0, visit: visit) }
                         if !stacked, front != nil || link.showsChief {
                             HStack(alignment: .top, spacing: DashboardMetrics.gap) {
-                                tree(front, in: state)
+                                tree(front, in: ordered)
                                 side(front, in: state, visible: visible).frame(width: DashboardAgentsMetrics.side)
                             }
                         } else {
-                            tree(front, in: state)
+                            tree(front, in: ordered)
                             side(front, in: state, visible: visible).id(AgentsID.monitor)
                         }
                     }
@@ -169,7 +170,7 @@ struct DashboardAgentsPage: View {
 
     private func leads(_ front: DashboardAgent?, in state: DashboardState, visit: UUID) -> some View {
         AgentsTree(
-            model: model, link: link, state: AgentsData.forTree(state, keeping: leadOrder), front: front?.id,
+            model: model, link: link, state: state, front: front?.id,
             folded: folded ?? AgentsData.foldedAtFirst(model.state),
             select: { choose($0, visit: visit) },
             fold: { id in

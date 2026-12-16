@@ -146,6 +146,8 @@ final class AgentLoadsState: ObservableObject {
     private var sent = 0
     private var taken = 0
     private var readingNumber: Int?
+    /// A copy belongs to one displayed inventory, even if the same keys appear again.
+    private var copies: [String: UUID] = [:]
     private var signIns = 0
     private var catcher: OAuthCatcher?
 
@@ -169,6 +171,7 @@ final class AgentLoadsState: ObservableObject {
         guard let app else { return }
         let now = hostID.flatMap { Self.choices(app, hostID: $0) }
         let wasConnected = choices?.connected ?? false
+        if wasConnected, now?.connected != true { endCopies() }
         if now != choices { choices = now }
         guard let now else {
             if keys != nil { reset(to: nil) }
@@ -230,6 +233,7 @@ final class AgentLoadsState: ObservableObject {
         readingNumber = nil
         readError = ""
         busy = [:]
+        copies.removeAll()
         rowErrors = [:]
         openParts = []
         readIfShown()
@@ -250,6 +254,7 @@ final class AgentLoadsState: ObservableObject {
 
     func disappeared() {
         shown = false
+        endCopies()
     }
 
     private func readIfShown() {
@@ -303,10 +308,28 @@ final class AgentLoadsState: ObservableObject {
     private func take(_ inventory: BNAgentInventory, number: Int) {
         guard number >= taken else { return }
         taken = number
+        endCopies()
         self.inventory = inventory
     }
 
     // MARK: The actions of the rows
+
+    private func endCopies() {
+        for row in copies.keys { busy[row] = nil }
+        copies.removeAll()
+    }
+
+    private func copyIndex(_ name: String, for keys: AgentInventoryKeys) -> Int? {
+        guard let inventory, !name.isEmpty,
+              inventory.agent.utf8.elementsEqual((keys.agent.isEmpty ? "claude" : keys.agent).utf8),
+              keys.account.isEmpty || inventory.account.utf8.elementsEqual(keys.account.utf8),
+              inventory.workspaceID.utf8.elementsEqual(keys.workspaceID.utf8) else { return nil }
+        // SwiftUI keys can coincide for canonically equivalent spellings. The host compares exact names.
+        let matches = inventory.servers.indices.filter { inventory.servers[$0].name == name }
+        guard matches.count == 1, let index = matches.first,
+              inventory.servers[index].name.utf8.elementsEqual(name.utf8) else { return nil }
+        return index
+    }
 
     /// The row of an action: "server:<name>" or "plugin:<id>".
     static func row(of action: BNAgentInventoryAction.OneOf_Action) -> String {
@@ -339,22 +362,48 @@ final class AgentLoadsState: ObservableObject {
     /// synced plugins"). Each reply is taken as it comes; the rest stops when the keys change.
     func perform(_ actions: [BNAgentInventoryAction.OneOf_Action], shown: Keys) {
         guard shown == keys, let connection = app?.chat.connection(shown.hostID) else { return }
-        let actions = actions.filter { busy[Self.row(of: $0)] == nil && !Self.isSigningIn(Self.row(of: $0), signIn) }
-        guard !actions.isEmpty else { return }
+        let batch = UUID()
+        var pending: [BNAgentInventoryAction.OneOf_Action] = []
         for action in actions {
-            busy[Self.row(of: action)] = Self.busyText(of: action)
-            rowErrors[Self.row(of: action)] = nil
+            let row = Self.row(of: action)
+            guard busy[row] == nil, !Self.isSigningIn(row, signIn) else { continue }
+            if case .giveToEveryAgent(let name) = action {
+                guard self.shown, choices?.connected == true else { continue }
+                guard copyIndex(name, for: shown.inventory) != nil else {
+                    rowErrors[row] = "Bastion could not identify this server. Refresh to check."
+                    continue
+                }
+                copies[row] = batch
+            }
+            busy[row] = Self.busyText(of: action)
+            rowErrors[row] = nil
+            pending.append(action)
         }
-        Task { [weak self] in
-            for action in actions {
+        guard !pending.isEmpty else { return }
+        Task { [weak self, pending] in
+            for action in pending {
                 guard let self, self.keys == shown else { return }
+                let row = Self.row(of: action)
+                @MainActor func current() -> Bool {
+                    guard case .giveToEveryAgent = action else { return true }
+                    guard self.copies[row] == batch else { return false }
+                    return self.app?.chat.connection(shown.hostID) === connection
+                }
+                defer {
+                    if self.copies[row] == batch {
+                        self.copies[row] = nil
+                        if self.busy[row] != nil { self.busy[row] = nil }
+                    }
+                }
+                guard current() else { continue }
                 self.sent += 1
                 let number = self.sent
-                let row = Self.row(of: action)
                 do {
                     let reply = try await connection.agentInventoryAction(shown.inventory, action)
-                    self.done(reply, row: row, shown: shown, number: number)
+                    guard current() else { continue }
+                    self.done(reply, row: row, action: action, shown: shown, number: number)
                 } catch {
+                    guard current() else { continue }
                     self.failed(error, row: row, action: action, shown: shown)
                 }
             }
@@ -365,7 +414,7 @@ final class AgentLoadsState: ObservableObject {
         signIn.map { "server:\($0.server)" == row } ?? false
     }
 
-    private func done(_ reply: AgentInventoryReply, row: String, shown: Keys, number: Int) {
+    private func done(_ reply: AgentInventoryReply, row: String, action: BNAgentInventoryAction.OneOf_Action, shown: Keys, number: Int) {
         guard shown == keys else { return }
         busy[row] = nil
         switch reply {
@@ -373,11 +422,8 @@ final class AgentLoadsState: ObservableObject {
             take(inventory, number: number)
         case .server:
             // Given to every agent: the server is in Bastion's list now (its row comes with the host's stream).
-            guard var inventory, let name = row.split(separator: ":", maxSplits: 1).last.map(String.init),
-                let at = inventory.servers.firstIndex(where: { $0.name == name })
-            else { return }
-            inventory.servers[at].inBastion = true
-            self.inventory = inventory
+            guard case .giveToEveryAgent(let name) = action, let at = copyIndex(name, for: shown.inventory) else { return }
+            inventory?.servers[at].inBastion = true
         case .signIn:
             agentLoadsLogger.error("agent_inventory_action answered a sign-in for \(row, privacy: .private)")
         }
@@ -385,8 +431,14 @@ final class AgentLoadsState: ObservableObject {
 
     private func failed(_ error: any Error, row: String, action: BNAgentInventoryAction.OneOf_Action, shown: Keys) {
         let text = AppModel.text(of: error)
+        let details: (row: String, cause: String)
+        if case .giveToEveryAgent = action {
+            details = ("server", "could not confirm a server copy")
+        } else {
+            details = (row, text)
+        }
         agentLoadsLogger.error(
-            "agent_inventory_action \(Self.busyText(of: action), privacy: .public) on \(row, privacy: .private) failed: \(text, privacy: .private)")
+            "agent_inventory_action \(Self.busyText(of: action), privacy: .public) on \(details.row, privacy: .private) failed: \(details.cause, privacy: .private)")
         guard shown == keys else { return }
         busy[row] = nil
         rowErrors[row] = text
@@ -549,6 +601,7 @@ final class AgentLoadsState: ObservableObject {
 
     /// The Settings window closes: a sign-in stops and the pasted address goes (card A948b's rule for typed secrets).
     func windowWillClose() {
+        endCopies()
         stopSignIn()
     }
 

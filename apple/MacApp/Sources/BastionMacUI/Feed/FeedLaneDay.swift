@@ -20,18 +20,47 @@ import SwiftUI
         return request.since
     }
 
-    /// The Feed only holds current requests. Every known wait ends at
-    /// the same instant, so their union begins at the earliest start.
-    static func waiting(on date: Date?, in days: [WorkspaceFeed.Day], now: Date, calendar: Calendar) -> UInt64? {
-        guard let date, let interval = calendar.dateInterval(of: .day, for: date) else { return nil }
-        let end = WorkspaceStages.ms(min(now, interval.end))
-        var earliest = end
-        for day in days where day.id != nil {
-            for event in day.events where event.pending && event.filter == .agents {
-                if let since = Self.start(event) { earliest = min(earliest, since) }
+    /// Current requests all end at the same instant. The longest clipped
+    /// span is their union, even if they started on different days.
+    struct Waits {
+        private var spans = [String: (shown: ShownChat, span: Range<UInt64>)]()
+
+        var duration: UInt64? {
+            spans.values.map { $0.span.upperBound - $0.span.lowerBound }.max()
+        }
+
+        @MainActor init(on date: Date?, in days: [WorkspaceFeed.Day], now: Date, calendar: Calendar, filter: WorkspaceFeed.Filter) {
+            guard filter == .all || filter == .agents, let date,
+                  let interval = calendar.dateInterval(of: .day, for: date) else { return }
+            let start = WorkspaceStages.ms(interval.start)
+            let end = WorkspaceStages.ms(min(now, interval.end))
+            guard start < end else { return }
+            for day in days where day.id != nil {
+                for event in day.events where event.pending && event.filter == .agents {
+                    guard let since = FeedLaneDay.start(event), since < end, let id = event.chatID,
+                          let target = event.request?.target, target.shown.chatID.utf8.elementsEqual(id.utf8) else { continue }
+                    let clipped = max(start, since)
+                    let first = min(spans[id]?.span.lowerBound ?? clipped, clipped)
+                    spans[id] = (target.shown, first..<end)
+                }
             }
         }
-        let start = max(WorkspaceStages.ms(interval.start), earliest)
-        return start < end ? end - start : nil
+
+        /// A wait from a previous day can continue on a visible chat lane.
+        /// Never add a row, mark or answer link for it on the new day.
+        @MainActor func visible(in lanes: [WorkspaceFeed.Lane]) -> [String: Range<UInt64>] {
+            var bars = [String: Range<UInt64>]()
+            for lane in lanes {
+                guard let id = lane.id, let wait = spans[id], wait.shown.chatID.utf8.elementsEqual(id.utf8),
+                      let agent = lane.events.lazy.compactMap({ $0.agent }).first,
+                      agent.status == .needsYou, AgentsLink.shown(agent) == wait.shown else { continue }
+                bars[id] = wait.span
+            }
+            return bars
+        }
+    }
+
+    static func waiting(on date: Date?, in days: [WorkspaceFeed.Day], now: Date, calendar: Calendar) -> UInt64? {
+        Waits(on: date, in: days, now: now, calendar: calendar, filter: .all).duration
     }
 }

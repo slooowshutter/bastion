@@ -62,6 +62,34 @@ final class DashboardMachineSleep: ObservableObject {
         generation = nil
     }
 
+    struct Disk: Equatable {
+        let free: Int64
+        let total: Int64
+        let measured: Date
+
+        init?(_ report: BNMachineHealth) {
+            guard report.nowMs > 0, report.diskTotalBytes > 0, report.diskFreeBytes <= report.diskTotalBytes,
+                  let total = Int64(exactly: report.diskTotalBytes), let free = Int64(exactly: report.diskFreeBytes)
+            else { return nil }
+            let time = Date(timeIntervalSince1970: Double(report.nowMs) / 1_000)
+            guard time < .distantFuture else { return nil }
+            self.free = free
+            self.total = total
+            measured = time
+        }
+
+        var space: String {
+            let available = ByteCountFormatter.string(fromByteCount: free, countStyle: .file)
+            let capacity = ByteCountFormatter.string(fromByteCount: total, countStyle: .file)
+            return "\(available) of \(capacity) free"
+        }
+    }
+
+    var disk: Disk? {
+        guard let health, current != nil, phase == .ready || phase == .saved else { return nil }
+        return Disk(health)
+    }
+
     var status: MachineSleepStatus? {
         guard let health, current != nil else { return nil }
         return MachineSleepStatus(health, running: running)
@@ -160,6 +188,11 @@ final class DashboardMachineSleep: ObservableObject {
             sleep.awakeHeld = report.awakeHeld
             sleep.comeBack = report.comeBack.filter { $0.id == "sleep" }.map { row in
                 .with { $0.id = row.id; $0.state = row.state; $0.good = row.good }
+            }
+            if source is DashboardMachinesSource, Disk(report) != nil {
+                sleep.nowMs = report.nowMs
+                sleep.diskFreeBytes = report.diskFreeBytes
+                sleep.diskTotalBytes = report.diskTotalBytes
             }
             health = sleep
             generation = live

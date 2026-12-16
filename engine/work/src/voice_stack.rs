@@ -84,13 +84,18 @@ pub(crate) fn read_settings(file: &Path) -> AgentSettings {
     }
 }
 
-/// Writes the settings of part 23.
-pub(crate) fn write_settings(file: &Path, settings: &AgentSettings) -> Result<(), EngineError> {
-    if settings.prompt.len() > VOICE_PROMPT_MAX_BYTES {
+fn check_prompt(prompt: &str) -> Result<(), EngineError> {
+    if prompt.len() > VOICE_PROMPT_MAX_BYTES {
         return Err(EngineError::invalid(format!(
             "the prompt must be at most {VOICE_PROMPT_MAX_BYTES} bytes"
         )));
     }
+    Ok(())
+}
+
+/// Writes the settings of part 23.
+pub(crate) fn write_settings(file: &Path, settings: &AgentSettings) -> Result<(), EngineError> {
+    check_prompt(&settings.prompt)?;
     let text = serde_json::to_vec_pretty(settings).map_err(|error| EngineError::internal("the settings of the voice agent", error))?;
     crate::helpers::write_atomic(file, 0o600, &text)
         .map_err(|error| EngineError::internal(&format!("cannot write {}", file.display()), error))
@@ -225,12 +230,17 @@ impl Engine {
     }
 
     /// `read_voice_agent` (CONTRACTS-23.md 1.1), probing installed CLI brains.
-    pub(crate) async fn voice_agent_async(&self) -> pb::VoiceAgent {
+    pub(crate) async fn voice_agent_async(&self) -> Result<pb::VoiceAgent, EngineError> {
         let agents = self.agent_brains().await;
-        self.voice_agent_with(&agents)
+        self.store_blocking(move |engine| Ok(engine.voice_agent_with(&agents))).await
     }
 
     pub(crate) fn voice_agent_with(&self, agents: &AgentBrains) -> pb::VoiceAgent {
+        let _guard = crate::helpers::lock(&self.inner.voice_agent_lock);
+        self.voice_agent_locked(agents)
+    }
+
+    fn voice_agent_locked(&self, agents: &AgentBrains) -> pb::VoiceAgent {
         let settings = self.voice_agent_settings();
         let now = self.voice_providers_now();
         let ears_choices = voice_providers::ears_choices(&now);
@@ -298,10 +308,12 @@ impl Engine {
         } else {
             self.cached_agent_brains()
         };
-        self.set_voice_agent_with(set, &agents)
+        self.store_blocking(move |engine| engine.set_voice_agent_with(set, &agents)).await
     }
 
     fn set_voice_agent_with(&self, set: pb::SetVoiceAgent, agents: &AgentBrains) -> Result<pb::VoiceAgent, EngineError> {
+        let _guard = crate::helpers::lock(&self.inner.voice_agent_lock);
+        let edit_agent = set.ears.is_some() || set.brain.is_some() || set.prompt.is_some();
         let mut settings = self.voice_agent_settings();
         let now = self.voice_providers_now();
         if let Some(ears) = set.ears {
@@ -331,10 +343,16 @@ impl Engine {
             if !dictation.is_empty() && !voice_providers::dictation_choices(&now).iter().any(|choice| choice.id == dictation) {
                 return Err(EngineError::invalid("No provider with a key gives this dictation."));
             }
+            // A rejected prompt must leave the separate dictation file alone.
+            if edit_agent {
+                check_prompt(&settings.prompt)?;
+            }
             write_dictation(&self.paths().dictation_file(), &DictationSettings { dictation })?;
         }
-        write_settings(&self.paths().voice_agent_file(), &settings)?;
-        Ok(self.voice_agent_with(agents))
+        if edit_agent {
+            write_settings(&self.paths().voice_agent_file(), &settings)?;
+        }
+        Ok(self.voice_agent_locked(agents))
     }
 
     /// Bastion's own agent talks when a provider gives it ears; else the
@@ -345,8 +363,8 @@ impl Engine {
 
     /// What a part of Bastion's own agent needs (`LocalAgent::start`).
     pub(crate) async fn local_setup(&self, voice_id: &str, opening: &str, resume: &str) -> Result<(LocalSetup, Keys, Keys), EngineError> {
-        let settings = self.voice_agent_settings();
-        let now = self.voice_providers_now();
+        let engine = self.clone();
+        let (settings, now) = crate::helpers::blocking(move || Ok((engine.voice_agent_settings(), engine.voice_providers_now()))).await?;
         let azure = now
             .azure
             .clone()
@@ -372,7 +390,7 @@ impl Engine {
         let mut brain = self.build_brain_setup(&brain_id, &now, &agents).await?;
         let engine = self.clone();
         let voice_copy = voice.clone();
-        let (ears_keys, voice_keys, chat_keys) = crate::helpers::blocking(move || {
+        let (ears_keys, voice_keys, chat_keys, folder) = crate::helpers::blocking(move || {
             let chat_keys = match brain_id.split_once(':') {
                 Some((provider @ (AZURE | OPENROUTER_ID), _)) => Keys::for_provider(&engine, &now, provider)?,
                 _ => Keys::default(),
@@ -381,6 +399,7 @@ impl Engine {
                 Keys::for_provider(&engine, &now, AZURE)?,
                 Keys::for_voice(&engine, &now, &voice_copy)?,
                 chat_keys,
+                engine.tmp_folder()?,
             ))
         })
         .await?;
@@ -396,7 +415,7 @@ impl Engine {
                 ears,
                 brain,
                 voice,
-                folder: Scratch(self.tmp_folder()?.join(format!("voice-brain-{}", new_id()))),
+                folder: Scratch(folder.join(format!("voice-brain-{}", new_id()))),
                 system: system_prompt(&settings.prompt, resume, opening),
                 opening: opening.to_string(),
                 tools: tools(),
@@ -664,6 +683,70 @@ fn pick_codex_low_effort(agents: &AgentBrains, model: &str) -> String {
 mod tests {
     use super::*;
 
+    #[tokio::test]
+    async fn e4391_dictation_alone_never_creates_or_replaces_the_agent_file() -> Result<(), Box<dyn std::error::Error>> {
+        use std::os::unix::fs::MetadataExt;
+
+        let (_dir, engine) = test_engine().await;
+        let file = engine.paths().voice_agent_file();
+        let reset = pb::SetVoiceAgent {
+            dictation: Some(String::new()),
+            ..Default::default()
+        };
+        engine.set_voice_agent_async(reset.clone()).await?;
+        assert!(tokio::fs::try_exists(engine.paths().dictation_file()).await?);
+        assert!(!tokio::fs::try_exists(&file).await?);
+
+        let original = br#"{"prompt":"Speak slowly."}"#;
+        tokio::fs::write(&file, original).await?;
+        let before = tokio::fs::metadata(&file).await?;
+        assert_eq!(engine.set_voice_agent_async(reset).await?.prompt, "Speak slowly.");
+        assert_eq!(tokio::fs::metadata(&file).await?.ino(), before.ino());
+        assert_eq!(tokio::fs::read(file).await?, original);
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn e4391_a_refused_edit_leaves_the_dictation_choice_and_agent_untouched() -> Result<(), Box<dyn std::error::Error>> {
+        let (_dir, engine) = test_engine().await;
+        let file = engine.paths().dictation_file();
+        let original = br#"{"dictation":"previous"}"#;
+        tokio::fs::write(&file, original).await?;
+        let mut set = pb::SetVoiceAgent {
+            prompt: Some("x".repeat(VOICE_PROMPT_MAX_BYTES + 1)),
+            dictation: Some("unknown".into()),
+            ..Default::default()
+        };
+        let refused = engine.set_voice_agent_async(set.clone()).await;
+        assert!(refused.is_err_and(|error| error.code == ErrorCode::InvalidArgument && error.message.contains("dictation")));
+        set.dictation = Some(String::new());
+        let refused = engine.set_voice_agent_async(set).await;
+        assert!(refused.is_err_and(|error| error.code == ErrorCode::InvalidArgument && error.message.contains("prompt")));
+        assert_eq!(tokio::fs::read(file).await?, original);
+        assert!(!tokio::fs::try_exists(engine.paths().voice_agent_file()).await?);
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn e4391_concurrent_prompt_and_brain_edits_keep_both_choices() -> Result<(), Box<dyn std::error::Error>> {
+        let (_dir, engine) = test_engine().await;
+        let prompt = pb::SetVoiceAgent {
+            prompt: Some("Use short sentences.".into()),
+            ..Default::default()
+        };
+        let brain = pb::SetVoiceAgent {
+            brain: Some("claude-sonnet-5-5".into()),
+            ..Default::default()
+        };
+        let (left, right) = tokio::join!(engine.set_voice_agent_async(prompt), engine.set_voice_agent_async(brain));
+        let (left, right) = (left?, right?);
+        let saved = engine.store_blocking(|engine| Ok(engine.voice_agent())).await?;
+        assert_eq!(saved.prompt, "Use short sentences.");
+        assert_eq!(saved.brain, "claude-sonnet-5-5");
+        assert!(left == saved || right == saved);
+        Ok(())
+    }
+
     #[test]
     fn e2304_the_tools_of_agent_json_and_end_call_are_served() {
         let names: Vec<String> = tools().into_iter().map(|tool| tool.name).collect();
@@ -880,5 +963,79 @@ mod tests {
         assert_eq!(title, "Voice Brain Test");
         assert_eq!(summary, "Rotated cleanly.");
         assert_eq!(engine.host_accounts(AgentKind::Claude), ["b", "a"]);
+    }
+
+    #[tokio::test]
+    async fn e4274_async_voice_choices_keep_the_last_valid_settings_without_a_provider() -> Result<(), Box<dyn std::error::Error>> {
+        let (_dir, engine) = test_engine().await;
+        let initial = engine.voice_agent_async().await?;
+        assert!(initial.ears.is_empty() && initial.ears_choices.is_empty());
+        assert_eq!(initial.problem, NO_EARS);
+        let saved = engine
+            .set_voice_agent_async(pb::SetVoiceAgent {
+                prompt: Some("Read the current project name.".into()),
+                ..Default::default()
+            })
+            .await?;
+        assert_eq!(saved.prompt, "Read the current project name.");
+        assert_eq!(saved.ears_choices, initial.ears_choices);
+        let refused = engine
+            .set_voice_agent_async(pb::SetVoiceAgent {
+                ears: Some("unavailable".into()),
+                prompt: Some("Do not save this.".into()),
+                ..Default::default()
+            })
+            .await;
+        assert!(refused.is_err_and(|error| error.code == ErrorCode::InvalidArgument));
+        assert_eq!(engine.voice_agent_async().await?, saved);
+        Ok(())
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn e4271_only_a_readable_or_absent_provider_file_can_enable_legacy_speech() -> Result<(), Box<dyn std::error::Error>> {
+        let (_dir, engine) = test_engine().await;
+        engine
+            .set_vault_key(pb::SetVaultKey {
+                name: voice_providers::LEGACY_AZURE_KEY.into(),
+                value: format!("area1:{}", new_id()),
+                ..Default::default()
+            })
+            .await?;
+        let caller = bastion_term::registry::Caller {
+            local: true,
+            ..Default::default()
+        };
+        let voice = pb::SetVoiceKey {
+            api_key: new_id(),
+            agent_id: new_id(),
+        };
+        engine.set_voice_key(voice.clone(), &caller).await?;
+        let check = |legacy: bool| {
+            let engine = engine.clone();
+            let expected = voice.api_key.clone();
+            crate::helpers::blocking(move || {
+                let now = engine.voice_providers_now();
+                assert_eq!(now.azure.is_some(), legacy);
+                assert!(now.elevenlabs.as_ref() == Some(&expected));
+                Ok(())
+            })
+        };
+        let file = engine.paths().voice_providers_file();
+        check(true).await?;
+        tokio::fs::write(&file, br#"{"legacy_off":true}"#).await?;
+        check(false).await?;
+
+        let broken = br#"{"legacy_off":"#;
+        tokio::fs::write(&file, broken).await?;
+        check(false).await?;
+        assert!(tokio::fs::read(&file).await?.as_slice() == broken);
+        tokio::fs::remove_file(&file).await?;
+        tokio::fs::create_dir(&file).await?;
+        check(false).await?;
+        tokio::fs::remove_dir(&file).await?;
+
+        tokio::fs::write(&file, b"{}").await?;
+        check(true).await?;
+        Ok(())
     }
 }

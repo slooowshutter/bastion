@@ -138,8 +138,8 @@ struct PhoneTodaySection: View {
             : AnyLayout(HStackLayout(alignment: .top, spacing: H.gap))
         let tokens = totals.tokens.map { $0.formatted() + " reported tokens" } ?? "Tokens not reported"
         return layout {
-            tile("Agent time", ChatRows.duration(totals.durationMs), tokens, id: "time")
-            tile("Reported spend", totals.spendText, compare ? totals.comparison : nil, id: "spend")
+            tile("Agent time", totals.timeText, totals.partialTime ? "Partial time · " + tokens : tokens, id: "time")
+            tile("Reported spend", totals.spendText, totals.partialSpend ? "Partial cost report" : (compare ? totals.comparison : nil), id: "spend")
         }
     }
 

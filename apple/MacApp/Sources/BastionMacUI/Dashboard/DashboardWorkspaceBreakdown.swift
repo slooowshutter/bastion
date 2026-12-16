@@ -11,6 +11,8 @@ struct DashboardWorkspaceBreakdown: View {
     private let reader: ScrollViewProxy
     @Binding private var measure: WorkspaceBreakdown.Measure?
     @State private var expanded: String?
+    @State private var activity: [String: WorkspaceUsageActivity] = [:]
+    @Environment(\.accessibilityReduceMotion) private var reduced
     @State private var reveal: String?
     @FocusState private var focused: String?
     @AccessibilityFocusState private var spoken: String?
@@ -43,13 +45,21 @@ struct DashboardWorkspaceBreakdown: View {
             .accessibilityIdentifier("usage.workspace.explore")
             if let measure {
                 let titles = usage.workspaceModelTitles(in: request)
-                heading(measure)
+                let current = activity.filter { id, _ in
+                    guard let label = labels[id], label.opens, label.hostID == request.host else { return false }
+                    return titles[id]?.utf8.elementsEqual(label.title.utf8) == true
+                }
+                heading(measure, live: current.values.contains { $0.running > 0 })
+                    .onChange(of: request, initial: true) { refreshActivity() }
+                    .onReceive(usage.turnsChanged) { refreshActivity() }
+                    .onDisappear { activity = [:] }
                 totals
                 LazyVStack(spacing: 6) {
                     ForEach(report.rows(by: measure)) { row in
                         if let label = labels[row.id] {
                             let verified = label.opens && label.hostID == request.host && titles[row.id] == label.title
-                            step(row, label: label, measure: measure, model: verified ? row.modelSummary : nil)
+                            step(row, label: label, measure: measure, model: verified ? row.modelSummary : nil,
+                                 signal: current[row.id])
                                 .id("usage.workspace.step.\(row.id)")
                         }
                     }
@@ -60,8 +70,22 @@ struct DashboardWorkspaceBreakdown: View {
         .foregroundStyle(look.body)
     }
 
-    private func heading(_ mode: WorkspaceBreakdown.Measure) -> some View {
-        let period = Text(verbatim: request.period.rawValue).fixedSize()
+    private func refreshActivity() {
+        let next = usage.workspaceActivity(in: request)
+        if activity != next { activity = next }
+    }
+
+    private func heading(_ mode: WorkspaceBreakdown.Measure, live: Bool) -> some View {
+        let period = HStack {
+            Text(verbatim: request.period.rawValue).fixedSize()
+            if live {
+                Text("Live activity")
+                    .font(look.ui(DashboardMetrics.badgeFont, .medium))
+                    .foregroundStyle(look.accent)
+                    .accessibilityIdentifier("usage.workspace.live")
+            }
+        }
+        .fixedSize()
         let picker = NotionSegmented(
             "Workspace measure", options: WorkspaceBreakdown.Measure.allCases.map { .init($0, $0.rawValue) },
             value: mode, onChange: { if request == usage.workspaceRequest { measure = $0 } })
@@ -103,7 +127,7 @@ struct DashboardWorkspaceBreakdown: View {
     }
 
     private func step(_ row: WorkspaceBreakdown.Row, label: DashboardUsageShare, measure: WorkspaceBreakdown.Measure,
-                      model: String?) -> some View {
+                      model: String?, signal: WorkspaceUsageActivity?) -> some View {
         let open = expanded == row.id
         return VStack(alignment: .leading, spacing: 6) {
             Button {
@@ -124,10 +148,11 @@ struct DashboardWorkspaceBreakdown: View {
                         Image(systemName: open ? "chevron.down" : "chevron.right").accessibilityHidden(true)
                     }
                     .foregroundStyle(look.strong)
+                    if let signal { currentChats(signal) }
                     if let model {
                         Text(verbatim: model).multilineTextAlignment(.leading)
                     }
-                    Text(verbatim: "Cost \(cost(row.cost)) · Tokens \(UsageBoard.tokensText(row.tokens)) · \(ChatRows.duration(row.durationMs))")
+                    Text(verbatim: "Cost \(cost(row.cost)) · Tokens \(UsageBoard.tokensText(row.tokens)) · \(WorkspaceBreakdown.groupedDuration(row.durationMs, exact: false) ?? "Duration unavailable")")
                         .monospacedDigit().multilineTextAlignment(.leading)
                     split(input: row.input, output: row.output)
                     bar(row, measure: measure)
@@ -177,6 +202,26 @@ struct DashboardWorkspaceBreakdown: View {
             focused = row.id
             return .handled
         }
+    }
+
+    private func currentChats(_ signal: WorkspaceUsageActivity) -> some View {
+        var facts: [String] = []
+        if signal.running > 0 { facts.append("\(signal.running) running") }
+        if signal.failed > 0 { facts.append("\(signal.failed) with a failed last turn") }
+        return HStack {
+            if signal.running > 0 {
+                if reduced || !Motion.moves {
+                    Image(systemName: "play.circle").foregroundStyle(look.accent).accessibilityHidden(true)
+                } else {
+                    ProgressView().controlSize(.mini).accessibilityHidden(true)
+                }
+            }
+            if signal.failed > 0 {
+                Image(systemName: "exclamationmark.triangle").foregroundStyle(look.amber).accessibilityHidden(true)
+            }
+            Text(verbatim: "Chats now · " + facts.joined(separator: " · ")).multilineTextAlignment(.leading)
+        }
+        .font(look.ui(DashboardMetrics.smallFont))
     }
 
     private func cost(_ amount: Double?) -> String {

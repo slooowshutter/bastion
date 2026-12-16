@@ -182,6 +182,8 @@ pub(crate) struct Inner {
     pub(crate) machine: crate::machine::Machine,
     /// Cached model lists for Codex / OpenCode / Antigravity voice brains.
     pub(crate) voice_agents: crate::voice_providers::AgentBrainCache,
+    /// A voice-agent edit can touch both the agent and dictation files.
+    pub(crate) voice_agent_lock: Mutex<()>,
     pub(crate) speech_voices: Mutex<Option<crate::voice::SpeechVoices>>,
     /// Part 30: the events of Chief's cards, the lines that wait for each
     /// thread, and what each card keeps (CONTRACTS-30.md, `chief/`).
@@ -550,6 +552,7 @@ impl Engine {
                 progress: Default::default(),
                 machine: Default::default(),
                 voice_agents: Default::default(),
+                voice_agent_lock: Mutex::new(()),
                 speech_voices: Mutex::new(None),
                 chief: Default::default(),
             }),
@@ -1298,6 +1301,10 @@ impl Engine {
                 .store_blocking(move |engine| engine.read_recent_tools(target))
                 .await
                 .map(Outcome::RecentTools),
+            Body::ReadRecentTurns(target) => self
+                .store_blocking(move |engine| engine.read_recent_turns(target))
+                .await
+                .map(Outcome::RecentTurns),
             Body::ReadChatPreview(target) => self
                 .store_blocking(move |engine| engine.read_chat_preview(target))
                 .await
@@ -1480,9 +1487,12 @@ impl Engine {
             // Part 11 (CONTRACTS-11.md section 5), card E1101: `talk.rs` and `voice.rs`.
             Body::ListTalks(_) => self.store_blocking(Engine::list_talks).await.map(Outcome::Talks),
             Body::ReadTalk(read) => self.read_talk(&read.talk_id).map(Outcome::Talk),
-            Body::ReadVoiceSettings(_) => self.voice_settings().map(Outcome::VoiceSettings),
-            Body::SetVoiceSettings(set) => self.set_voice_settings(set).map(Outcome::VoiceSettings),
-            Body::ReadVoiceAgent(_) => Ok(Outcome::VoiceAgent(self.voice_agent_async().await)),
+            Body::ReadVoiceSettings(_) => self.store_blocking(Engine::voice_settings).await.map(Outcome::VoiceSettings),
+            Body::SetVoiceSettings(set) => self
+                .store_blocking(move |engine| engine.set_voice_settings(set))
+                .await
+                .map(Outcome::VoiceSettings),
+            Body::ReadVoiceAgent(_) => self.voice_agent_async().await.map(Outcome::VoiceAgent),
             Body::SetVoiceAgent(set) => self.set_voice_agent_async(set).await.map(Outcome::VoiceAgent),
             Body::ListVoiceProviders(_) => self.list_voice_providers().await.map(Outcome::VoiceProviders),
             Body::SetVoiceProvider(set) => self.set_voice_provider(set).await.map(Outcome::VoiceProviders),
@@ -2199,6 +2209,7 @@ impl Engine {
                 | Body::ReadHabitActivity(_)
                 | Body::ReadTurnPreview(_)
                 | Body::ReadRecentTools(_)
+                | Body::ReadRecentTurns(_)
                 | Body::ReadChatPreview(_)
                 | Body::ReadWorkspaceArtifact(_)
                 | Body::PreparePullMerge(_)

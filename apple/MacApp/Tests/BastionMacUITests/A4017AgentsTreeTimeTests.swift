@@ -106,6 +106,12 @@ private struct TreeClock17 {
         }
         try #require(scene.elapsed(clock.lead) == "Turn started 1m 30s ago · Includes waits")
         try #require(scene.elapsed(clock.helper) == "Turn started 1m 5s ago · Includes waits")
+        try await a923Until("the Calendar project icon lookup") {
+            requests.value.contains { command in
+                if case .listProjectIcons = command.body { return true }
+                return false
+            }
+        }
         let watches = app.chat.followedChats
         let sent = requests.value.count
         try await test(scene)

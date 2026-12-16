@@ -640,7 +640,7 @@ struct DashboardUsageDetails: View {
             Divider()
             line("Turns", row.turns.formatted())
             line("Shared turns", row.sharedTurns.formatted())
-            line("Duration", ChatRows.duration(row.durationMs))
+            line("Duration", WorkspaceBreakdown.groupedDuration(row.durationMs, exact: false) ?? "Not reported")
             line("Reported cost", row.reportedCost.map(WorkspaceSpend.reportedDollars) ?? "Not available")
         }
         .font(look.ui(DashboardMetrics.smallFont))

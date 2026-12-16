@@ -35,6 +35,37 @@ struct DashboardWorkspaceTurns: View {
             return true
         }
 
+        /// A current host record is sufficient for an unopened chat. A pane or
+        /// background watch also has to agree with it, including its cursor.
+        @MainActor func allowsActivity(_ record: BNChat, from loaded: Origin, chat: ChatController) -> Bool {
+            let id = record.chatID
+            let host = origin.visit.host.id
+            let key = ChatKey(hostID: host, chatID: id)
+            guard let target = origin.targets[id], loaded.targets[id] == target,
+                  target.shown.hostID == host, target.connection == ObjectIdentifier(connection),
+                  target.matches(record), !chat.isBehind(ofChat: id, onHost: host),
+                  chat.sampleState(id) == nil, !chat.follows.failed.contains(key) else { return false }
+            let held: ChatState
+            if let slot = chat.slots[id] {
+                guard slot.chat == target.shown, let model = slot.model, model.holdsCurrentTranscript(on: connection),
+                      chat.follows.chats[key] == nil else { return false }
+                held = model.state
+            } else if let watch = chat.follows.chats[key] {
+                guard watch.chat == target.shown, watch.connection === connection,
+                      watch.model.holdsCurrentTranscript(on: connection) else { return false }
+                held = watch.model.state
+            } else {
+                return true
+            }
+            guard held.chat == record, held.lastSeq == record.lastSeq, held.sessionState == record.state,
+                  held.approvals.isEmpty, held.retry == nil, held.queue.isEmpty, held.startSteps == nil,
+                  let row = held.entries.last(where: { if case .turn = $0.body { true } else { false } }),
+                  case .turn(let turn) = row.body else { return false }
+            if record.state == .running { return turn.completed == nil }
+            guard let outcome = record.recordedTurnOutcome, let end = turn.completed else { return false }
+            return end.status == outcome.status && end.hasDurationMs == outcome.hasDurationMs && end.durationMs == outcome.durationMs
+        }
+
         func running(in workspace: String) -> Set<String> {
             Set(work.chats.compactMap { chat in
                 guard chat.workspaceID == workspace, chat.state == .running, chat.pendingApprovals == 0 else { return nil }

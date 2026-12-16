@@ -380,12 +380,14 @@ private struct MachineHostRow: View {
         // The connection owns freshness. Never display a value merely because the view remembers it.
         let fresh = current
         let reading = fresh == measured ? fresh : nil
-        let commands = restarting || expanded == nil ? nil : health?.detailsLink(mac)?.host.host.terminalActivity()?.machinesLine
+        let link = restarting || expanded == nil ? nil : health?.detailsLink(mac)
+        let commands = link?.host.host.terminalActivity()?.machinesLine
+        let agents = link?.cardAgents
         let work = [mac.workLine, commands].compactMap { $0 }.joined(separator: "\n")
         let row = MachineRowView(
             glyph: "desktopcomputer", tint: mac.machine.color, name: mac.machine.name, stateWord: restarting ? "Restarting…" : mac.stateWord,
             stateColor: restarting ? C.blue : mac.stateColor, pulses: restarting || mac.link == .connecting, address: mac.address,
-            workLine: work.isEmpty ? nil : work, note: mac.updateLine ?? reading?.title, expanded: expanded
+            workLine: work.isEmpty ? nil : work, note: mac.updateLine ?? reading?.title, expanded: expanded, agents: agents
         )
         Group {
             if let expanded {
@@ -408,7 +410,7 @@ private struct MachineHostRow: View {
                 row.accessibilityElement(children: .ignore)
             }
         }
-        .accessibilityLabel(Text(verbatim: [mac.spoken, commands, reading?.spoken].compactMap { $0 }.joined(separator: ", ")))
+        .accessibilityLabel(Text(verbatim: [mac.spoken, agents?.line, commands, reading?.spoken].compactMap { $0 }.joined(separator: ", ")))
         .accessibilityIdentifier("machines.row.\(mac.recordID)")
         .onAppear { measured = current }
         .onChange(of: fresh) { if fresh == nil { measured = nil } }
@@ -418,6 +420,12 @@ private struct MachineHostRow: View {
             if let value = current, value.source.connection == id { measured = value }
             else if measured?.source.connection == id { measured = nil }
         }
+    }
+}
+
+extension AgentMark {
+    static func machine(_ chatID: String) -> Self {
+        Self(id: chatID, size: machineSize, ink: C.body, top: C.surface, bottom: C.sunk, border: C.lineStrong)
     }
 }
 
@@ -435,6 +443,7 @@ private struct MachineRowView: View {
     var workLine: String?
     var note: String? = nil
     var expanded: Bool? = nil
+    var agents: PhoneMachineLink.Agents? = nil
 
     @Environment(\.dynamicTypeSize) private var setting
 
@@ -473,6 +482,22 @@ private struct MachineRowView: View {
                     }
                 }
                 .phoneFont(W.detailSize)
+                if let agents {
+                    let count = Text(verbatim: agents.line)
+                        .phoneFont(W.detailSize, .medium)
+                        .foregroundStyle(C.body)
+                        .fixedSize(horizontal: false, vertical: true)
+                    let marks = HStack(spacing: W.machineGap) {
+                        ForEach(agents.marks, id: \.self) { AgentMark.machine($0) }
+                        if agents.overflow > 0 {
+                            Text("+\(agents.overflow)").phoneFont(W.detailSize).monospacedDigit().foregroundStyle(C.soft)
+                        }
+                    }
+                    ViewThatFits(in: .horizontal) {
+                        HStack(spacing: W.detailGap) { count; marks }.fixedSize()
+                        VStack(alignment: .leading, spacing: W.rowLineGap) { count; marks }
+                    }
+                }
                 if let workLine {
                     Text(workLine)
                         .phoneFont(W.detailSize)

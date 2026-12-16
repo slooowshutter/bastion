@@ -36,13 +36,24 @@ struct HomeProjectTools: View {
                 }
                 if rows.isEmpty {
                     Text("This Mac reports no MCP servers.")
+                    if let setup = source.hub?.setupServers(item, visit: visit) {
+                        Button {
+                            if current() { setup() }
+                        } label: {
+                            Text(verbatim: "Set up MCP servers on \(item.project.machine)…")
+                                .font(look.ui(M.quietFont, .medium)).foregroundStyle(look.accent)
+                                .fixedSize(horizontal: false, vertical: true)
+                        }
+                        .buttonStyle(.plain)
+                        .accessibilityIdentifier("home.project.tools.setup")
+                    }
                 } else {
                     ForEach(rows) { row in
                         DashboardFlow(spacing: M.lineGap, lineSpacing: M.sideGap) {
                             Text(verbatim: row.name).font(look.ui(M.quietFont, .medium))
                                 .foregroundStyle(look.strong)
-                            let status = DashboardToolsWords.state(row.state)
-                            Text(verbatim: row.expired ? "Login expired" : status.word)
+                            let status = row.status
+                            Text(verbatim: status.word)
                                 .foregroundStyle(status.tone.color(look))
                                 .accessibilityIdentifier("home.project.tools.status." + row.name)
                             if let review = row.review {
@@ -76,7 +87,8 @@ struct HomeProjectTools: View {
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier("home.project.tools")
         .onAppear { source.hub?.watchProject(item.id, visit: visit) }
-        .onChange(of: model.forward) { source.hub?.refresh() }
+        .onChange(of: model.overviewVisit) { source.hub?.refresh() }
+        .onChange(of: model.owner?.dashboard?.placement) { source.hub?.refresh() }
         .onDisappear { source.hub?.watchProject(nil, visit: visit) }
     }
 }

@@ -37,16 +37,17 @@ extension PaletteController {
         let preview = store.beginStylePreview()
         pickSetting(key, title: title, label: label,
                     options: options.map { ThemeChoice(value: $0.id, label: $0.name, note: $0.note) },
-                    saved: saved, current: { store.stylePreview?.id == preview },
+                    saved: saved, previewVisible: store.show, current: { store.stylePreview?.id == preview },
                     focus: { store.previewStyle($0, id: preview) },
                     leave: { store.endStylePreview(preview) }, set: { store.style = $0 })
     }
 
     func pickSetting(_ key: String, title: String, label: String, options: [ThemeChoice], saved: String,
-                     current: @escaping @MainActor () -> Bool, focus: (@MainActor (String?) -> Void)?,
+                     previewVisible: Bool = true, current: @escaping @MainActor () -> Bool, focus: (@MainActor (String?) -> Void)?,
                      leave: @escaping @MainActor () -> Void, set: @escaping @MainActor (String) -> Void) {
+        let previews = focus != nil && previewVisible
         let pick = PalettePick(
-            title: title, placeholder: focus == nil ? "Choose \(label.lowercased())" : "\(label): the arrow keys show each one",
+            title: title, placeholder: previews ? "\(label) · Use the arrow keys to preview. Return saves." : "Choose \(label.lowercased())",
             items: { [weak self] query in
                 guard let self, current() else { return [] }
                 let available: @MainActor () -> Bool = { [weak self, generation = self.rowGeneration] in
@@ -69,7 +70,7 @@ extension PaletteController {
                 if found.isEmpty { focus?(nil) }
                 return found
             },
-            onLeave: leave)
+            onLeave: leave, previews: previews)
         enter(.pick(pick), text: "", index: options.firstIndex { $0.value == saved } ?? 0)
     }
 

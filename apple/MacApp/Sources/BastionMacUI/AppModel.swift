@@ -2402,10 +2402,12 @@ extension AppModel {
         guard let connection = hosts[hostID]?.connection else {
             return GetStartedFailure(code: .unspecified, message: "no connection to this host")
         }
+        let attempt = getStarted.agentLogin(on: hostID, agentID: agentID, account: account)
         do {
             let terminal = try await connection.openAgentLogin(agentID, account: account)
             let line = NoticeActions.loginLine(agent: chat.agentEntry(agentID, onHost: hostID), status: chat.part5.statuses[hostID]?[agentID])
             chat.part5.logins[terminal.terminalID] = AgentTerminal(hostID: hostID, agentID: agentID, account: account, line: line, chatID: nil, isLogin: true)
+            attempt?.terminalID = terminal.terminalID
             chat.showTerminal(hostID, terminal.terminalID)
             return nil
         } catch {

@@ -793,6 +793,29 @@ public actor Connection {
         return history
     }
 
+    /// Read one explicitly selected page without watching the chat or advancing read receipts.
+    public func recentTurnHistory(
+        _ chat: BNChat, generation: Int, expectedHostID: String
+    ) async throws -> RecentTurnHistory {
+        try Task.checkCancellation()
+        try checkTarget(generation, expectedHostID)
+        guard let target = RecentTurnHistory.target(chat) else {
+            throw CommandError(code: .failedPrecondition, message: "No recorded history is available for this chat.")
+        }
+        let reply = try await enqueue(.readRecentTurns(target), id: BastionID.make(), boundTo: generation)
+        try Task.checkCancellation()
+        try checkTarget(generation, expectedHostID)
+        guard reply.unknownFields.data.isEmpty else { throw Self.otherKind }
+        if case .error(let error) = reply.result, error.unknownFields.data.isEmpty {
+            throw CommandError(code: error.code, message: "This Mac could not read recent turns.")
+        }
+        guard case .recentTurns(let page) = reply.result,
+              let history = RecentTurnHistory(page, target: target) else {
+            throw CommandError(code: .failedPrecondition, message: "Recent turns could not be verified.")
+        }
+        return history
+    }
+
     /// One displayed chat, bound to this pairing and this connection only.
     public func chatPreview(
         _ chat: BNChat, generation: Int, expectedHostID: String
@@ -892,6 +915,33 @@ public actor Connection {
         let prior = try await prices(request.prior)
         guard let value = ModelSpendChange(request: request, verifiedCurrent: current, verifiedPrior: prior) else { throw incomplete }
         return value
+    }
+
+    /// Count calls for the same interval as Spend by model, not the rolling Home chart.
+    public func spendToolCalls(
+        interval: Range<UInt64>, offsetMinutes: Int, generation: Int, expectedHostID: String
+    ) async throws -> UInt64 {
+        try Task.checkCancellation()
+        try checkTarget(generation, expectedHostID)
+        guard !interval.isEmpty, let offset = Int32(exactly: offsetMinutes) else {
+            throw CommandError(code: .invalidArgument, message: "Invalid spending period.")
+        }
+        var query = BNUsageQuery()
+        query.fromMs = interval.lowerBound
+        query.toMs = interval.upperBound
+        query.groupBy = [.source]
+        query.utcOffsetMinutes = offset
+        let reply = try await enqueue(.usageQuery(query), id: BastionID.make(), boundTo: generation)
+        try Task.checkCancellation()
+        try checkTarget(generation, expectedHostID)
+        if case .error(let error) = reply.result {
+            throw CommandError(code: error.code, message: "The Mac could not count tool calls.")
+        }
+        guard case .usageReport(let report) = reply.result else { throw Self.otherKind }
+        guard let calls = SpendFooter.callCount(report) else {
+            throw CommandError(code: .failedPrecondition, message: "The Mac returned an incomplete tool call report.")
+        }
+        return calls
     }
 
     /// One explicitly requested, complete report on the current host connection.
@@ -1742,6 +1792,18 @@ public actor Connection {
         return result
     }
 
+    /// Build it may be sent again with the same ask ID only after a fresh review.
+    public func runReviewedBuild(
+        _ start: BNStartBuild, generation: Int, expectedHostID: String
+    ) async throws -> BNCommandResult {
+        try Task.checkCancellation()
+        try checkTarget(generation, expectedHostID)
+        let reply = try await enqueue(.startBuild(start), id: BastionID.make(), boundTo: generation)
+        try Task.checkCancellation()
+        try checkTarget(generation, expectedHostID)
+        return reply
+    }
+
     /// One receipt lookup. A reconnect must never resume a tap from an earlier visit.
     public func listAsks(generation: Int, expectedHostID: String) async throws -> [BNAsk] {
         try Task.checkCancellation()
@@ -2162,6 +2224,8 @@ public actor Connection {
         switch command {
         case .mcpHeaderKeys:
             throw CommandError(code: .failedPrecondition, message: "Header keys require the current Mac connection.")
+        case .readRecentTurns:
+            throw CommandError(code: .failedPrecondition, message: "Recent turns require the current Mac connection.")
         case .readHabitActivity:
             throw CommandError(code: .failedPrecondition, message: "Activity requires the current Mac connection.")
         case .listRedisSources, .scanRedis, .readRedisKey, .readRedisEntries, .readRedisStream, .readRedisServer, .readRedisMetadata:

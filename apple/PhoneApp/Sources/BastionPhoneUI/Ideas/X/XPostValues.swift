@@ -321,11 +321,67 @@ struct BuildItChoices: Equatable, Sendable {
     // Only a new build on the current Ideas host offers a suggestion.
     // A retry keeps its own choices, even if a project has disappeared.
     var version: Int?
+    var review: BuildReview?
     var rememberedProject = false
     var sourceProjects: [BNProject] = []
     var sourcePosts: [PhoneXPost] = []
 
     static let none = BuildItChoices()
+
+    var displayHost: String? {
+        guard !host.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
+              !host.contains("/"), !host.contains("\\"), !PhoneKeyPriorities.containsIdentifier(host),
+              !ToolCallText.sensitive(host) else { return nil }
+        return host
+    }
+
+    func runsOn(version: Int?, review: BuildReview?) -> String {
+        guard version == self.version else { return "Unavailable" }
+        guard ready else { return "Not connected" }
+        // Retry drafts and pictures already hold a fixed snapshot of their Mac.
+        if version != nil {
+            guard let machine = review?.machine, machine.epoch != nil, machine == self.review?.machine else { return "Unavailable" }
+        }
+        return displayHost ?? "Unknown Mac"
+    }
+
+    /// Keep the original order and IDs. These names are only for the sheet.
+    var displayProjects: [BuildChoice] {
+        var result = projects
+        var reserved = Set(projects.map(\.name))
+        let sources = Dictionary(grouping: ready && review?.machine?.epoch != nil ? sourceProjects : [], by: \.projectID)
+        for peers in Dictionary(grouping: projects.indices, by: { projects[$0].name }).values where peers.count > 1 {
+            var repositories: [Int: String] = [:]
+            for index in peers {
+                let choice = projects[index]
+                // Check each component so a private prefix after the slash is caught too.
+                guard !choice.id.isEmpty, let rows = sources[choice.id], rows.count == 1, let row = rows.first,
+                      row.kind == .git, !row.chief, row.projectID.utf8.elementsEqual(choice.id.utf8),
+                      row.name.utf8.elementsEqual(choice.name.utf8),
+                      let repo = GitHubOrigin.repository(row.originURL), !PhoneKeyPriorities.containsIdentifier(repo),
+                      repo.split(separator: "/").allSatisfy({ !ToolCallText.sensitive(String($0)) }) else { continue }
+                repositories[index] = repo
+            }
+            let counts = Dictionary(grouping: repositories.values, by: { $0.lowercased() })
+            let ordered = peers.sorted { projects[$0].id < projects[$1].id }
+            var suffix = 0
+            for (offset, index) in ordered.enumerated() {
+                let base = projects[index].name
+                if let repo = repositories[index], counts[repo.lowercased()]?.count == 1,
+                   reserved.insert("\(base) · \(repo)").inserted {
+                    result[index].name = "\(base) · \(repo)"
+                    continue
+                }
+                // Another project may already have the numbered name.
+                suffix = max(suffix, offset)
+                repeat {
+                    suffix += 1
+                    result[index].name = "\(base) (\(suffix))"
+                } while !reserved.insert(result[index].name).inserted
+            }
+        }
+        return result
+    }
 
     func initialProject(named: BuildChoice?) -> String {
         rememberedProject ? project : named?.id ?? project
@@ -356,6 +412,7 @@ struct BuildRequest: Equatable, Sendable {
     var note: String
     var version: Int?
     var projectName: String?
+    var destination: BuildReview.Destination?
 }
 
 /// The state of an ask, as a row says it (5.4).

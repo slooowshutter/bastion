@@ -42,9 +42,17 @@ enum VaultPageRows {
             SettingsPage.Row(
                 id: key(VaultX.elevenLabsID), label: "ElevenLabs", description: "Talk, the voice agent", keywords: "vault key api voice talk"),
         ] + keys + [SettingsPage.Row(id: add, label: "Add a key", description: "A key of yours, by name", keywords: "vault new api key secret token")]
-        if let pools = facts?.pools, !pools.isEmpty {
+        if let facts, !facts.pools.isEmpty || !facts.inactivePools.isEmpty {
+            // Only index public service names. Pool and key labels can be private.
+            let providers = Set(facts.pools.map(\.providerID) + facts.inactivePools.map(\.providerID))
+            var words = "vault priorities fallback backups"
+            if !facts.pools.isEmpty { words += " active" }
+            if !facts.inactivePools.isEmpty { words += " inactive" }
+            if providers.contains("azure") { words += " Microsoft Azure" }
+            if providers.contains("openrouter") { words += " OpenRouter" }
+            if providers.contains(VaultX.elevenLabsID) { words += " ElevenLabs" }
             rows.append(SettingsPage.Row(id: priorities, label: "API key priority", description: "Order and manage alternative keys",
-                                        keywords: "vault priorities fallback backup " + pools.map(\.name).joined(separator: " ")))
+                                        keywords: words))
         }
         return rows
     }

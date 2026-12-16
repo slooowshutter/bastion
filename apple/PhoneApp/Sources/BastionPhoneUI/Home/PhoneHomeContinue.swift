@@ -19,7 +19,7 @@ extension PhoneHomeValues {
         var id: String { row.id }
     }
 
-    func continuations(at now: Date) -> [Continuation] {
+    func continuations(at now: Date, clocks: [String: PhoneModel.HostClock] = [:]) -> [Continuation] {
         let current = currentRecordIDs
         let end = UInt64(exactly: (now.timeIntervalSince1970 * 1000).rounded(.down)) ?? 0
         var latest: [PhoneGitKey: Continuation] = [:]
@@ -30,14 +30,19 @@ extension PhoneHomeValues {
                   !row.chats.contains(where: { $0.displayState == .failed }) else { continue }
             var newest: PhoneDrawerChat?
             var matching: PhoneDrawerChat?
-            for chat in row.chats where !chat.id.isEmpty && chat.activeMs > 0 && chat.activeMs <= end {
-                if chat.activeMs > (newest?.activeMs ?? 0) { newest = chat }
+            var touched: UInt64 = 0
+            for chat in row.chats where !chat.id.isEmpty {
+                guard let activity = row.activityMs(chat, clocks: clocks, through: end) else { continue }
+                if chat.activeMs > (newest?.activeMs ?? 0) {
+                    newest = chat
+                    touched = activity
+                }
                 if chat.state == state, chat.activeMs > (matching?.activeMs ?? 0) { matching = chat }
             }
             guard let newest else { continue }
             let key = PhoneGitKey(recordID: row.recordID, workspaceID: row.workspace.id)
-            guard newest.activeMs > (latest[key]?.touched ?? 0) else { continue }
-            latest[key] = Continuation(row: row, chat: matching ?? newest, touched: newest.activeMs)
+            guard touched > (latest[key]?.touched ?? 0) else { continue }
+            latest[key] = Continuation(row: row, chat: matching ?? newest, touched: touched)
         }
         let sorted = latest.values.sorted {
             $0.touched != $1.touched ? $0.touched > $1.touched : $0.id < $1.id

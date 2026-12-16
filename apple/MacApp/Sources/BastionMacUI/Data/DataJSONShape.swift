@@ -31,6 +31,7 @@ struct DataJSONShape: Sendable {
 
     struct Field {
         let name: String
+        var children: Int?
         var rows: [Kind: IndexSet] = [:]
         var mixed: Bool { rows.count > 1 }
 
@@ -40,15 +41,33 @@ struct DataJSONShape: Sendable {
         }
     }
 
+    struct Group {
+        let parent: Int?
+        let name: String
+        var documents = IndexSet()
+        var fields: [Field] = []
+    }
+
     let total: Int
     private(set) var omitted: [Omission: Int] = [:]
-    private(set) var documents = IndexSet()
-    private(set) var fields: [Field] = []
+    private(set) var groups = [Group(parent: nil, name: "")]
+    var documents: IndexSet { groups[0].documents }
+    var fields: [Field] { groups[0].fields }
+
+    func path(to index: Int) -> String {
+        var parts = [String]()
+        var group = groups[index]
+        while let parent = group.parent {
+            parts.append("[\"" + RedisStringPreview.escaped(group.name, key: true) + "\"]")
+            group = groups[parent]
+        }
+        return "$" + parts.reversed().joined()
+    }
 
     init(_ cells: [BNDataCell]) throws {
         guard cells.count <= Limits.dataPageRows else { throw Failure.limit }
         total = cells.count
-        var positions = [Data: Int]()
+        var positions = [[Data: Int]()]
         var bytes = Limits.dataResultBytes
         var nodes = Limits.dataSchemaObjectsMax
         for (row, cell) in cells.enumerated() {
@@ -58,16 +77,31 @@ struct DataJSONShape: Sendable {
             bytes -= size
             do {
                 let found = try Self.scan(cell, nodes: &nodes)
-                documents.insert(row)
-                for (name, kind) in found {
+                groups[0].documents.insert(row)
+                var trail = [0]
+                for (depth, name, kind) in found {
+                    while trail.count > depth { trail.removeLast() }
+                    // Only objects extend the trail. Fields inside arrays are
+                    // validated but do not count as fields of the document.
+                    guard depth == trail.count, let parent = trail.last else { continue }
                     // Swift String equality would merge canonically equivalent JSON names.
                     let key = Data(name.utf8)
-                    let position = positions[key] ?? fields.count
-                    if position == fields.count {
-                        positions[key] = position
-                        fields.append(Field(name: name))
+                    let position = positions[parent][key] ?? groups[parent].fields.count
+                    if position == groups[parent].fields.count {
+                        positions[parent][key] = position
+                        groups[parent].fields.append(Field(name: name))
                     }
-                    fields[position].rows[kind, default: []].insert(row)
+                    groups[parent].fields[position].rows[kind, default: []].insert(row)
+                    if kind == .object {
+                        let child = groups[parent].fields[position].children ?? groups.count
+                        if child == groups.count {
+                            groups[parent].fields[position].children = child
+                            groups.append(Group(parent: parent, name: name))
+                            positions.append([:])
+                        }
+                        groups[child].documents.insert(row)
+                        trail.append(child)
+                    }
                 }
             } catch let reason as Omission {
                 omitted[reason, default: 0] += 1
@@ -80,7 +114,7 @@ struct DataJSONShape: Sendable {
             || text.contains(/(?i)\[(?:hidden|redacted|masked|omitted)\]|•••|\*\*\*/)
     }
 
-    private static func scan(_ cell: BNDataCell, nodes: inout Int) throws -> [(String, Kind)] {
+    private static func scan(_ cell: BNDataCell, nodes: inout Int) throws -> [(Int, String, Kind)] {
         if cell.isNull { throw Omission.sqlNull }
         if cell.cut { throw Omission.cut }
         guard cell.bytes == cell.text.utf8.count else { throw Omission.invalid }
@@ -96,7 +130,7 @@ struct DataJSONShape: Sendable {
             catch { throw Omission.invalid }
         }
         var parents = [Set<Data>]()
-        var fields = [(String, Kind)]()
+        var fields = [(Int, String, Kind)]()
         for item in tree.rows {
             // Validate every object, including objects nested inside arrays.
             while parents.count > item.depth { parents.removeLast() }
@@ -106,7 +140,7 @@ struct DataJSONShape: Sendable {
                 guard parents.indices.contains(parent), parents[parent].insert(Data(name.utf8)).inserted else { throw Omission.duplicate }
                 guard !masked(name), !ToolCallText.sensitive(name), !DataExport.isPrivate(.with { $0.name = name })
                 else { throw Omission.masked }
-                if item.depth == 1 { fields.append((name, Kind(token: item.value))) }
+                fields.append((item.depth, name, Kind(token: item.value)))
             }
             if item.value.first == "\"", masked(try decode(item.value)) { throw Omission.masked }
             if item.children > 0 { parents.append([]) }
