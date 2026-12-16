@@ -67,8 +67,9 @@ private typealias H = PhoneTheme.Home
     private(set) var reading: Reading?
     private var task: Task<Void, Never>?
 
-    private func source(_ project: PhoneProject, home: PhoneHomeValues, model: PhoneModel)
+    private func source(_ project: PhoneProject, home: PhoneHomeValues, model: PhoneModel, rail: PhoneRailHome.MergeCheck?)
         -> (choice: Choice, mac: PhoneMachineLink, project: BNProject, owner: BNOrganization)? {
+        if let rail, !rail.allows(project, in: model) { return nil }
         let record = project.recordID
         guard model.presence.active, let tools = PhoneProjectTools(project, in: home, model: model, visit: visit),
               let machine = OrganizationAccounts.display(project.machine.name)?.lowercased(),
@@ -92,8 +93,8 @@ private typealias H = PhoneTheme.Home
         return (Choice(tools: tools, repo: repo, origin: live.originURL, login: login), mac, live, owner)
     }
 
-    func choices(_ home: PhoneHomeValues, model: PhoneModel) -> [Choice] {
-        home.projects.compactMap { source($0, home: home, model: model)?.choice }
+    func choices(_ home: PhoneHomeValues, model: PhoneModel, rail: PhoneRailHome.MergeCheck? = nil) -> [Choice] {
+        home.projects.compactMap { source($0, home: home, model: model, rail: rail)?.choice }
     }
 
     func current(in choices: [Choice], day: Day) -> Reading? {
@@ -108,16 +109,16 @@ private typealias H = PhoneTheme.Home
         visit = UUID()
     }
 
-    func check(_ choice: Choice, day: Day, home: PhoneHomeValues, model: PhoneModel) {
+    func check(_ choice: Choice, day: Day, home: PhoneHomeValues, model: PhoneModel, rail: PhoneRailHome.MergeCheck? = nil) {
         let tap = Date()
         guard visit == choice.tools.visit, reading?.status != .checking || reading?.choice != choice,
               let bounds = day.bounds(at: tap),
-              source(choice.tools.project, home: home, model: model)?.choice == choice else { return }
+              source(choice.tools.project, home: home, model: model, rail: rail)?.choice == choice else { return }
         task?.cancel()
         reading = Reading(choice: choice, day: day, through: tap, status: .checking)
         task = Task {
             guard !Task.isCancelled else { return }
-            guard let live = source(choice.tools.project, home: home, model: model), live.choice == choice,
+            guard let live = source(choice.tools.project, home: home, model: model, rail: rail), live.choice == choice,
                   day.start == Day(Date(), zone: day.zone).start else { leave(); return }
             let status: Status
             do {
@@ -129,7 +130,7 @@ private typealias H = PhoneTheme.Home
                 status = .unavailable
             }
             guard !Task.isCancelled else { return }
-            guard source(choice.tools.project, home: home, model: model)?.choice == choice,
+            guard source(choice.tools.project, home: home, model: model, rail: rail)?.choice == choice,
                   day.start == Day(Date(), zone: day.zone).start else { leave(); return }
             reading?.status = status
             task = nil
@@ -141,17 +142,19 @@ struct PhoneProjectMergesMenu: View {
     let home: PhoneHomeValues
     let model: PhoneModel
     let now: Date
+    var rail: PhoneRailHome.MergeCheck?
     @Environment(\.timeZone) private var zone
     @State private var checks = PhoneProjectMerges()
 
     var body: some View {
-        let choices = checks.choices(home, model: model)
+        let choices = checks.choices(home, model: model, rail: rail)
+        let prefix = rail == nil ? "home.merges" : "rail.home.merges"
         let day = PhoneProjectMerges.Day(now, zone: zone)
         VStack(alignment: .leading, spacing: 0) {
             if !choices.isEmpty {
                 Menu {
                     ForEach(choices) { choice in
-                        Button { checks.check(choice, day: day, home: home, model: model) } label: {
+                        Button { checks.check(choice, day: day, home: home, model: model, rail: rail) } label: {
                             Text(verbatim: choice.label)
                         }
                     }
@@ -159,33 +162,35 @@ struct PhoneProjectMergesMenu: View {
                     HStack(spacing: H.gap) {
                         Text("Merged today").phoneFont(H.rowSize, .medium).foregroundStyle(C.text)
                         Spacer(minLength: 0)
-                        Text("Check repository").phoneFont(H.detailSize, .medium)
+                        Text(rail == nil ? "Check repository" : "Check").phoneFont(H.detailSize, .medium)
                         Image(systemName: "chevron.down")
                     }
                     .foregroundStyle(C.accent)
                     .frame(minHeight: PhoneTheme.Metric.tap)
                 }
-                .accessibilityIdentifier("home.merges.menu")
+                .accessibilityIdentifier(prefix + ".menu")
                 if let reading = checks.current(in: choices, day: day) {
-                    HStack(spacing: H.gap) {
+                    let layout = rail == nil ? AnyLayout(HStackLayout(spacing: H.gap))
+                        : AnyLayout(VStackLayout(alignment: .leading, spacing: 0))
+                    layout {
                         VStack(alignment: .leading) {
                             Text(verbatim: reading.choice.label).foregroundStyle(C.text)
-                                .accessibilityIdentifier("home.merges.source")
+                                .accessibilityIdentifier(prefix + ".source")
                             Text(verbatim: reading.detail).foregroundStyle(C.soft)
-                                .accessibilityIdentifier("home.merges.result")
+                                .accessibilityIdentifier(prefix + ".result")
                         }
                         .fixedSize(horizontal: false, vertical: true)
-                        Spacer(minLength: 0)
+                        if rail == nil { Spacer(minLength: 0) }
                         if reading.status == .checking {
                             ProgressView().controlSize(.small)
                         } else {
                             Button {
-                                checks.check(reading.choice, day: day, home: home, model: model)
+                                checks.check(reading.choice, day: day, home: home, model: model, rail: rail)
                             } label: {
                                 Text("Recheck").frame(minHeight: PhoneTheme.Metric.tap)
                             }
                             .foregroundStyle(C.accent)
-                            .accessibilityIdentifier("home.merges.recheck")
+                            .accessibilityIdentifier(prefix + ".recheck")
                         }
                     }
                     .phoneFont(H.detailSize)

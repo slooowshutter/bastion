@@ -8,7 +8,7 @@ private typealias M = PhoneTheme.Metric
 struct PhoneRailHome: View {
     /// An action captured by an earlier panel cannot act on a reopened chat or a replaced Mac.
     struct Visit: Equatable {
-        private let id = UUID()
+        let id = UUID()
         private let project: PhoneRailProject.ID
         private let place: PhoneDrawerPlace
         private let generation: Int?
@@ -30,11 +30,23 @@ struct PhoneRailHome: View {
         }
     }
 
+    struct MergeCheck {
+        let model: PhoneModel
+        let visit: Visit
+        let active: @MainActor () -> Bool
+
+        @MainActor func allows(_ project: PhoneProject, in model: PhoneModel) -> Bool {
+            self.model === model && visit.scope.record.utf8.elementsEqual(project.recordID.utf8)
+                && visit.scope.project.utf8.elementsEqual(project.projectID.utf8) && active()
+        }
+    }
+
     let values: PhoneHomeValues
     let details: PhoneAgentDetails
     var usage: PhoneDrawerUsage?
     var meter: PhoneUsageLoader?
     var spending: [String: PhoneToday.Spend] = [:]
+    var merges: MergeCheck?
     let pick: @MainActor (PhoneRail.Pick) -> Void
     @Environment(\.timeZone) private var zone
     @Environment(\.phoneDrawerVisible) private var visible
@@ -97,6 +109,12 @@ struct PhoneRailHome: View {
                         .accessibilityLabel("Open Dashboard")
                         .accessibilityIdentifier("rail.home.dashboard")
                         readings
+                        if visible, phase == .active, let merges {
+                            TimelineView(.explicit([captured] + [midnight].compactMap { $0 })) { time in
+                                PhoneProjectMergesMenu(home: values, model: merges.model, now: time.date, rail: merges)
+                            }
+                            .id(merges.visit.id)
+                        }
                     }
                     .padding(.horizontal, D.placeGap)
                     .padding(.bottom, D.placeGap)

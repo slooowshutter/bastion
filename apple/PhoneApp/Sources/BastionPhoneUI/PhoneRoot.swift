@@ -1509,10 +1509,14 @@ struct PhoneLiveRoot: View {
         let usage = visible ? PhoneDrawerUsage(project: selected, model: model) : nil
         let detail = [selected.id.name, selected.source.machine, usage?.id.window.title].compactMap { $0 }.joined(separator: " · ")
         let owner = PhoneDrawerValues(accountName: usage?.organizationName ?? "", accountDetail: detail, machines: contents.machines)
-        let pick: @MainActor (PhoneRail.Pick) -> Void = { destination in
+        let active: @MainActor () -> Bool = {
             guard atRoot, showing == nil, scenePhase == .active, drawer == mode,
-                  contents.place == drawerPlace, current.current(model), selected.current(model) else { return }
-            if case .homePanel(let visit) = mode, !visit.current(current, place: drawerPlace, model: model) { return }
+                  contents.place == drawerPlace, current.current(model), selected.current(model) else { return false }
+            if case .homePanel(let visit) = mode { return visit.current(current, place: drawerPlace, model: model) }
+            return true
+        }
+        let pick: @MainActor (PhoneRail.Pick) -> Void = { destination in
+            guard active() else { return }
             let actions = drawerActions(for: contents)
             switch destination {
             case .reveal: drawer = .rail
@@ -1559,10 +1563,11 @@ struct PhoneLiveRoot: View {
                 drawer == mode && contents.place == drawerPlace && showing == nil && scenePhase == .active &&
                     atRoot && current.current(model) && panel.current(model)
             }
-        } else if homeVisible {
+        } else if case .homePanel(let visit) = mode {
             let values = home()
             rail.home = PhoneRailHome(values: values, details: agentControls.details(in: values),
-                                      usage: usage, meter: railMeter, spending: railSpend, pick: pick)
+                                      usage: usage, meter: railMeter, spending: railSpend,
+                                      merges: .init(model: model, visit: visit, active: active), pick: pick)
         } else if mode == .needsPanel {
             let cards = PhoneHomeNeedsChat.live(contents.rows, model: model, allWaiting: true)
             rail.attention = PhoneRailNeeds(
