@@ -54,6 +54,14 @@ enum PaletteStep {
     case root
     case pick(PalettePick)
     case input(ThemeRow)
+    indirect case previewPath(PaletteController.ProjectSettingsLink, UserDefaults, original: String)
+
+    var isInput: Bool {
+        switch self {
+        case .input, .previewPath: return true
+        case .root, .pick: return false
+        }
+    }
 
     var isRoot: Bool {
         if case .root = self { return true }
@@ -153,6 +161,8 @@ extension PaletteController {
             return (pick.items(text), nil)
         case .input:
             return ([], "Press Return to save, or Escape to leave it as it is.")
+        case .previewPath:
+            return ([], "Return saves on this Mac. Clear the path to restore /. Escape cancels.")
         case .root:
             break
         }
@@ -294,6 +304,9 @@ extension PaletteController {
             all.append((item, score, all.count))
         }
         if rows.contains(where: { $0.page.id == .projects }), let projectLink {
+            if let (item, score) = projectPreviewCommand(projectLink, matching: query) {
+                all.append((item, score, all.count))
+            }
             for (item, score) in projectChatCommands(projectLink, matching: query) {
                 all.append((item, score, all.count))
             }

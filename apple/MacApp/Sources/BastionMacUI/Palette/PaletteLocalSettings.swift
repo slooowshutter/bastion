@@ -37,7 +37,8 @@ extension PaletteController {
     /// All project rows in this result list belong to the workspace in front,
     /// independent of the last project picked in the Settings window.
     struct ProjectSettingsLink {
-        let ref: ProjectSettingsRef
+        let scope: ProjectPreferenceScope
+        @MainActor var ref: ProjectSettingsRef { scope.ref }
         let detail: String?
         let available: @MainActor () -> Bool
         let pickerCurrent: @MainActor () -> Bool
@@ -92,7 +93,7 @@ extension PaletteController {
             !$0.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty && !ToolCallText.sensitive($0)
                 && PairSheetModel.shown($0) == $0 && !$0.contains("/") && !$0.contains("@") && !$0.hasPrefix("~")
         }
-        return ProjectSettingsLink(ref: target.project, detail: safe ? names.joined(separator: " · ") : nil,
+        return ProjectSettingsLink(scope: scope, detail: safe ? names.joined(separator: " · ") : nil,
                                    available: available, pickerCurrent: pickerCurrent) { [weak self, rowGeneration] row in
             guard let self, available() else { return }
             guard !source.hasPendingEdits else {
@@ -107,6 +108,57 @@ extension PaletteController {
                   !source.hasPendingEdits, source.work.settingsProject == target.project else { return }
             self.openInSettings(.projects, row: row)
         }
+    }
+
+    func projectPreviewCommand(_ link: ProjectSettingsLink, matching query: String) -> (PaletteItem, Double)? {
+        let title = "Project: Change preview path…"
+        guard let match = Self.settingMatch(query, title: title, more: "local server root"),
+              let app = pageModel?.app, let defaults = app.chat.defaults, !ProjectsSource.of(app).hasPendingEdits,
+              let original = link.scope.previewPath(in: defaults) else { return nil }
+        let available: @MainActor () -> Bool = { [weak self] in
+            link.available() && self?.canEditPreview(link, in: defaults, original: original) == true
+        }
+        let id = ProjectPageField.preview.rawValue
+        let item = PaletteItem(
+            key: "set:\(id)", label: title, hits: match.hits, detail: link.detail,
+            gear: { if available() { link.open(id) } },
+            run: { [weak self] in
+                guard available() else { return }
+                self?.enter(.previewPath(link, defaults, original: original), text: original)
+            }, contentAvailable: available)
+        return (item, match.score)
+    }
+
+    private func canEditPreview(_ link: ProjectSettingsLink, in defaults: UserDefaults, original: String) -> Bool {
+        guard let app = pageModel?.app, app.chat.defaults === defaults, !ProjectsSource.of(app).hasPendingEdits,
+              let path = link.scope.previewPath(in: defaults) else { return false }
+        return path.utf8.elementsEqual(original.utf8)
+    }
+
+    func commitPreviewPath() {
+        guard case .previewPath(let link, let defaults, let original) = step else { return }
+        let value = text.isEmpty ? "/" : text
+        guard ProjectPreview.valid(value) else {
+            confirm("Use a path like /fights without private information, query or fragment.")
+            return
+        }
+        let generation = rowGeneration
+        guard link.pickerCurrent(), rowGeneration == generation, canEditPreview(link, in: defaults, original: original) else {
+            confirm("Reopen the preview path after checking the project and any unsaved edits.")
+            return
+        }
+        guard !value.utf8.elementsEqual(original.utf8) else { close(); return }
+        link.scope.savePreview(value, in: defaults)
+        guard link.scope.previewPath(in: defaults)?.utf8.elementsEqual(value.utf8) == true else {
+            say("Could not verify the saved preview path.", isProblem: true)
+            return
+        }
+        for window in NSApp.windows {
+            guard let settings = (window.windowController as? SettingsWindowController)?.model,
+                  settings.app === pageModel?.app, settings.page == .projects else { continue }
+            settings.objectWillChange.send()
+        }
+        settingConfirmed("set:\(ProjectPageField.preview.rawValue)", "Project: Preview path", value == "/" ? "Reset" : "Saved")
     }
 
     func activePicker(_ owner: DockWindowController, _ window: NSWindow, _ card: PaletteCardView) -> Bool {
