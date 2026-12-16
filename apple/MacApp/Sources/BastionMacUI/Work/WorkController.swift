@@ -55,6 +55,26 @@ struct SidebarWorkspaceTarget: Equatable {
     let visit: Int?
 }
 
+/// A reused project or organization ID need not refer to the item that was displayed.
+struct SidebarProjectRecord: Equatable {
+    let created: UInt64
+    let organization: String
+    let ownerCreated: UInt64?
+    let ownerName: String?
+    let name: String
+    let kind: BNProjectKind
+
+    init?(_ project: BNProject, owners: [BNOrganization]) {
+        guard owners.count <= 1, !project.chief else { return nil }
+        created = project.createdMs
+        organization = project.organizationID
+        ownerCreated = owners.first?.createdMs
+        ownerName = owners.first?.name
+        name = project.name
+        kind = project.kind
+    }
+}
+
 /// The organization can come from an explicit filter or the workspace selected in All projects.
 struct SidebarProjectTarget: Equatable {
     let addition: HomeRepositoryTarget
@@ -423,15 +443,29 @@ public final class WorkController: ObservableObject {
                     self.send(action)
                 }
             }
+            view.sidebar.projectIsCurrent = { [weak self, weak view] id, filtering in
+                guard let self, let view, self.panel === view,
+                      view.sidebar.hostID == self.currentHostID else { return false }
+                // Needs you shares the local filter even when the workspace list isn't open.
+                if !filtering {
+                    guard self.isListOpen, !view.sidebar.isHiddenOrHasHiddenAncestor,
+                          view.sidebar.selectedWorkspaceID == self.selectedWorkspaceID else { return false }
+                }
+                guard let host = view.sidebar.hostID else { return id == nil }
+                let matches = self.hosts().filter { $0.chip.id == host }
+                let link = self.isConnected(host) ? self.connection(host).map(ObjectIdentifier.init) : nil
+                guard matches.count == 1, let state = matches.first?.work,
+                      link == view.sidebar.workspaceConnection else { return false }
+                guard let id else { return true }
+                let projects = state.projects.filter { $0.projectID == id }
+                guard projects.count == 1, let project = projects.first, state.chief.home?.projectID != id,
+                      let shown = view.sidebar.projectRecords[id] else { return false }
+                let owners = state.organizations.filter { $0.organizationID == project.organizationID }
+                return shown == SidebarProjectRecord(project, owners: owners)
+            }
             view.sidebar.onManageProjects = { [weak self, weak view] in
-                guard let self, let view, self.panel === view, self.isListOpen,
-                      view.sidebar.hostID == self.currentHostID, view.window != nil else { return }
-                let matches = self.hosts().filter { $0.chip.id == view.sidebar.hostID }
-                guard matches.count <= 1 else { return }
+                guard let self, let view, view.window != nil else { return }
                 if let id = view.sidebar.projectID {
-                    guard let host = matches.first else { return }
-                    let projects = host.work.projects.filter { $0.projectID == id }
-                    guard projects.count == 1, projects.first?.chief == false else { return }
                     self.send(.projectSettings(projectID: id))
                 } else {
                     self.openSettings(.projects)
@@ -471,7 +505,13 @@ public final class WorkController: ObservableObject {
         let uniqueHost = chips.count(where: { $0.id == view.sidebar.hostID }) == 1
         view.showPins(uniqueHost && state.supportsWorkspacePins ? state : nil)
         let records = uniqueHost ? state.projects : []
-        view.sidebar.projectFaces = Dictionary(grouping: records, by: \.projectID).compactMapValues {
+        let projects = Dictionary(grouping: records, by: \.projectID)
+        let owners = Dictionary(grouping: state.organizations, by: \.organizationID)
+        view.sidebar.projectRecords = projects.compactMapValues {
+            guard $0.count == 1, let project = $0.first else { return nil }
+            return SidebarProjectRecord(project, owners: owners[project.organizationID] ?? [])
+        }
+        view.sidebar.projectFaces = projects.compactMapValues {
             $0.count == 1 ? ProjectFace.of($0.first) : nil
         }
         view.sidebar.workspaceConnection = currentHostID.flatMap { isConnected($0) ? connection($0).map(ObjectIdentifier.init) : nil }
