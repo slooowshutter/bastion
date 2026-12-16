@@ -113,12 +113,25 @@ impl Primaries {
 
 fn matches_value(label: &str, value: &str) -> bool {
     let label = label.trim();
-    !value.is_empty()
-        && if label.is_ascii() && value.is_ascii() {
+    if value.is_empty() || label.is_empty() {
+        return false;
+    }
+    // A short value may be an ordinary part of a public name.
+    if label.is_ascii() && value.is_ascii() {
+        return if value.len() < VAULT_MASK_MIN_CHARS {
             label.eq_ignore_ascii_case(value)
         } else {
-            label.to_lowercase() == value.to_lowercase()
-        }
+            label
+                .as_bytes()
+                .windows(value.len())
+                .any(|part| part.eq_ignore_ascii_case(value.as_bytes()))
+        };
+    }
+    if value.chars().count() < VAULT_MASK_MIN_CHARS {
+        label.to_lowercase() == value.to_lowercase()
+    } else {
+        label.to_lowercase().contains(&value.to_lowercase())
+    }
 }
 
 fn invalid_entry() -> EngineError {
@@ -916,16 +929,30 @@ pub(crate) fn legacy_speech_keys(paths: &Paths, region: &str, primary: &str) -> 
         .iter()
         .find(|k| speech_owner(k) && k.value.expose().split_once(':') == Some((region, primary)))
         .ok_or_else(|| EngineError::invalid("The Azure Speech key changed. Start again."))?;
+    if owner.value.expose().len() > VAULT_VALUE_MAX_BYTES {
+        return Err(selection_changed());
+    }
     let Some(pool) = runtime_pool(&vault, &owner.key_id, "")? else {
         return Ok(vec![Secret::new(primary.to_owned())]);
     };
-    Ok(pool
-        .entries(Some(owner))
-        .filter_map(|(_, _, entry)| {
-            let (target, key) = entry.value.expose().split_once(':')?;
-            (target == region && voice::is_token(key)).then(|| Secret::new(key.to_owned()))
-        })
-        .collect())
+    let mut seen = HashSet::new();
+    let mut keys = Vec::new();
+    for (_, _, entry) in pool.entries(Some(owner)) {
+        let value = entry.value.expose();
+        let Some((target, key)) = value.split_once(':') else {
+            continue;
+        };
+        if target != region {
+            continue;
+        }
+        if value.len() > VAULT_VALUE_MAX_BYTES || !voice::is_token(key) {
+            return Err(selection_changed());
+        }
+        if seen.insert(key) {
+            keys.push(Secret::new(key.to_owned()));
+        }
+    }
+    Ok(keys)
 }
 
 pub(crate) fn ordered_keys(paths: &Paths, provider: &str, endpoint: &str, primary: &str) -> Result<Vec<Secret>, EngineError> {
@@ -1000,6 +1027,106 @@ mod e3851_tests {
             name: name.into(),
             value: value.into(),
         }
+    }
+
+    #[test]
+    fn e4483_embedded_credentials_use_the_original_scalar_count() {
+        for first in ['a', 'é'] {
+            let token: String = std::iter::once(first).chain(new_id().chars()).take(VAULT_MASK_MIN_CHARS).collect();
+            let upper = token.to_uppercase();
+            assert!(matches_value(&format!("Work {upper}"), &token));
+            assert!(matches_value(&format!("{upper} •"), &token));
+            assert!(matches_value(&format!("({upper})"), &token));
+            let short: String = token.chars().take(VAULT_MASK_MIN_CHARS - 1).collect();
+            assert!(matches_value(&format!(" {} ", short.to_uppercase()), &short));
+            assert!(!matches_value(&format!("Work {short}"), &short));
+            assert!(!matches_value(&short, &token));
+        }
+        assert!(!matches_value("Work", ""));
+    }
+
+    #[test]
+    fn e4483_both_edits_and_new_labels_protect_original_and_backup_tokens() -> TestResult {
+        let folder = tempfile::tempdir()?;
+        let paths = Paths::new(folder.path());
+        let part = new_id();
+        let custom = format!("Work {part}");
+        let (shown, _) = set_key(&paths, &save("", &custom, &format!("other:{part}")))?;
+        assert!(shown.keys[2].name == custom);
+        let original = new_id();
+        let backup = new_id();
+        let speech = voice_providers::LEGACY_AZURE_KEY;
+        let (shown, _) = set_key(&paths, &save("", speech, &format!("area1:{original}")))?;
+        let id = &shown.keys[3].key_id;
+        let edit = |fields| {
+            let command = pb::ChangeVaultPool {
+                provider_id: id.clone(),
+                action: Some(Action::Save(fields)),
+                ..Default::default()
+            };
+            change(&paths, command, true)
+        };
+        let saved = edit(save("", "Spare", &format!("area1:{backup}")))?;
+        let second = &saved.pools[1].keys[1].key_id;
+        let before = std::fs::read(paths.vault_file())?;
+        let next = new_id();
+        for fields in [
+            save("", &format!("Desk {next}"), &next),
+            save("", &format!("{backup} phone"), &new_id()),
+            save(id, "", &format!("area1:{part}")),
+            save(id, &format!("Old {original}"), &new_id()),
+        ] {
+            assert!(matches!(set_key(&paths, &fields), Err(error) if error == invalid_entry()));
+        }
+        for fields in [
+            save("", &format!("Second {next}"), &format!("area1:{next}")),
+            save(PRIMARY, &format!("{backup} work"), ""),
+            save(second, &format!("Desk {original}"), ""),
+            save(second, "Renamed", &format!("area1:{part}")),
+        ] {
+            assert!(matches!(edit(fields), Err(error) if error == invalid_entry()));
+        }
+        assert!(std::fs::read(paths.vault_file())? == before);
+        let updated = edit(save(second, "Travel", &format!("area1:{next}")))?;
+        assert!(updated.pools[1].keys[1].name == "Travel");
+        Ok(())
+    }
+
+    #[test]
+    fn e4483_old_owner_and_pool_labels_get_stable_aliases_without_rewriting() -> TestResult {
+        let folder = tempfile::tempdir()?;
+        let paths = Paths::new(folder.path());
+        let id = new_id();
+        let original = new_id();
+        let backup = new_id();
+        let mut active = Pool::new(id.clone(), String::new());
+        active.primary_name = format!("Home {backup}");
+        let second = stored(&new_id(), &format!("{original} office"), &backup);
+        active.order.push(second.key_id.clone());
+        active.backups.push(second);
+        let owner = stored(&id, &format!("Old {} label", original.to_uppercase()), &original);
+        write(
+            &paths,
+            &VaultFile {
+                keys: vec![owner],
+                pools: vec![active],
+            },
+        )?;
+        let before = std::fs::read(paths.vault_file())?;
+        let shown = listed(&paths)?;
+        let group = &shown.pools[0];
+        assert!(shown.keys[2].name.starts_with("Private key ") && group.name == shown.keys[2].name);
+        assert!(
+            group
+                .keys
+                .iter()
+                .all(|row| row.name.starts_with("Private key ") && row.r#use == group.name)
+        );
+        assert!(group.keys[0].name != group.keys[1].name);
+        assert!(group.keys[0].masked == masked_text(&original) && group.keys[1].masked == masked_text(&backup));
+        assert!(listed(&paths)? == shown);
+        assert!(std::fs::read(paths.vault_file())? == before);
+        Ok(())
     }
 
     #[test]
@@ -1167,6 +1294,76 @@ mod e3152_tests {
     }
 
     const RESOURCE: &str = "https://first.example.com";
+
+    #[test]
+    fn e4479_legacy_speech_uses_each_exact_token_at_its_first_priority() -> Result<(), Box<dyn std::error::Error>> {
+        let folder = tempfile::tempdir()?;
+        let paths = Paths::new(folder.path());
+        let id = new_id();
+        let suffix = new_id();
+        let original = format!("a{suffix}");
+        let backup = format!("A{suffix}");
+        let mut active = pool(&id, "");
+        for entry in &mut active.backups {
+            entry.value = Secret::new(format!("area1:{backup}"));
+        }
+        let duplicate = new_id();
+        active.backups.push(stored(&duplicate, "Third", &format!("area1:{original}")));
+        active.order.insert(1, duplicate);
+        let mut vault = VaultFile {
+            keys: vec![stored(&id, voice_providers::LEGACY_AZURE_KEY, &format!("area1:{original}"))],
+            pools: vec![active],
+        };
+        for (first, last) in [(&backup, &original), (&original, &backup)] {
+            write(&paths, &vault)?;
+            let before = std::fs::read(paths.vault_file())?;
+            let keys = legacy_speech_keys(&paths, "area1", &original)?;
+            assert!(keys.len() == 2 && keys[0].expose() == first && keys[1].expose() == last);
+            assert!(std::fs::read(paths.vault_file())? == before);
+            vault.pools[0].order.reverse();
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn e4479_legacy_speech_checks_the_complete_stored_value_in_its_region_only() -> Result<(), Box<dyn std::error::Error>> {
+        let folder = tempfile::tempdir()?;
+        let paths = Paths::new(folder.path());
+        let id = new_id();
+        let at_limit: String = new_id().chars().cycle().take(VAULT_VALUE_MAX_BYTES - "area1:".len()).collect();
+        let over = format!("{at_limit}x");
+        let mut vault = VaultFile {
+            keys: vec![stored(&id, voice_providers::LEGACY_AZURE_KEY, &format!("area1:{at_limit}"))],
+            pools: vec![],
+        };
+        write(&paths, &vault)?;
+        let keys = legacy_speech_keys(&paths, "area1", &at_limit)?;
+        assert!(keys.len() == 1 && keys[0].expose() == at_limit);
+        vault.keys[0].value = Secret::new(format!("area1:{over}"));
+        write(&paths, &vault)?;
+        assert!(legacy_speech_keys(&paths, "area1", &over) == Err(selection_changed()));
+
+        let original = new_id();
+        vault.keys[0].value = Secret::new(format!("area1:{original}"));
+        let mut active = pool(&id, "");
+        active.backups[0].value = Secret::new(format!("area2:{over}"));
+        active.backups[1].value = Secret::new(format!("area1:{at_limit}"));
+        vault.pools.push(active);
+        write(&paths, &vault)?;
+        let keys = legacy_speech_keys(&paths, "area1", &original)?;
+        assert!(keys.len() == 2 && keys[0].expose() == at_limit && keys[1].expose() == original);
+        for invalid in [String::new(), format!(" {}", new_id()), format!("{}\n", new_id()), over] {
+            vault.pools[0].backups[1].value = Secret::new(format!("area1:{invalid}"));
+            for _ in 0..2 {
+                write(&paths, &vault)?;
+                let before = std::fs::read(paths.vault_file())?;
+                assert!(legacy_speech_keys(&paths, "area1", &original) == Err(selection_changed()));
+                assert!(std::fs::read(paths.vault_file())? == before);
+                vault.pools[0].order.reverse();
+            }
+        }
+        Ok(())
+    }
 
     #[test]
     fn e4437_rejects_damaged_backups_before_returning_any_candidates() -> Result<(), Box<dyn std::error::Error>> {
