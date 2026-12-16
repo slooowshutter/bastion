@@ -225,6 +225,34 @@ final class DashboardMachineLoad: ObservableObject {
         state(for: id) == .unavailable ? .unavailable : details
     }
 
+    struct AppsVisit: Hashable {
+        let id: String
+        let name: String
+        let details: UUID
+        let placement: UUID
+    }
+
+    func appsVisit(for id: String) -> AppsVisit? {
+        guard let source, let app, let board = source.owner?.owner?.dashboard,
+              let (host, _, _) = checked(id), host.system == "macos", BastionID.isValid(host.welcome),
+              details != .unsupported, details != .unavailable,
+              let choice = DashboardWorkspaceChoice(id, preference: WorkspaceMachineDefault(app), source: source),
+              choice.currentApp(in: source) === app else { return nil }
+        let name = host.record.name
+        guard TailnetApps.safeName(name), name.utf8.elementsEqual(choice.label.utf8),
+              name != id, name != host.record.deviceID else { return nil }
+        return AppsVisit(id: id, name: name, details: detailsVisit, placement: board.placement)
+    }
+
+    func connectedApps(_ shown: AppsVisit) async throws -> TailnetApps {
+        guard !Task.isCancelled, appsVisit(for: shown.id) == shown,
+              let (host, generation, connection) = checked(shown.id) else { throw CancellationError() }
+        let report = try await connection.tailnetApps(generation: generation, expectedHostID: host.welcome)
+        guard await connection.chatActionGeneration == generation, !Task.isCancelled,
+              appsVisit(for: shown.id) == shown else { throw CancellationError() }
+        return report
+    }
+
     func readDetails(_ id: String, visit ticket: UUID) {
         guard ticket == detailsVisit, detailsRequest == nil,
               let (target, generation, connection) = checked(id) else { return }
