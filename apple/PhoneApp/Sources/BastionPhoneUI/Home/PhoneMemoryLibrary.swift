@@ -11,6 +11,24 @@ struct PhoneMemoryLibrary<Machine: View>: View {
     @State private var folded: Set<BNOwnerMemoryKind> = []
     @State private var route: Route?
     @State private var submitted = false
+    @State private var compactSearch = false
+    @Environment(\.dynamicTypeSize) private var size
+    #if os(iOS)
+    @Environment(\.horizontalSizeClass) private var width
+    #endif
+    @FocusState private var focus: Focus?
+
+    private enum Focus: Hashable {
+        case search, note(String), group(BNOwnerMemoryKind)
+    }
+
+    private var compact: Bool {
+        #if os(iOS)
+        width == .compact || size.isAccessibilitySize
+        #else
+        size.isAccessibilitySize
+        #endif
+    }
 
     private enum Route: Hashable {
         case remember
@@ -18,6 +36,8 @@ struct PhoneMemoryLibrary<Machine: View>: View {
     }
 
     var body: some View {
+        let search = OwnerMemoryBook.Search(query)
+        let expanded = compactSearch || search.active
         NavigationStack {
             List {
                 Section {
@@ -36,7 +56,7 @@ struct PhoneMemoryLibrary<Machine: View>: View {
                     Text("Bastion doesn’t guess facts or save anything automatically.")
                         .accessibilityIdentifier("memory.unsupported")
                 } else if book.loaded {
-                    saved
+                    saved(search, expanded: expanded)
                 } else if book.busy {
                     ProgressView("Loading saved notes…")
                 } else {
@@ -74,12 +94,22 @@ struct PhoneMemoryLibrary<Machine: View>: View {
             }
         }
         .safeAreaInset(edge: .bottom) { feedback }
-        .onChange(of: book.loaded) { if !book.loaded { route = nil } }
+        .onChange(of: book.loaded) {
+            if !book.loaded {
+                route = nil
+                query = ""
+                compactSearch = false
+            }
+        }
+        .onChange(of: focus) { prior, next in
+            if prior == .search && next != .search { compactSearch = false }
+        }
         .onChange(of: submitted && !book.busy) { _, finished in
             guard finished else { return }
             submitted = false
             guard book.problem == nil, book.notice != nil else { return }
             query = ""
+            compactSearch = false
             guessed = false
             if let entry = book.entries.first(where: { $0.memoryID == book.selectedID }) {
                 folded.remove(entry.kind)
@@ -93,29 +123,67 @@ struct PhoneMemoryLibrary<Machine: View>: View {
         }
     }
 
-    @ViewBuilder private var saved: some View {
-        let groups = book.groups(matching: query)
+    @ViewBuilder private func saved(_ search: OwnerMemoryBook.Search, expanded: Bool) -> some View {
+        let groups = search.groups(in: book.entries)
         Section {
             HStack {
-                TextField("Search saved notes", text: $query)
-                    .autocorrectionDisabled()
-                    .privacySensitive()
-                    .accessibilityIdentifier("memory.search")
-                if !query.isEmpty {
-                    Button("Clear") { query = "" }
+                if compact && !expanded {
+                    Button {
+                        compactSearch = true
+                    } label: {
+                        Label("Search the memory", systemImage: "magnifyingglass")
+                            .frame(minHeight: PhoneTheme.Metric.tap)
+                    }
+                    .buttonStyle(.borderless)
+                    .accessibilityIdentifier("memory.openSearch")
+                } else {
+                    TextField("Search the memory", text: $query)
+                        .autocorrectionDisabled()
+                        .privacySensitive()
+                        .accessibilityIdentifier("memory.search")
+                        .focused($focus, equals: .search)
+                        .task(id: compactSearch) {
+                            if compactSearch { focus = .search }
+                        }
+                        .onKeyPress(keys: [.escape, .downArrow], phases: .down) { key in
+                            guard key.modifiers.isEmpty, focus == .search, !composing else { return .ignored }
+                            if key.key == .escape {
+                                if !search.active { focus = nil }
+                                query = ""
+                            } else if let group = groups.first(where: { search.active || !folded.contains($0.kind) }),
+                                      let first = group.entries.first {
+                                focus = .note(first.memoryID)
+                            } else if let first = groups.first {
+                                focus = .group(first.kind)
+                            } else {
+                                return .ignored
+                            }
+                            return .handled
+                        }
+                    if compact || !query.isEmpty {
+                        Button(action: closeSearch) {
+                            Label(search.active ? "Clear search" : "Close search", systemImage: "xmark.circle.fill")
+                                .labelStyle(.iconOnly)
+                                .frame(minWidth: PhoneTheme.Metric.tap, minHeight: PhoneTheme.Metric.tap)
+                        }
                         .buttonStyle(.borderless)
                         .accessibilityIdentifier("memory.clear")
+                    }
                 }
             }
             if groups.isEmpty {
-                Text(book.entries.isEmpty ? "No saved notes yet. Choose Remember to add one." : "No matching notes.")
+                Text(book.entries.isEmpty ? "No saved notes yet. Choose Remember to add one." : "Nothing matches. Try other words, or show everything.")
                     .foregroundStyle(.secondary)
                     .accessibilityIdentifier("memory.empty")
+                if search.active && !book.entries.isEmpty {
+                    Button("Show all", action: closeSearch)
+                        .accessibilityIdentifier("memory.showAll")
+                }
             }
         }
         ForEach(groups, id: \.kind) { group in
             let title = OwnerMemoryBook.title(group.kind)
-            let open = !query.isEmpty || !folded.contains(group.kind)
+            let open = search.active || !folded.contains(group.kind)
             Section {
                 if open {
                     ForEach(group.entries, id: \.memoryID) { entry in
@@ -132,6 +200,7 @@ struct PhoneMemoryLibrary<Machine: View>: View {
                             .contentShape(Rectangle())
                         }
                         .buttonStyle(.plain)
+                        .focused($focus, equals: .note(entry.memoryID))
                         .disabled(book.busy)
                         .privacySensitive()
                         .accessibilityIdentifier("memory.note." + entry.memoryID)
@@ -145,7 +214,8 @@ struct PhoneMemoryLibrary<Machine: View>: View {
                         .frame(maxWidth: .infinity, minHeight: PhoneTheme.Metric.tap, alignment: .leading)
                         .contentShape(Rectangle())
                 }
-                .disabled(!query.isEmpty)
+                .focused($focus, equals: .group(group.kind))
+                .disabled(search.active)
                 .accessibilityValue(open ? "Expanded" : "Collapsed")
                 .accessibilityIdentifier("memory.group." + title)
             }
@@ -153,6 +223,28 @@ struct PhoneMemoryLibrary<Machine: View>: View {
         Button("Refresh saved notes") { book.reload() }
             .disabled(book.busy)
             .accessibilityIdentifier("memory.refresh")
+    }
+
+    private func closeSearch() {
+        guard !composing else { return }
+        query = ""
+        compactSearch = false
+        focus = nil
+    }
+
+    private var composing: Bool {
+        #if os(iOS)
+        func marked(_ view: UIView) -> Bool {
+            if view.isFirstResponder { return (view as? any UITextInput)?.markedTextRange != nil }
+            return view.subviews.contains { marked($0) }
+        }
+        return UIApplication.shared.connectedScenes.contains { scene in
+            guard scene.activationState == .foregroundActive, let window = (scene as? UIWindowScene)?.keyWindow else { return false }
+            return marked(window)
+        }
+        #else
+        return (NSApp.keyWindow?.firstResponder as? NSTextView)?.hasMarkedText() == true
+        #endif
     }
 
     @ViewBuilder private var feedback: some View {
@@ -267,10 +359,15 @@ private struct PhoneMemoryNote: View {
                 Text(verbatim: name)
             }
             if let entry {
-                Section {
+                Section("Where it came from") {
                     LabeledContent("Source", value: "You").accessibilityIdentifier("memory.source")
-                    LabeledContent("Saved", value: date(entry).formatted(date: .abbreviated, time: .shortened))
+                    if !name.isEmpty {
+                        LabeledContent("Saved on", value: name).accessibilityIdentifier("memory.machineName")
+                    }
+                    LabeledContent("First saved", value: date(entry).formatted(date: .abbreviated, time: .shortened))
                         .accessibilityIdentifier("memory.learned")
+                    Text("Edits keep the original save date. The words above are the current version.")
+                        .foregroundStyle(.secondary)
                 }
                 Button("Forget", role: .destructive) { confirming = true }
                     .accessibilityIdentifier("memory.forget")

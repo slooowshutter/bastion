@@ -22,7 +22,7 @@ extension AccountSwitch: UsageLimitPolicy {
 
 extension UsageWait: UsageLimitPolicy {
     public func apply(on connection: Connection, generation: Int) async throws {
-        guard canChange else { throw CommandError(code: .failedPrecondition, message: "Check the latest wait.") }
+        guard canChangeRestart else { throw CommandError(code: .failedPrecondition, message: "Check the latest wait.") }
         try await connection.checkedChatAction(request, generation: generation)
     }
 }

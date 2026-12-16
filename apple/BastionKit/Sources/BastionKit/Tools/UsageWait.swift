@@ -16,6 +16,15 @@ public struct UsageWait: Equatable, Identifiable, Sendable {
     public var title: String { chat.title.isEmpty ? "Untitled chat" : chat.title }
     public var account: String { OrganizationAccounts.display(chat.account) ?? "" }
     public var action: String { automatic ? "Wait for me" : "Restart automatically" }
+    public static let resetTooFarReason = "Waits for you, the reset is too far"
+
+    // The host may choose a different account's reset, even if this chat has no reset date.
+    public static func resetTooFar(_ chat: BNChat) -> Bool {
+        chat.state == .limitWait && chat.continuesAtMs == 0 && chat.resetTooFar
+    }
+
+    public var resetTooFar: Bool { Self.resetTooFar(chat) }
+    public var canChangeRestart: Bool { canChange && !resetTooFar }
 
     public static func list(in work: WorkState) -> [Self]? {
         let waiting = work.chats.filter { $0.state == .limitWait && $0.parentChatID.isEmpty }
@@ -39,7 +48,7 @@ public struct UsageWait: Equatable, Identifiable, Sendable {
             let standard = (kind == .claude || kind == .codex) && agents.first?.hasModelProvider != true
             let valid = ["", "on", "off"]
             let known = valid.contains(chat.continueAtReset) && valid.contains(owner.continueAtReset)
-            guard known else { return nil }
+            guard known, !chat.hasResetTooFar || Self.resetTooFar(chat) else { return nil }
             let enabled = ChatAccounts.goesOn(chat: chat.continueAtReset, organization: owner.continueAtReset)
             let labels = [chat.title, space.label]
             let safe = labels.allSatisfy { label in
@@ -214,7 +223,7 @@ public struct UsageWait: Equatable, Identifiable, Sendable {
     }
 
     public func confirmsChange(from previous: Self) -> Bool {
-        guard previous.canChange, canChange, automatic != previous.automatic,
+        guard previous.canChangeRestart, canChangeRestart, automatic != previous.automatic,
               chat.continueAtReset == (automatic ? "on" : "off"),
               chat.continuesAtMs == 0 || (automatic && Date(timeIntervalSince1970: Double(chat.continuesAtMs) / 1000) < .distantFuture),
               workspace == previous.workspace, createdMs == previous.createdMs, projectID == previous.projectID,
@@ -226,7 +235,7 @@ public struct UsageWait: Equatable, Identifiable, Sendable {
     }
 
     public func restartNotice(now: Date, timeZone: TimeZone, locale: Locale) -> String? {
-        guard canChange else { return nil }
+        guard canChangeRestart else { return nil }
         if chat.continueAtReset == "off", chat.continuesAtMs == 0 { return "“\(title)” waits for you." }
         guard chat.continueAtReset == "on" else { return nil }
         if chat.continuesAtMs == 0 { return "Automatic restart is on for “\(title)”. No restart is scheduled." }
@@ -252,7 +261,7 @@ public struct UsageWait: Equatable, Identifiable, Sendable {
         }
         let activity = date(chat.activeMs).map { "Last active \($0)" }
         let reset = date(chat.resetsAtMs).map { "Reset \($0)" } ?? "Reset time unknown"
-        let next = scheduledRestart.flatMap(date).map { "Restart scheduled for \($0)" }
+        let next = resetTooFar ? Self.resetTooFarReason : scheduledRestart.flatMap(date).map { "Restart scheduled for \($0)" }
             ?? (chat.continueAtReset == "on" ? "No restart is scheduled" : "Waits for you")
         return [activity, reset, next].compactMap { $0 }.joined(separator: " · ")
     }

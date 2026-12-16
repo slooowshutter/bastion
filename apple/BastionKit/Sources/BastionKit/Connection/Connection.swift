@@ -869,6 +869,37 @@ public actor Connection {
         guard case .done(let done) = reply, done.unknownFields.data.isEmpty else { throw Self.otherKind }
     }
 
+    func readResetWindow(
+        for policy: ResetDefault, generation: Int, expectedHostID: String
+    ) async throws -> ResetWindowEditor.Reading {
+        let owner = policy.owner
+        guard policy.automatic, Int64(exactly: owner.createdMs) != nil, owner.unknownFields.data.isEmpty else {
+            throw CommandError(code: .failedPrecondition, message: "Review the automatic restart setting again.")
+        }
+        let request = BNReadResetWindow.with {
+            $0.organizationID = owner.organizationID
+            $0.organizationName = owner.name
+            $0.createdMs = owner.createdMs
+            $0.expectedContinueAtReset = owner.continueAtReset
+        }
+        let reply = try await settingReply(.readResetWindow(request), generation, expectedHostID, "the longest wait")
+        guard case .resetWindow(let value) = reply,
+              let reading = ResetWindowEditor.Reading(value, request: request, hostID: expectedHostID, generation: generation)
+        else { throw Self.otherKind }
+        return reading
+    }
+
+    func setResetWindow(_ window: ResetWindowEditor.Window, replacing previous: ResetWindowEditor.Reading) async throws {
+        guard previous.window != window else { throw Self.otherKind }
+        let request = BNSetResetWindow.with {
+            $0.target = previous.request
+            $0.expectedRevision = previous.revision
+            $0.window = window.rawValue
+        }
+        let reply = try await settingReply(.setResetWindow(request), previous.generation, previous.hostID, "the longest wait")
+        guard case .done(let done) = reply, done.unknownFields.data.isEmpty else { throw Self.otherKind }
+    }
+
     private func settingReply(
         _ command: BNCommand.OneOf_Body, _ generation: Int, _ host: String, _ setting: String
     ) async throws -> BNCommandResult.OneOf_Result {
@@ -1377,10 +1408,13 @@ public actor Connection {
     }
 
     public func ownerMemories(generation: Int, expectedHostID: String?) async throws -> BNOwnerMemories {
+        try Task.checkCancellation()
         try checkTarget(generation, expectedHostID)
         let reply = try await enqueue(.listOwnerMemories(.init()), id: BastionID.make(), boundTo: generation)
+        try Task.checkCancellation()
         try checkTarget(generation, expectedHostID)
-        if case .error(let error) = reply.result {
+        guard reply.unknownFields.data.isEmpty else { throw Self.otherKind }
+        if case .error(let error) = reply.result, error.unknownFields.data.isEmpty {
             throw CommandError(code: error.code, message: "This Mac could not read Memory. Check that Bastion is up to date.")
         }
         guard case .ownerMemories(let book) = reply.result, try OwnerMemoryBook.valid(book) else { throw Self.otherKind }
@@ -1389,10 +1423,17 @@ public actor Connection {
 
     /// The receipt carries no note text. A new read supplies the saved words and revision.
     public func changeOwnerMemory(_ change: BNChangeOwnerMemory, generation: Int, expectedHostID: String?) async throws {
+        try Task.checkCancellation()
         try checkTarget(generation, expectedHostID)
+        guard change.unknownFields.data.isEmpty, change.remember.unknownFields.data.isEmpty,
+              change.revise.unknownFields.data.isEmpty else {
+            throw CommandError(code: .invalidArgument, message: "Refresh Memory before changing it.")
+        }
         let reply = try await enqueue(.changeOwnerMemory(change), id: BastionID.make(), boundTo: generation)
+        try Task.checkCancellation()
         try checkTarget(generation, expectedHostID)
-        if case .error(let error) = reply.result {
+        guard reply.unknownFields.data.isEmpty else { throw Self.otherKind }
+        if case .error(let error) = reply.result, error.unknownFields.data.isEmpty {
             let message: String
             switch error.code {
             case .limitExceeded: message = "Memory is full on this Mac."
@@ -1401,7 +1442,7 @@ public actor Connection {
             }
             throw CommandError(code: error.code, message: message)
         }
-        guard case .done = reply.result else { throw Self.otherKind }
+        guard case .done(let receipt) = reply.result, receipt.unknownFields.data.isEmpty else { throw Self.otherKind }
     }
 
     /// Reads only this phone's choices, from the Mac named by its current pairing.
@@ -2549,6 +2590,8 @@ public actor Connection {
             throw CommandError(code: .failedPrecondition, message: "Project instructions require the current Mac connection.")
         case .readClaudeNewChatMode, .setClaudeNewChatMode:
             throw CommandError(code: .failedPrecondition, message: "New chat settings require the current Mac connection.")
+        case .readResetWindow, .setResetWindow:
+            throw CommandError(code: .failedPrecondition, message: "The longest wait requires the current Mac connection.")
         case .runWorkspaceCommand:
             throw CommandError(code: .failedPrecondition, message: "Review Run on the current Mac connection.")
         case .checkWorkspaceCommand:
@@ -2557,6 +2600,8 @@ public actor Connection {
             throw CommandError(code: .failedPrecondition, message: "Reopen requires the current Mac connection.")
         case .readHabitActivity:
             throw CommandError(code: .failedPrecondition, message: "Activity requires the current Mac connection.")
+        case .listOwnerMemories, .changeOwnerMemory:
+            throw CommandError(code: .failedPrecondition, message: "Memory requires the current Mac connection.")
         case .listRedisSources, .scanRedis, .readRedisKey, .readRedisEntries, .readRedisStream, .readRedisServer, .readRedisMetadata:
             throw CommandError(code: .failedPrecondition, message: "A Redis read requires the current Mac connection.")
         case .readWorkspaceArtifact, .listSavedArtifacts, .readSavedArtifact, .changeSavedArtifact,
