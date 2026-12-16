@@ -8,7 +8,7 @@ struct HabitBoardDetail: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
             Text(verbatim: row.name).font(.headline)
-            Text(verbatim: "Monday at 06:00 UTC · \(row.projectName)").foregroundStyle(.secondary)
+            Text(verbatim: "\(HabitRow.cadence) · \(row.projectName)").foregroundStyle(.secondary)
             if row.project == nil {
                 Text("The original project is unavailable. You can still read past reports.")
             }
@@ -128,6 +128,10 @@ struct HabitBoardDetail: View {
 
     func slotStatus(_ at: UInt64) -> String {
         if row.habit.skippedMs.contains(at) { return "Skipped" }
+        return Self.relativeTime(at, checked: checked)
+    }
+
+    static func relativeTime(_ at: UInt64, checked: UInt64) -> String {
         guard at > checked else { return "Pending" }
         return Self.relative.localizedString(for: Date(timeIntervalSince1970: Double(at) / 1_000),
                                              relativeTo: Date(timeIntervalSince1970: Double(checked) / 1_000))

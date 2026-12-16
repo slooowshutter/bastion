@@ -196,10 +196,11 @@ public struct HabitBoard: View {
         ScrollViewReader { reader in
             ScrollView {
                 VStack(alignment: .leading, spacing: 8) {
-                    if let first = rows.sorted.first, let next = first.next {
-                        Text(next > snapshot.checkedMs ? "Next · \(first.name) · \(first.status)" : "Waiting for \(machine) to check the schedule.")
-                            .foregroundStyle(.secondary).font(.callout)
-                    }
+                    Text(verbatim: rows.outlook(checked: snapshot.checkedMs, machine: machine))
+                        .foregroundStyle(.secondary).font(.callout)
+                        .accessibilityIdentifier("habits.outlook")
+                    Text(verbatim: "Checked \(HabitRow.date(snapshot.checkedMs))")
+                        .foregroundStyle(.secondary).font(.caption)
                     ForEach(rows.sorted) { row in
                         VStack(alignment: .leading, spacing: 12) {
                             confirmation(for: row.id, revision: snapshot.revision)
@@ -258,6 +259,22 @@ public struct HabitBoard: View {
         }
     }
 
+    struct RowLabel: View {
+        let row: HabitRow
+        let checked: UInt64
+
+        var body: some View {
+            VStack(alignment: .leading, spacing: 4) {
+                Text(verbatim: row.name).fontWeight(.semibold)
+                Text(verbatim: "\(row.projectName) · \(HabitRow.cadence)").foregroundStyle(.secondary)
+                Text(verbatim: row.schedule(checked: checked)).font(.caption).monospacedDigit()
+                Text(verbatim: row.latestReport).font(.caption).foregroundStyle(.secondary)
+            }
+            .fixedSize(horizontal: false, vertical: true)
+            .accessibilityElement(children: .combine)
+        }
+    }
+
     private func item(_ row: HabitRow, _ snapshot: BNHabitBook, active: Bool) -> some View {
         HStack {
             Button {
@@ -268,11 +285,7 @@ public struct HabitBoard: View {
                     Image(systemName: row.paused ? "square" : "square.fill")
                         .foregroundStyle(Color.accentColor)
                         .accessibilityHidden(true)
-                    VStack(alignment: .leading, spacing: 4) {
-                        Text(verbatim: row.name).fontWeight(.semibold)
-                        Text(verbatim: row.projectName).foregroundStyle(.secondary)
-                        Text(verbatim: row.status).font(.caption).foregroundStyle(.secondary)
-                    }
+                    RowLabel(row: row, checked: snapshot.checkedMs)
                     Spacer(minLength: 0)
                 }
                 .contentShape(Rectangle())
