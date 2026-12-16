@@ -18,6 +18,23 @@ final class PhoneToolsComparisonChecks {
     private var task: Task<Void, Never>?
     var busy: Bool { task != nil }
 
+    struct Review: Equatable {
+        let pair: [Target]
+        let plan: AgentSetupPlan?
+        let feedback: String?
+        fileprivate let clocks: [PhoneModel.HostClock]
+        fileprivate let revision: UUID
+    }
+
+    enum Action {
+        case check, move(String, up: Bool), skip(String), restore(String), copy(String)
+    }
+
+    private(set) var revision = UUID()
+    private var checkedClocks: [PhoneModel.HostClock]?
+    private var edited: AgentSetupPlan?
+    private var feedback: String?
+
     static func options(_ machines: [PhoneMachineRow], model: PhoneModel) -> [Target] {
         let links = machines.compactMap { row -> PhoneMachineLink? in
             let id = row.recordID
@@ -51,6 +68,7 @@ final class PhoneToolsComparisonChecks {
               let current = DashboardCheckPair(options.map(\.mac), previous: pair) else { return }
         let next = current.selecting(id, first: first)
         guard next != current else { return }
+        revision = UUID()
         pair = next
         reconcile(options)
     }
@@ -65,6 +83,10 @@ final class PhoneToolsComparisonChecks {
         task = nil
         target = []
         report = [:]
+        checkedClocks = nil
+        edited = nil
+        feedback = nil
+        revision = UUID()
         notice = stale ? "The selection or connection changed. Check again." : nil
     }
 
@@ -86,9 +108,9 @@ final class PhoneToolsComparisonChecks {
 
     func check(_ shown: [Target], machines: [PhoneMachineRow], model: PhoneModel) {
         guard !busy, !shown.isEmpty, selection(Self.options(machines, model: model)) == shown else { return }
+        clear()
         target = shown
-        report = [:]
-        notice = nil
+        checkedClocks = clocks(for: shown, model: model)
         task = Task {
             let values = await collect(shown, machines: machines, model: model)
             guard !Task.isCancelled else { return }
@@ -104,6 +126,7 @@ final class PhoneToolsComparisonChecks {
         let agents = shown.map { item in model.hosts.first(where: { $0.id == item.mac.id })?.work.agents }
         func current() -> Bool {
             !Task.isCancelled && selection(Self.options(machines, model: model)) == shown
+                && (checkedClocks == nil || clocks(for: shown, model: model) == checkedClocks)
                 && zip(shown, agents).allSatisfy { item, registry in
                     model.hosts.first(where: { $0.id == item.mac.id })?.work.agents == registry
                 }
@@ -129,5 +152,60 @@ final class PhoneToolsComparisonChecks {
         }
         notice = failed ? "Some checks were unavailable. Refresh to try again." : nil
         return values
+    }
+
+    private func clocks(for pair: [Target], model: PhoneModel) -> [PhoneModel.HostClock]? {
+        var clocks: [PhoneModel.HostClock] = []
+        for item in pair {
+            var source = item.link.source
+            source.epoch = item.link.epoch
+            guard BastionID.isValid(source.hostID), BastionID.isValid(item.link.device),
+                  let clock = model.turnClock(on: source)?.host else { return nil }
+            clocks.append(clock)
+        }
+        return clocks
+    }
+
+    func review(for pair: [Target], machines: [PhoneMachineRow], model: PhoneModel) -> Review? {
+        guard !busy, let left = pair.first, let right = pair.last, left.mac.id != right.mac.id,
+              selection(Self.options(machines, model: model)) == pair,
+              let clocks = clocks(for: pair, model: model) else { return nil }
+        let results = currentResults(for: pair, machines: machines, model: model)
+        var plan: AgentSetupPlan?
+        if clocks == checkedClocks, let first = results[left.mac.id], let second = results[right.mac.id] {
+            if let edited, edited.first == first, edited.second == second {
+                plan = edited
+            } else {
+                plan = AgentSetupPlan(first: first, second: second)
+            }
+        }
+        return Review(pair: pair, plan: plan, feedback: plan == edited ? feedback : nil,
+                      clocks: clocks, revision: revision)
+    }
+
+    /// A cached recheck may return exactly the same rows. Old buttons still belong to the previous review.
+    func apply(_ action: Action, to shown: Review, machines: [PhoneMachineRow], model: PhoneModel,
+               write: @MainActor (String) -> Bool = PhoneAgentSetupPlan.write) {
+        guard review(for: shown.pair, machines: machines, model: model) == shown else { return }
+        if case .check = action {
+            check(shown.pair, machines: machines, model: model)
+            return
+        }
+        guard var plan = shown.plan else { return }
+        var message: String?
+        switch action {
+        case .check: return
+        case .move(let id, let up): plan.move(id, up: up)
+        case .skip(let id): plan.skip(id)
+        case .restore(let id): plan.restore(id)
+        case .copy(let id):
+            guard let step = plan.steps.first(where: { $0.id == id }),
+                  let command = AgentInstall.commands[id], command == step.command else { return }
+            message = write(command) ? "Copied the \(step.name) install command on this iPhone."
+                : "Couldn’t copy the \(step.name) install command."
+        }
+        revision = UUID()
+        edited = plan
+        feedback = message
     }
 }

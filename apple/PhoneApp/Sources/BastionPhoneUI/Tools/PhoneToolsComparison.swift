@@ -11,6 +11,7 @@ struct PhoneToolsComparison: View {
     @State private var checks = PhoneToolsComparisonChecks()
     @State private var expanded = false
     @State private var differences = false
+    @Environment(\.scenePhase) private var phase
 
     private var options: [Target] { PhoneToolsComparisonChecks.options(machines, model: model) }
 
@@ -26,6 +27,9 @@ struct PhoneToolsComparison: View {
         .accessibilityValue(expanded ? "Expanded" : "Collapsed")
         .accessibilityIdentifier("tools.compare")
         .onDisappear { checks.clear() }
+        .onChange(of: phase) { _, phase in
+            if phase != .active { checks.clear() }
+        }
         if expanded {
             comparison(options)
                 .fixedSize(horizontal: false, vertical: true)
@@ -41,6 +45,7 @@ struct PhoneToolsComparison: View {
             let first = results[left.mac.id] ?? left.mac
             let second = results[right.mac.id] ?? right.mac
             let rows = DashboardCheckRow.rows(first, second)
+            let review = checks.review(for: pair, machines: machines, model: model)
             Text("Built-in agents last reported for each Mac’s default account.")
             picker("First Mac", left, first: true, choices: choices)
             picker("Second Mac", right, first: false, choices: choices)
@@ -48,12 +53,15 @@ struct PhoneToolsComparison: View {
                 Text("No built-in agents reported.")
             } else {
                 Button(checks.busy ? "Checking…" : results.isEmpty ? "Check" : "Refresh") {
-                    checks.check(pair, machines: machines, model: model)
+                    if let review, expanded { checks.apply(.check, to: review, machines: machines, model: model) }
                 }
-                .disabled(checks.busy || !pair.contains(where: { $0.mac.checks.values.contains(.unchecked) }))
+                .disabled(review == nil || !pair.contains(where: { $0.mac.checks.values.contains(.unchecked) }))
                 .frame(minHeight: PhoneTheme.Metric.tap)
                 .foregroundStyle(C.accent)
                 .accessibilityIdentifier("tools.compare.check")
+                if !checks.busy, review == nil {
+                    Text("Reconnect both Macs to verify the comparison.")
+                }
                 if let notice = checks.notice { Text(verbatim: notice) }
                 Toggle("Only differences", isOn: $differences)
                     .accessibilityIdentifier("tools.compare.differences")
@@ -64,6 +72,11 @@ struct PhoneToolsComparison: View {
                         .accessibilityIdentifier("tools.compare.setup")
                 }
                 report(rows, first: first, second: second)
+                if let review, let plan = review.plan {
+                    PhoneAgentSetupPlan(plan: plan, feedback: review.feedback) { action in
+                        if expanded { checks.apply(action, to: review, machines: machines, model: model) }
+                    }
+                }
             }
         } else {
             Text("Connect two Macs to compare their agent checks.")
@@ -71,10 +84,11 @@ struct PhoneToolsComparison: View {
     }
 
     private func picker(_ label: String, _ selected: Target, first: Bool, choices: [Target]) -> some View {
-        Menu {
+        let revision = checks.revision
+        return Menu {
             ForEach(choices.map(\.mac)) { mac in
                 Button {
-                    guard choices == options else { return }
+                    guard expanded, checks.revision == revision, choices == options else { return }
                     checks.select(mac.id, first: first, from: choices)
                 } label: { Text(verbatim: mac.name) }
             }
