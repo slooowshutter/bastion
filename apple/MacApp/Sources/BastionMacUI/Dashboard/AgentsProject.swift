@@ -36,15 +36,36 @@ struct AgentsProject: Equatable, Identifiable, Sendable {
         return count == 1 ? name : "\(name) (\(id))"
     }
 
+    private static func valid(_ text: String, id: Bool = false) -> Bool {
+        !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty &&
+            !text.unicodeScalars.contains {
+                $0.properties.generalCategory == .control || $0.properties.isBidiControl || (id && $0.properties.isWhitespace)
+            }
+    }
+
+    /// A workspace may have several lead chats. Only count a complete, filtered snapshot.
+    static func workspaceCount(for selected: ID?, in state: DashboardState) -> Int? {
+        guard let selected, valid(selected.hostID, id: true), valid(selected.projectID, id: true) else { return nil }
+        func matches(_ project: AgentsProject) -> Bool {
+            project.id.hostID.utf8.elementsEqual(selected.hostID.utf8) &&
+                project.id.projectID.utf8.elementsEqual(selected.projectID.utf8)
+        }
+        var workspaces = Set<Data>()
+        for lead in state.leads where !lead.isChief && lead.parentID == nil {
+            guard let project = lead.project, matches(project),
+                  lead.hostID.utf8.elementsEqual(selected.hostID.utf8),
+                  valid(lead.id, id: true), valid(lead.workspaceID, id: true) else { return nil }
+            workspaces.insert(Data(lead.workspaceID.utf8))
+        }
+        if workspaces.isEmpty {
+            return state.emptyProjects.contains(where: matches) ? 0 : nil
+        }
+        return workspaces.count
+    }
+
     /// Only unique projects on unique machines are safe to select. Other
     /// pages can still use byID to explain why an entry is unavailable.
     @MainActor static func ordered(_ hosts: [WorkHost]) -> [AgentsProject] {
-        func valid(_ text: String, id: Bool = false) -> Bool {
-            !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty &&
-                !text.unicodeScalars.contains {
-                    $0.properties.generalCategory == .control || $0.properties.isBidiControl || (id && $0.properties.isWhitespace)
-                }
-        }
         let machines = Dictionary(grouping: hosts, by: \.chip.id)
         let labels = byID(hosts)
         var result: [AgentsProject] = []

@@ -68,6 +68,13 @@ struct AgentsHead: View {
         } else {
             Text(total).foregroundStyle(look.muted)
         }
+        if let count = AgentsProject.workspaceCount(for: link.projectID, in: state) {
+            let label = count == 1 ? "1 workspace" : "\(count) workspaces"
+            Text(verbatim: label)
+                .foregroundStyle(look.muted)
+                .accessibilityLabel("\(label) with agents")
+                .accessibilityIdentifier("dashboard.agents.workspaceCount")
+        }
         Text("\(all.filter { $0.status == .running }.count) running").foregroundStyle(look.body)
         let waiting = all.filter { $0.status == .needsYou }
         chip(waiting, word: waiting.count == 1 ? "needs you" : "need you", status: .needsYou, look: look)
