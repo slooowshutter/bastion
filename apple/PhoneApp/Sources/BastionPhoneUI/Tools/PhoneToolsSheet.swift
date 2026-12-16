@@ -124,7 +124,11 @@ struct PhoneToolsContent: View {
             Text("Check a chat’s tools for its actual access.")
         }
         if servers.isEmpty { Text("No servers listed.") }
-        ForEach(servers) { server in
+        if showOrigins, servers.contains(where: { $0.state == .needsLogin }) {
+            Text("In Dashboard → Tools → MCP servers on Mac, select this machine and choose Log in.")
+                .accessibilityIdentifier("tools.hub.login")
+        }
+        ForEach(showOrigins ? loginFirst : servers) { server in
             card(name: server.name, hub: true) {
                 if showOrigins { Text(verbatim: server.origin) }
                 HStack {
@@ -139,7 +143,7 @@ struct PhoneToolsContent: View {
                     }
                 }
                 if let problem = server.problem { Text(verbatim: problem) }
-                if server.state == .needsLogin {
+                if !showOrigins, server.state == .needsLogin {
                     Text("On your Mac, open Dashboard → Tools → MCP servers and choose Log in.")
                 }
                 if let machine, let retry, let target = retry.target(machine, server) {
@@ -162,6 +166,10 @@ struct PhoneToolsContent: View {
                 }
             }
         }
+    }
+
+    var loginFirst: [PhoneToolServer] {
+        servers.filter { $0.state == .needsLogin } + servers.filter { $0.state != .needsLogin }
     }
 
     private func tone(_ state: BNMcpServerState) -> Color {

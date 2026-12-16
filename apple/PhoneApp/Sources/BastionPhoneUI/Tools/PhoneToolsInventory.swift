@@ -58,10 +58,7 @@ struct PhoneToolsInventory: View {
                     .accessibilityIdentifier("tools.inventory.read")
                     if let problem = reader.problem { Text(verbatim: problem) }
                     if let servers = reader.servers {
-                        if servers.isEmpty { Text("No agent servers reported.") }
-                        ForEach(servers, id: \.name) { server in
-                            row(server, agent: choice.keys.agent)
-                        }
+                        PhoneToolsInventoryRows(servers: servers, agent: choice.keys.agent)
                     }
                 }
             }
@@ -75,13 +72,58 @@ struct PhoneToolsInventory: View {
         }
         .onChange(of: options, initial: true) { _, latest in reader.reset(latest) }
     }
+}
 
-    private func row(_ server: BNAgentServer, agent: String) -> some View {
+struct PhoneToolsInventoryRows: View {
+    let servers: [BNAgentServer]
+    let agent: String
+
+    private enum Purpose { case signIn, sharing, other }
+
+    var body: some View {
+        let groups = Dictionary(grouping: servers) { server -> Purpose in
+            if server.status == "needs_auth" { return .signIn }
+            if server.copyable && !server.inBastion && (server.status == "connected" || server.status == "configured") {
+                return .sharing
+            }
+            return .other
+        }
+        if servers.isEmpty { Text("No agent servers reported.") }
+        if let login = groups[.signIn] {
+            heading("Sign in on Mac")
+            if agent == AgentKinds.claude.builtInID {
+                Text(verbatim: "Open Settings → Agents → What each agent loads. Choose Sign in for this account or Manage on claude.ai for connectors.")
+                    .accessibilityIdentifier("tools.inventory.login")
+            } else {
+                Text("Sign in through the agent on your Mac.")
+                    .accessibilityIdentifier("tools.inventory.login")
+            }
+            ForEach(login, id: \.name) { row($0) }
+        }
+        if let sharing = groups[.sharing] {
+            heading("Review sharing on Mac")
+            Text("In Settings → Agents → What each agent loads, look for Give to every agent in the server menu.")
+                .accessibilityIdentifier("tools.inventory.sharing")
+            ForEach(sharing, id: \.name) { row($0) }
+        }
+        if let other = groups[.other] {
+            if groups.count > 1 { heading("Other agent servers") }
+            ForEach(other, id: \.name) { row($0) }
+        }
+    }
+
+    private func heading(_ title: String) -> some View {
+        Text(verbatim: title).phoneFont(H.rowSize, .semibold).foregroundStyle(C.text)
+            .padding(.top, H.gap)
+            .accessibilityAddTraits(.isHeader)
+    }
+
+    private func row(_ server: BNAgentServer) -> some View {
         let state = switch server.status {
         case "connected": "Connected · \(server.toolCount) \(server.toolCount == 1 ? "tool" : "tools")"
         case "configured": "Configured"
         case "pending": "Pending"
-        case "needs_auth": "Needs sign-in"
+        case "needs_auth": server.transport == "claudeai-proxy" ? "Needs sign-in on claude.ai" : "Needs sign-in"
         case "failed": "Failed"
         case "off": "Off"
         case "disabled": "Disabled"
@@ -91,16 +133,7 @@ struct PhoneToolsInventory: View {
             Text(verbatim: server.name).phoneFont(H.rowSize, .semibold).foregroundStyle(C.text)
             Text(verbatim: state)
             if !server.urlHost.isEmpty { Text(verbatim: server.urlHost) }
-            if server.inBastion { Text("Also in the hub") }
-            if server.status == "needs_auth" {
-                if agent == AgentKinds.claude.builtInID {
-                    Text("On your Mac, open Settings → Agents → What each agent loads and choose Sign in.")
-                } else {
-                    Text("Sign in through the agent on your Mac.")
-                }
-            } else if server.copyable && !server.inBastion && (server.status == "connected" || server.status == "configured") {
-                Text("To check sharing options on your Mac, look for Give to every agent in Settings → Agents → What each agent loads.")
-            }
+            if server.inBastion { Text("Also in the hub by name or address") }
         }
         .frame(maxWidth: .infinity, alignment: .leading)
         .padding(PhoneTheme.Metric.cardInside)
