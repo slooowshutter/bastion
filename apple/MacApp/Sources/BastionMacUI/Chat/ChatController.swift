@@ -125,7 +125,7 @@ public final class ChatController {
     /// file that was in front when the owner left this workspace.
     private(set) var chatChoices: [String: UUID] = [:]
     /// A chat that this app just made, until its host lists it.
-    private var made: [BNChat] = []
+    private var made: [ChatKey: BNChat] = [:]
     private var expanded: [String: Set<String>] = [:]
     private var drafts: [String: String] = [:]
     private var unsavedDrafts: Set<String> = []
@@ -278,9 +278,12 @@ public final class ChatController {
         let key = hostID + "/" + workspaceID
         if let known = passChats?[key] { return known }
         var chats = work(ofHost: hostID)?.chats(ofWorkspace: workspaceID) ?? []
-        let listed = Set(chats.map(\.chatID))
-        made.removeAll { listed.contains($0.chatID) }
-        chats.append(contentsOf: made.filter { $0.workspaceID == workspaceID })
+        if !made.isEmpty {
+            for chat in chats { made[ChatKey(hostID: hostID, chatID: chat.chatID)] = nil }
+            for (key, chat) in made where key.hostID == hostID && chat.workspaceID == workspaceID {
+                chats.append(chat)
+            }
+        }
         let sorted = chats.sorted { ($0.createdMs, $0.chatID) < ($1.createdMs, $1.chatID) }
         passChats?[key] = sorted
         return sorted
@@ -599,12 +602,17 @@ public final class ChatController {
     /// the chats of each in the order of their tabs. For the notifications,
     /// "Next Unread" and the count of the rail (CONTRACTS-6.md section 8).
     public func railDots() -> [ChatDotInfo] {
+        railDots { _ in true }
+    }
+
+    private func railDots(including include: (ShownChat) -> Bool) -> [ChatDotInfo] {
         var out: [ChatDotInfo] = []
         for host in currentHosts() {
             // An archived workspace is not in the rail: its chats do not count.
             let rows = WorkspaceList.sections(WorkController.active(host.work)).flatMap(\.projects).flatMap(\.rows)
             for row in rows {
                 for chat in chats(ofWorkspace: row.id, onHost: host.chip.id) {
+                    guard include(ShownChat(hostID: host.chip.id, workspaceID: row.id, chatID: chat.chatID)) else { continue }
                     // The tool of the oldest approval: known for the chats on the screen.
                     let tool = slots[chat.chatID] != nil ? (state(of: chat.chatID, onHost: host.chip.id)?.approvals.first?.request.toolName ?? "") : ""
                     out.append(
@@ -617,7 +625,60 @@ public final class ChatController {
         return out
     }
 
-    /// The host of a workspace, for a chat that a notification names.
+    /// A notification carries no host. Count even offline and archived copies
+    /// when deciding whether the raw chat ID identifies only one chat.
+    private func chatDestinations() -> [String: ShownChat] {
+        let hosts = currentHosts()
+        var listed = Set<String>()
+        var targets: [String: ShownChat] = [:]
+        for host in hosts {
+            let id = host.chip.id
+            let ready = !id.isEmpty && isReady(id) && hasHostSnapshot(id) && hosts.count(where: { $0.chip.id == id }) == 1
+            let workspaces = Dictionary(grouping: host.work.workspaces, by: \.workspaceID).compactMapValues { rows -> BNWorkspace? in
+                guard ready, rows.count == 1, let workspace = rows.first, !workspace.workspaceID.isEmpty,
+                      workspace.state == .ready, workspace.archivedMs == 0, !host.work.isChiefWorkspace(workspace.workspaceID)
+                else { return nil }
+                return workspace
+            }
+            for chat in host.work.chats {
+                guard listed.insert(chat.chatID).inserted else {
+                    targets[chat.chatID] = nil
+                    continue
+                }
+                guard !chat.chatID.isEmpty, let workspace = workspaces[chat.workspaceID],
+                      workspace.workspaceID.utf8.elementsEqual(chat.workspaceID.utf8)
+                else { continue }
+                targets[chat.chatID] = ShownChat(hostID: id, workspaceID: chat.workspaceID, chatID: chat.chatID)
+            }
+        }
+        // A create reply is local to its own Mac until that Mac lists it.
+        for key in made.keys where targets[key.chatID]?.hostID != key.hostID {
+            targets[key.chatID] = nil
+        }
+        return targets
+    }
+
+    func destination(forChat chatID: String) -> ShownChat? {
+        guard let target = chatDestinations()[chatID], target.chatID.utf8.elementsEqual(chatID.utf8) else { return nil }
+        return target
+    }
+
+    func nextUnread() -> ShownChat? {
+        let targets = chatDestinations()
+        var current: String?
+        let rail = railDots { chat in
+            // Keep the exact starting row even if its ID alone is ambiguous.
+            if chat == shown {
+                current = chat.chatID
+                return true
+            }
+            return targets[chat.chatID] == chat
+        }
+        guard let next = NextUnread.next(rail: rail, currentChatID: current) else { return nil }
+        return targets[next]
+    }
+
+    /// The first host listing a workspace. A workspace ID alone cannot route a chat.
     public func hostID(ofWorkspace workspaceID: String) -> String? {
         currentHosts().first { $0.work.workspaces.contains { $0.workspaceID == workspaceID } }?.chip.id
     }
@@ -1157,6 +1218,9 @@ public final class ChatController {
     /// Removing an old copy clears that host's position. A draft and selection
     /// still belong to the shared ID until the last copy is gone.
     private func forgetKeys(_ message: BNHostMessage, from hostID: String) {
+        if case .resumeReset(let reset)? = message.body, case .host? = reset.state {
+            made = made.filter { $0.key.hostID != hostID }
+        }
         guard case .hostEvent(let hostEvent)? = message.body else { return }
         // The hosts now, not the copy of a pass: the event is applied.
         let others = hosts().filter { $0.chip.id != hostID }
@@ -1179,6 +1243,7 @@ public final class ChatController {
 
     private func forgetChat(_ chatID: String, onHost hostID: String, elsewhere: Bool) {
         let key = ChatKey(hostID: hostID, chatID: chatID)
+        made[key] = nil
         seen[key] = nil
         unsavedSeen.remove(key)
         seenWritten[key] = nil
@@ -1300,7 +1365,7 @@ public final class ChatController {
             let chat = try await create.value
             // The agent of the menu is the one that "+" takes from now on.
             if agent != nil, !agentID.isEmpty { rememberAgent(agentID, inWorkspace: workspaceID) }
-            made.append(chat)
+            made[ChatKey(hostID: hostID, chatID: chat.chatID)] = chat
             select(chat.chatID, inWorkspace: workspaceID)
             changed()
             focusComposer()

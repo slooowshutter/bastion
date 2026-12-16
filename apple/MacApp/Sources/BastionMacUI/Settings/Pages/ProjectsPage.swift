@@ -411,6 +411,14 @@ private struct ProjectsBody: View {
                 }
                 ProjectsRowList(model: model, content: content, source: source, rows: ProjectsRow.allCases, headings: true, dirty: $dirty)
                 if let app = model.app, app.work === work, let ref = content.ref {
+                    if let scope = ProjectPreferenceScope(ref, app: app), let defaults = app.chat.defaults {
+                        if let run = ProjectRunSetting(scope, app: app) {
+                            ProjectRunSection(model: model, setting: run, defaults: defaults)
+                                .id(run.identity)
+                        }
+                        ProjectPreviewSection(model: model, scope: scope, defaults: defaults)
+                            .id(scope.key)
+                    }
                     ProjectChatSection(settings: model, store: app.chat.chatSettings, ref: ref)
                         .id(ref)
                 }

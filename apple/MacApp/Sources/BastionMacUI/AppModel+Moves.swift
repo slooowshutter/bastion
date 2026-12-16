@@ -270,13 +270,35 @@ extension AppModel {
         return addMoveItems(to: menu, workspace: selected.workspace, hostID: hostID)
     }
 
-    /// Card A926. The menu of a row of the tab Workspaces: the move items of
-    /// its workspace, as the machine's menu has them for the selected one.
-    /// `nil` when it has none.
+    /// A right click on another row must never mark the selected workspace read.
     fileprivate func workspaceMenu(_ workspaceID: String, onHost hostID: String) -> NSMenu? {
         guard let workspace = hosts[hostID]?.work.workspaces.first(where: { $0.workspaceID == workspaceID }) else { return nil }
-        let menu = addMoveItems(to: nil, workspace: workspace, hostID: hostID)
-        return menu?.items.isEmpty == false ? menu : nil
+        let moves = addMoveItems(to: nil, workspace: workspace, hostID: hostID)
+        guard workspace.state == .ready, let selected = work.selected, selected.hostID == hostID,
+              selected.workspace == workspace, let owner = (host as? DockAppHost)?.controller,
+              canUseWorkspaceMenu(in: owner) else { return moves?.items.isEmpty == false ? moves : nil }
+        let read = owner.workspaceReadAction()
+        let item = DockMenuAction.item("Mark as read") { [weak self, weak owner] in
+            guard let self, let owner, self.canUseWorkspaceMenu(in: owner) else { return }
+            _ = read?()
+        }
+        item.isEnabled = read != nil
+        let menu = moves ?? NSMenu()
+        menu.autoenablesItems = false
+        if !menu.items.isEmpty { menu.addItem(.separator()) }
+        menu.addItem(item)
+        if let run = projectRun.item(in: self) { menu.addItem(run) }
+        return menu
+    }
+
+    func canUseWorkspaceMenu(in owner: DockWindowController) -> Bool {
+        guard let window = owner.window, let panel = owner.workShell?.view.list as? WorkPanelView,
+              panel.window === window, !panel.isHiddenOrHasHiddenAncestor, work.isListOpen,
+              owner.work === work, owner.chat === chat, owner.dashboard?.model.registeredApp() === self,
+              !owner.home.isOn, !owner.chief.isOn, !owner.palette.isOpen,
+              !owner.root.hasSheet, window.attachedSheet == nil, !anySheetOpen(), TourPresenter.current == nil
+        else { return false }
+        return true
     }
 
     /// Card A926. The places that the selected workspace can move to now,

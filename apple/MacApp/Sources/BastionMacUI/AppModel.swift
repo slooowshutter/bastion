@@ -206,6 +206,7 @@ public final class AppModel {
     private var selectedTabID: String?
     /// A terminal that this app just opened, until its tab exists.
     private var openedTabID: String?
+    let projectRun = ProjectRun()
     private var drawer: DrawerKind?
     /// True from the start of `stop`: nothing starts the engine again.
     var stopping = false
@@ -327,8 +328,9 @@ public final class AppModel {
             return names
         }
         usage.openChat = { [weak self] chatID in
-            guard let self, let chat = self.hosts.values.flatMap(\.work.chats).first(where: { $0.chatID == chatID }) else { return }
-            self.showChat(chatID, inWorkspace: chat.workspaceID)
+            guard let self, let target = self.chat.destination(forChat: chatID),
+                  self.usage.host()?.id == target.hostID else { return }
+            self.showChat(target)
         }
         usage.changed = { [weak self] in self?.render() }
         // Card A42: the limit lines follow the capability `limits` (CONTRACTS-5.md 18.2).
@@ -436,13 +438,17 @@ public final class AppModel {
 
     /// Shows a chat: its workspace is selected, and the chat in it.
     public func showChat(_ chatID: String, inWorkspace workspaceID: String) {
-        guard let hostID = chat.hostID(ofWorkspace: workspaceID) else { return }
-        chat.show(chatID, inWorkspace: workspaceID)
-        work.show(workspaceID: workspaceID, onHost: hostID)
-        if work.selected?.hostID == hostID, work.selected?.workspace.workspaceID == workspaceID,
-            chat.shown?.chatID == chatID {
-            dock.controller.dock.setGroup(holding: DockChatHost.panelID(chatID), visible: true)
-        }
+        guard let target = chat.destination(forChat: chatID),
+              target.workspaceID.utf8.elementsEqual(workspaceID.utf8) else { return }
+        showChat(target)
+    }
+
+    private func showChat(_ target: ShownChat) {
+        chat.show(target.chatID, inWorkspace: target.workspaceID)
+        work.show(workspaceID: target.workspaceID, onHost: target.hostID)
+        guard work.selected?.hostID == target.hostID, work.selected?.workspace.workspaceID == target.workspaceID,
+              chat.shown == target else { return }
+        dock.controller.dock.setGroup(holding: DockChatHost.panelID(target.chatID), visible: true)
         chat.focusComposer()
     }
 
@@ -474,18 +480,17 @@ public final class AppModel {
 
     /// True when "Next Unread" has a chat to show (the menu item is on).
     public var hasNextUnread: Bool {
-        NextUnread.next(rail: chat.railDots(), currentChatID: chat.shown?.chatID) != nil
+        chat.nextUnread() != nil
     }
 
     /// "Next Unread" (shift-cmd-J): the next chat that needs the owner, then
     /// the unread ones, then the failed ones (CONTRACTS-6.md section 8).
     public func showNextUnread() {
-        let rail = chat.railDots()
-        guard let next = NextUnread.next(rail: rail, currentChatID: chat.shown?.chatID), let info = rail.first(where: { $0.id == next }) else {
+        guard let next = chat.nextUnread() else {
             NSSound.beep()
             return
         }
-        showChat(info.id, inWorkspace: info.workspaceID)
+        showChat(next)
     }
 
     /// The menu of the host chip of the header: "Screen Sharing" for a
@@ -1114,6 +1119,7 @@ public final class AppModel {
             if host.state.seq != previous, case .hostEvent(let event) = message.body,
                case .terminalRemoved(let gone) = event.event {
                 work.machineTerminal.removed(gone.terminalID, hostID: hostID, connection: host.connection)
+                projectRun.removed(gone.terminalID, on: host.connection)
             }
             if effect == .subscribeAgain {
                 host.state.clearTerminalActivity()
@@ -1932,6 +1938,7 @@ public final class AppModel {
         // terminals are in the Terminal drawer then.
         chat.follow()
         review.follow()
+        projectRun.refresh(in: self)
         artifactSheet?.checkPresentation()
         // A terminal of `open_agent_login` belongs to no workspace: it shows
         // in every one while it is open (card A42).
@@ -1978,6 +1985,7 @@ public final class AppModel {
             // action decides whether to focus it once both have arrived.
             selectedTabID = tabs.first { $0.id == lastTabs[workspaceID] }?.id ?? tabs.last {
                 !work.machineTerminal.awaiting($0, on: hosts[$0.hostID])
+                    && !projectRun.awaiting($0, on: hosts[$0.hostID])
             }?.id
         }
         lastTabs[workspaceID] = selectedTabID

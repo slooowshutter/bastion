@@ -57,6 +57,38 @@ extension ChatController {
     }
 }
 
+/// The same local preference key must survive a reconnect but not a change
+/// of pairing, organization or project. A visible control pins the live visit too.
+@MainActor
+struct ProjectPreferenceScope: Equatable {
+    let ref: ProjectSettingsRef
+    let machine: LiveMachineTarget
+    let organization: BNOrganization
+    let epoch: UInt32
+    let generation: Int
+    let key: String
+
+    init?(_ ref: ProjectSettingsRef, app: AppModel) {
+        let id = ref.hostID
+        guard let mac = LiveMachineTarget.resolve(id, in: app), !mac.welcome.isEmpty,
+              let host = app.hosts[id], let epoch = host.state.epoch, let generation = app.dashboardGeneration(id),
+              BastionID.isValid(ref.projectID), host.work.chief.home?.projectID != ref.projectID,
+              host.work.projects.count(where: { $0.projectID == ref.projectID }) == 1,
+              let project = host.work.projects.first(where: { $0.projectID == ref.projectID }),
+              !project.chief, project.createdMs > 0, BastionID.isValid(project.organizationID),
+              host.work.organizations.count(where: { $0.organizationID == project.organizationID }) == 1,
+              let org = host.work.organizations.first(where: { $0.organizationID == project.organizationID }),
+              org.createdMs > 0 else { return nil }
+        self.ref = ref
+        machine = mac
+        organization = org
+        self.epoch = epoch
+        self.generation = generation
+        key = ProjectChatDefaults.digest([id, mac.welcome, mac.record.deviceID, mac.record.hostKey ?? "", ref.projectID,
+                                          String(project.createdMs), org.organizationID, String(org.createdMs)])
+    }
+}
+
 @MainActor
 struct ProjectChatDefaults: Equatable {
     struct Choice: Equatable {
@@ -81,7 +113,7 @@ struct ProjectChatDefaults: Equatable {
     let efforts: [AgentChoice]
 
     /// Keep names, addresses and account aliases out of the preference keys and values.
-    private static func digest(_ parts: [String]) -> String {
+    fileprivate static func digest(_ parts: [String]) -> String {
         let key = parts.map { Data($0.utf8).base64EncodedString() }.joined(separator: ".")
         return Data(SHA256.hash(data: Data(key.utf8))).base64EncodedString()
     }
@@ -93,24 +125,16 @@ struct ProjectChatDefaults: Equatable {
 
     init?(_ ref: ProjectSettingsRef, app: AppModel) {
         let id = ref.hostID
-        guard let mac = LiveMachineTarget.resolve(id, in: app), !mac.welcome.isEmpty,
-              let host = app.hosts[id], let epoch = host.state.epoch, let generation = app.dashboardGeneration(id),
-              BastionID.isValid(ref.projectID), host.work.chief.home?.projectID != ref.projectID,
-              host.work.projects.count(where: { $0.projectID == ref.projectID }) == 1,
-              let project = host.work.projects.first(where: { $0.projectID == ref.projectID }),
-              !project.chief, project.createdMs > 0, BastionID.isValid(project.organizationID),
-              host.work.organizations.count(where: { $0.organizationID == project.organizationID }) == 1,
-              let org = host.work.organizations.first(where: { $0.organizationID == project.organizationID }),
-              org.createdMs > 0 else { return nil }
+        guard let context = ProjectPreferenceScope(ref, app: app), let host = app.hosts[id] else { return nil }
+        let org = context.organization
         self.ref = ref
-        self.epoch = epoch
-        self.generation = generation
-        connection = ObjectIdentifier(mac.connection)
+        epoch = context.epoch
+        generation = context.generation
+        connection = ObjectIdentifier(context.machine.connection)
         let chat = app.chat
         revision = chat.chatSettings.projectRevision
         visit = chat.part5.projectListVisit[id]
-        scope = Self.digest([id, mac.welcome, mac.record.deviceID, mac.record.hostKey ?? "", ref.projectID,
-                             String(project.createdMs), org.organizationID, String(org.createdMs)])
+        scope = context.key
         let saved = chat.chatSettings.projectChat(scope)
         self.saved = saved
         var logins = [String: String]()

@@ -2007,6 +2007,11 @@ public final class ReviewController {
     /// then the browser at `localhost`. A port of this Mac needs no forward.
     public func openPort(_ port: UInt16, of key: Key? = nil) async {
         guard let key = key ?? self.key else { return }
+        await openPort(port, of: key, preview: nil) { true }
+    }
+
+    func openPort(_ port: UInt16, of key: Key, preview: ProjectPreview?, current: @MainActor () -> Bool) async {
+        guard current() else { return }
         // Card A945c: no forward to a workspace that moves or moved (CONTRACTS-8.md 7.12).
         guard movedReason(key) == nil else { return }
         // Only a port that the host lists for this workspace (11.2 rule 3).
@@ -2019,21 +2024,45 @@ public final class ReviewController {
             return
         }
         guard let target = forwardTarget(key.hostID, key.workspaceID, port) else {
-            if let url = URL(string: "http://localhost:\(port)") { openURL(url) }
+            if let preview {
+                guard preview.scope.machine.record.isLocal, let url = preview.address(port), current() else { return }
+                openURL(url)
+            } else if let url = URL(string: "http://localhost:\(port)") { openURL(url) }
             return
         }
-        if let open = forwards[key]?[port]?.localPort {
+        if let preview {
+            let record = preview.scope.machine.record
+            guard case .webSocket(let socket) = record.endpoint, socket == target.socketURL,
+                  record.deviceID == target.deviceID, !target.token.isEmpty,
+                  target.workspaceID == key.workspaceID, target.port == port else { return }
+        } else if let open = forwards[key]?[port]?.localPort {
             if let url = PortLink(port: port, localPort: open).url { openURL(url) }
             return
         }
         guard forwards[key]?[port]?.isOpening != true else { return }
+        let previous = forwards[key]?[port]
         forwards[key, default: [:]][port] = Forward(isOpening: true)
         changed()
         do {
-            let info = try await forwarder.open(target)
+            let info: ForwardInfo
+            if preview != nil {
+                guard let verified = try await forwarder.openVerified(target) else {
+                    forwards[key]?[port] = previous
+                    notice("A different machine is using this preview. Check its port link.")
+                    changed()
+                    return
+                }
+                info = verified
+            } else {
+                info = try await forwarder.open(target)
+            }
             forwards[key, default: [:]][port] = Forward(localPort: info.localPort)
             changed()
-            if let url = PortLink(port: port, localPort: info.localPort).url { openURL(url) }
+            if let preview {
+                guard current(), forwardProblem(key.hostID) == nil, forwardTarget(key.hostID, key.workspaceID, port) == target,
+                      let url = preview.address(info.localPort) else { return }
+                openURL(url)
+            } else if let url = PortLink(port: port, localPort: info.localPort).url { openURL(url) }
         } catch is CancellationError {
             // The owner closed the link while it opened: nothing to say.
             forwards[key]?[port] = nil
