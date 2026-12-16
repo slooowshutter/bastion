@@ -143,6 +143,9 @@ public struct GetStartedFacts: Equatable, Sendable {
     }
     /// The projects of the chosen Mac, oldest first.
     public var projects: [Project] = []
+    // The Git observation can change without changing the project the owner picked.
+    var projectBranch: String?
+    var projectChanges: String?
     /// Every host sent its first state: the app can tell if it has a workspace.
     public var loaded = false
     /// The workspaces of every host.

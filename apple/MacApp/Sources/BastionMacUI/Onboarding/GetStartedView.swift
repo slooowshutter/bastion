@@ -524,7 +524,10 @@ public final class GetStartedView: NSView {
         let name = gsLabel(project.name, 16, .medium, color: GS.text)
         let place = gsLabel("\(project.folder) on \(model.chosenName)", 12.5, color: GS.mute)
         let head = GSRow(lead: GSTile(.folder, size: 46, accent: true), leadSize: 46, words: [name, place], trail: nil)
-        let facts = GSFacts([("Mac", model.chosenName), ("Folder", project.folder), ("Origin", project.origin.isEmpty ? "None" : project.origin)])
+        let origin = GitHubOrigin.repository("https://" + project.origin)
+        let facts = GSFacts([("Branch", model.facts.projectBranch ?? "Unavailable"),
+                             ("Changes", model.facts.projectChanges ?? "Unavailable"),
+                             ("Origin", project.origin.isEmpty ? "None" : origin.map { ToolCallText.safe($0) } ?? "Unavailable")])
         return GSGroup([head, facts])
     }
 }
