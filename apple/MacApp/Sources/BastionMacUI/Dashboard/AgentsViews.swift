@@ -143,6 +143,7 @@ struct AgentsTree: View {
     let state: DashboardState
     let front: String?
     let folded: Set<String>
+    var fleet: [String: AgentFleetReport] = [:]
     let select: @MainActor (DashboardAgent) -> Void
     let fold: @MainActor (String) -> Void
     @State private var width: CGFloat = 0
@@ -168,7 +169,8 @@ struct AgentsTree: View {
                         .frame(width: CGFloat(row.branches.count) * indent)
                     }
                     AgentsCard(model: model, agent: row.agent, turn: turns[row.id], stopped: stopped.contains(row.id),
-                               usage: report?.summary(for: row.id, includingChildren: row.childCount > 0),
+                               usage: fleet[row.agent.hostID]?.cardSummary(for: row.id, branch: row.childCount > 0)
+                                   ?? report?.summary(for: row.id, includingChildren: row.childCount > 0),
                                isFront: row.id == front, children: row.childCount, open: !folded.contains(row.id),
                                waitingBelow: row.waitingBelow, keys: AgentsTreeKeys(row.agent, in: model, link: link),
                                select: select) { fold(row.id) }
