@@ -64,3 +64,30 @@ import SwiftUI
         Waits(on: date, in: days, now: now, calendar: calendar, filter: .all).duration
     }
 }
+
+extension FeedLaneDay {
+    /// The start can be on an earlier day. Clip only after checking the full
+    /// measured duration against that chat's unique creation event.
+    static func turnSpans(
+        on day: WorkspaceFeed.Day, in days: [WorkspaceFeed.Day], now: Date, calendar: Calendar
+    ) -> [String: Range<UInt64>] {
+        guard let date = day.id, let interval = calendar.dateInterval(of: .day, for: date),
+              day.events.contains(where: { $0.turn != nil }) else { return [:] }
+        let midnight = WorkspaceStages.ms(interval.start)
+        let end = WorkspaceStages.ms(interval.end)
+        let current = WorkspaceStages.ms(now)
+        let starts = Dictionary(grouping: days.lazy.flatMap(\.events).filter { $0.id.hasPrefix("start/") }, by: \.chatID)
+        var spans = [String: Range<UInt64>]()
+        for event in day.events {
+            guard let turn = event.turn, event.filter == .agents, !event.pending, !event.commit, event.request == nil,
+                  event.id == "recorded/\(turn.id)", event.ms == turn.endMs, event.ms <= current,
+                  event.ms > midnight, event.ms < end, let duration = turn.durationMs, duration > 0,
+                  let chat = event.chatID, chat.utf8.elementsEqual(turn.chatID.utf8),
+                  let matches = starts[chat], matches.count == 1, let start = matches.first,
+                  start.id.utf8.elementsEqual(("start/" + chat).utf8), start.date != nil, start.filter == .agents,
+                  !start.pending, start.turn == nil, start.ms <= event.ms, duration <= event.ms - start.ms else { continue }
+            spans[event.id] = max(midnight, event.ms - duration)..<event.ms
+        }
+        return spans
+    }
+}
