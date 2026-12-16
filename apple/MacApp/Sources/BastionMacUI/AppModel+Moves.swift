@@ -223,7 +223,12 @@ extension AppModel {
         work.hostName = { [weak self] hostID in self?.moveHosts.record(forHostID: hostID)?.name }
         // Card A926. The menu of a machine of the tab Workspaces, and of a row of its list.
         work.hostMenu = { [weak self] hostID in self?.fullHostChipMenu(forHost: hostID) }
-        work.rowMenu = { [weak self] workspaceID, hostID in self?.workspaceMenu(workspaceID, onHost: hostID) }
+        var lastMenu = UUID()
+        work.rowMenu = { [weak self] workspaceID, hostID in
+            let visit = UUID()
+            lastMenu = visit
+            return self?.workspaceMenu(workspaceID, onHost: hostID) { lastMenu == visit }
+        }
     }
 
     /// The connection of a record for a move, or `nil` when it is not ready.
@@ -271,7 +276,7 @@ extension AppModel {
     }
 
     /// A right click on another row must never mark the selected workspace read.
-    fileprivate func workspaceMenu(_ workspaceID: String, onHost hostID: String) -> NSMenu? {
+    fileprivate func workspaceMenu(_ workspaceID: String, onHost hostID: String, current: @escaping @MainActor () -> Bool) -> NSMenu? {
         guard let workspace = hosts[hostID]?.work.workspaces.first(where: { $0.workspaceID == workspaceID }) else { return nil }
         let moves = addMoveItems(to: nil, workspace: workspace, hostID: hostID)
         guard workspace.state == .ready, let selected = work.selected, selected.hostID == hostID,
@@ -286,7 +291,10 @@ extension AppModel {
         let menu = moves ?? NSMenu()
         menu.autoenablesItems = false
         if !menu.items.isEmpty { menu.addItem(.separator()) }
+        let details = WorkspaceMenuDetails(self, owner)
+        details?.addSummary(to: menu, in: self)
         menu.addItem(item)
+        details?.addActions(to: menu, in: self, owner: owner, current: current)
         if let run = projectRun.item(in: self) { menu.addItem(run) }
         if let preview = ProjectPreview.menuItem(in: self) { menu.addItem(preview) }
         return menu
