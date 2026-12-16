@@ -568,15 +568,13 @@ fn saved_key(paths: &Paths, expected: &pb::VaultPool, id: &str) -> Result<(Secre
     if vault.keys.iter().any(|key| key.key_id == provider) {
         return Err(selection_changed());
     }
+    // Reject an unusable pool before protecting labels, then compare the protected listing.
+    runtime_pool(&vault, provider, endpoint)?;
     let current = Primaries::read(paths, &mut vault);
     let primary = current.original(provider, endpoint).ok_or_else(selection_changed)?;
     let default = Pool::new(provider.into(), endpoint.into());
-    let mut matching = vault
-        .pools
-        .iter()
-        .filter(|pool| pool.provider_id == provider && pool.endpoint == endpoint);
-    let pool = matching.next().unwrap_or(&default);
-    if matching.next().is_some() || !pool.matches_listing(primary, expected) {
+    let pool = selected(&vault, provider, endpoint).unwrap_or(&default);
+    if pool.listed(&primary.name, Some(primary)) != *expected {
         return Err(selection_changed());
     }
     let (_, _, entry) = pool
@@ -910,7 +908,10 @@ pub(crate) fn key_refused(status: u16) -> bool {
 fn runtime_pool<'a>(vault: &'a VaultFile, provider: &str, endpoint: &str) -> Result<Option<&'a Pool>, EngineError> {
     let mut matching = vault.pools.iter().filter(|p| p.provider_id == provider && p.endpoint == endpoint);
     let pool = matching.next();
-    if matching.next().is_some() || pool.is_some_and(|p| !p.complete_order()) {
+    // The order also contains the original. Bound both arrays before building the ID sets.
+    if matching.next().is_some()
+        || pool.is_some_and(|p| p.backups.len() > VAULT_KEYS_MAX || p.order.len() > VAULT_KEYS_MAX + 1 || !p.complete_order())
+    {
         return Err(selection_changed());
     }
     Ok(pool)
@@ -1510,6 +1511,91 @@ mod e3152_tests {
         vault.pools.push(active);
         write(&paths, &vault)?;
         assert!(load().is_err());
+        Ok(())
+    }
+
+    fn sized_pool(provider: &str, endpoint: &str, count: usize) -> Pool {
+        let mut pool = Pool::new(provider.into(), endpoint.into());
+        for index in 0..count {
+            let id = new_id();
+            pool.backups.push(stored(&id, &format!("Alternative {index}"), &new_id()));
+            pool.order.push(id);
+        }
+        pool.order.reverse();
+        pool
+    }
+
+    #[test]
+    fn e4611_runtime_and_checks_bound_backups_without_counting_the_original() -> Result<(), Box<dyn std::error::Error>> {
+        let folder = tempfile::tempdir()?;
+        let paths = Paths::new(folder.path());
+        let primary = new_id();
+        azure(&paths, RESOURCE, &primary)?;
+        let providers = std::fs::read(paths.voice_providers_file())?;
+        let runtime = tokio::runtime::Builder::new_current_thread().enable_all().build()?;
+        for count in [VAULT_KEYS_MAX, VAULT_KEYS_MAX + 1] {
+            let vault = VaultFile {
+                keys: vec![],
+                pools: vec![sized_pool(AZURE, RESOURCE, count)],
+            };
+            write(&paths, &vault)?;
+            let before = std::fs::read(paths.vault_file())?;
+            let shown = listed(&paths)?.pools.remove(0);
+            assert_eq!(shown.keys.len(), count + 1);
+            let first = vault.pools[0].backups.last().ok_or("missing alternative")?;
+            let at_limit = count == VAULT_KEYS_MAX;
+            let keys = ordered_keys(&paths, AZURE, RESOURCE, &primary);
+            if at_limit {
+                let keys = keys?;
+                assert_eq!(keys.len(), count + 1);
+                assert!(keys[0] == first.value && keys[count].expose() == primary);
+            } else {
+                assert!(keys == Err(selection_changed()));
+            }
+            for (id, expected) in [(PRIMARY, primary.as_str()), (first.key_id.as_str(), first.value.expose())] {
+                let mut calls = 0;
+                let result = runtime.block_on(verify_saved(&paths, shown.clone(), id.into(), async |_, _, value| {
+                    calls += 1;
+                    assert!(value == expected);
+                    Ok(())
+                }));
+                if at_limit {
+                    result?;
+                    assert_eq!(calls, 1);
+                } else {
+                    assert!(result == Err(selection_changed()));
+                    assert_eq!(calls, 0);
+                }
+            }
+            assert!(std::fs::read(paths.vault_file())? == before);
+            assert!(std::fs::read(paths.voice_providers_file())? == providers);
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn e4611_oversized_pool_is_scoped_and_checked_before_legacy_region_filtering() -> Result<(), Box<dyn std::error::Error>> {
+        let folder = tempfile::tempdir()?;
+        let paths = Paths::new(folder.path());
+        let primary = new_id();
+        let owner = new_id();
+        let mut legacy = sized_pool(&owner, "", VAULT_KEYS_MAX + 1);
+        for key in &mut legacy.backups {
+            key.value = Secret::new(format!("area2:{}", key.value.expose()));
+        }
+        let vault = VaultFile {
+            keys: vec![stored(&owner, voice_providers::LEGACY_AZURE_KEY, &format!("area1:{primary}"))],
+            pools: vec![legacy, sized_pool(AZURE, "https://second.example.com", VAULT_KEYS_MAX + 1)],
+        };
+        write(&paths, &vault)?;
+        let before = std::fs::read(paths.vault_file())?;
+        assert!(legacy_speech_keys(&paths, "area1", &primary) == Err(selection_changed()));
+        azure(&paths, RESOURCE, &primary)?;
+        let keys = ordered_keys(&paths, AZURE, RESOURCE, &primary)?;
+        assert!(keys.len() == 1 && keys[0].expose() == primary);
+        let shown = listed(&paths)?.pools.remove(0);
+        assert!(saved_key(&paths, &shown, PRIMARY)?.0.expose() == primary);
+        assert!(std::fs::read(paths.vault_file())? == before);
         Ok(())
     }
 
