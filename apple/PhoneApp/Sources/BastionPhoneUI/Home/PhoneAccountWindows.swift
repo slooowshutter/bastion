@@ -178,8 +178,10 @@ struct PhoneAccountWindows: View {
     var splitRevision: UUID?
     @Environment(\.locale) private var locale
     @Environment(\.timeZone) private var zone
+    @Environment(\.scenePhase) private var phase
     @State private var confirmation: PhoneAccountPicker.Confirmation?
     @State private var action: Task<Void, Never>?
+    @State private var activePicker: PhoneAccountPicker?
 
     // Usage already discarded unmatched owners and conflicting windows.
     // A change in restart policy invalidates cost splits, but not the clock.
@@ -231,7 +233,7 @@ struct PhoneAccountWindows: View {
                         if account.id.kind == AgentKinds.claude.id,
                            let priority, let order = priority.picker.option(account.id.name, on: priority.recordID),
                            order.owner.name == account.organization, order.identity.connection == host.connectionID,
-                           host.organizations.contains(order.owner) {
+                           ClaudePreference(account.id.name, in: host.organizations) == order.preference {
                             priorityRow(order, picker: priority.picker, warning: showAllowances && account.warns(choice, now: now))
                         }
                         ForEach(account.windows(first: choice)) { limit in
@@ -275,14 +277,24 @@ struct PhoneAccountWindows: View {
             Text(verbatim: decision.order.explanation)
         }
         .onChange(of: host.organizations) { _, _ in
+            if confirmation != nil { priority?.picker.cancel() }
             confirmation = nil
             priority?.picker.updated()
         }
-        .onDisappear {
-            confirmation = nil
-            action?.cancel()
-            priority?.picker.cancel()
+        .onChange(of: priority?.picker.live) { _, live in
+            if confirmation?.order != live { confirmation = nil }
+            priority?.picker.updated()
         }
+        .onChange(of: priority?.recordID) { _, _ in leave() }
+        .onChange(of: phase) { _, phase in if phase == .background { leave() } }
+        .onDisappear { leave() }
+    }
+
+    private func leave() {
+        confirmation = nil
+        action?.cancel()
+        (activePicker ?? priority?.picker)?.cancel()
+        activePicker = nil
     }
 
     private func accountAction(
@@ -325,9 +337,16 @@ struct PhoneAccountWindows: View {
                 .phoneFont(H.detailSize, .semibold).foregroundStyle(C.accent)
                 .accessibilityLabel(Text(verbatim: "\(order.account.name), first for new chats in \(order.owner.name)"))
                 .accessibilityIdentifier(scope + ".first")
+            if let text = picker.success(for: order) {
+                Text(verbatim: text).phoneFont(H.detailSize).foregroundStyle(C.text)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .accessibilityIdentifier(scope + ".confirmed")
+                    .onAppear { AccessibilityNotification.Announcement(text).post() }
+            }
         } else {
             Button {
                 guard action == nil else { return }
+                activePicker = picker
                 action = Task {
                     defer { action = nil }
                     confirmation = await picker.prepare(order)

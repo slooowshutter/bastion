@@ -1,6 +1,5 @@
 import BastionKit
 import SwiftUI
-import os
 
 /// A choice belongs to the paired Mac and the exact organization the owner saw.
 struct PhoneAccountOrder: Equatable {
@@ -25,14 +24,12 @@ final class PhoneAccountPicker {
     struct Confirmation: Equatable {
         let id = UUID()
         let order: PhoneAccountOrder
-        let generation: Int
     }
 
     private let model: PhoneModel
     private var prepared: Confirmation?
-    private var waiting: PhoneAccountOrder?
-    private var failure: (order: PhoneAccountOrder, message: String)?
-    private var sending = false
+    private var selection: PhoneAccountOrder?
+    private let change = UsageChange<ClaudePreference>()
 
     init(_ model: PhoneModel) { self.model = model }
 
@@ -51,77 +48,59 @@ final class PhoneAccountPicker {
             epoch: host.host.epoch, machine: machine, preference: preference)
     }
 
-    private func current(_ order: PhoneAccountOrder) -> PhoneAccountOrder? {
-        option(order.account.name, on: order.identity.recordID)
+    var live: PhoneAccountOrder? {
+        guard let selection else { return nil }
+        return option(selection.account.name, on: selection.identity.recordID)
     }
 
-    var busy: Bool { sending || waiting.map { current($0) == $0 } == true }
+    private func current() -> UsageChange<ClaudePreference>.Target? {
+        guard let selection, let order = live, order.identity == selection.identity,
+              let connection = model.connection(ofRecord: selection.identity.recordID) else { return nil }
+        return .init(hostID: order.identity.hostID, machine: order.machine, connection: connection,
+                     policy: order.preference, revision: order.identity.generation, epoch: order.epoch)
+    }
+
+    var busy: Bool { change.busy }
 
     func message(on record: String) -> String? {
-        if let waiting, waiting.identity.recordID == record, waiting == current(waiting) {
-            return "Waiting for \(waiting.machine) to confirm the new order."
+        guard let selection, selection.identity.recordID == record,
+              let message = change.message, current() == change.target else { return nil }
+        if change.busy { return "Waiting for \(selection.machine) to confirm the new order." }
+        if change.failureCode == .invalidArgument {
+            return "The Mac refused this choice. Check its accounts and update Bastion on the Mac."
         }
-        if let failure, failure.order.identity.recordID == record, current(failure.order) == failure.order {
-            return failure.message
-        }
-        return nil
+        return message
+    }
+
+    func success(for order: PhoneAccountOrder) -> String? {
+        guard let confirmed = change.confirmed, order.first, live == order, current() == confirmed else { return nil }
+        return order.preference.success(on: order.machine)
     }
 
     func prepare(_ order: PhoneAccountOrder) async -> Confirmation? {
-        guard !busy, !order.first, current(order) == order,
-              let connection = model.connection(ofRecord: order.identity.recordID) else { return nil }
-        sending = true
-        defer { sending = false }
-        failure = nil
-        waiting = nil
-        prepared = nil
-        guard await connection.connectionVersion == Limits.protocolVersion,
-              let generation = await connection.chatActionGeneration else {
-            failure = (order, "Connect to an up-to-date Mac to change the account order.")
-            return nil
-        }
-        guard !Task.isCancelled, current(order) == order else { return nil }
-        let choice = Confirmation(order: order, generation: generation)
+        guard !busy, !change.prepared, !order.first,
+              option(order.account.name, on: order.identity.recordID) == order else { return nil }
+        selection = order
+        guard let target = current(), await change.prepare(target, current: current) else { return nil }
+        let choice = Confirmation(order: order)
         prepared = choice
         return choice
     }
 
-    func cancel() { prepared = nil }
+    func cancel() {
+        prepared = nil
+        selection = nil
+        change.updated(nil)
+    }
 
     func updated() {
-        cancel()
-        if let waiting, current(waiting) != waiting { self.waiting = nil }
-        if let failure, current(failure.order) != failure.order { self.failure = nil }
+        if prepared != nil, live != selection { cancel(); return }
+        change.updated(current())
     }
 
     func confirm(_ selection: Confirmation) async {
-        let order = selection.order
         guard prepared == selection, !busy else { return }
         prepared = nil
-        guard !Task.isCancelled, current(order) == order,
-              let expected = PhoneAccountOrder.preferred(order.request, in: order.owner),
-              let connection = model.connection(ofRecord: order.identity.recordID) else { return }
-        sending = true
-        defer { sending = false }
-        do {
-            let reply = try await connection.preferClaudeAccount(order.request, generation: selection.generation)
-            guard !Task.isCancelled, let latest = current(order), latest.identity == order.identity,
-                  latest.epoch == order.epoch, latest.machine == order.machine else { return }
-            guard reply == expected, latest.owner == expected || latest.owner == order.owner else {
-                failure = (order, "The Mac did not confirm the requested order. Check the accounts before trying again.")
-                return
-            }
-            // Only the host stream can move the checkmark, even when the reply arrives first.
-            if latest.owner == order.owner { waiting = order }
-        } catch {
-            Logger(subsystem: "com.marclamy.bastion", category: "phone-accounts")
-                .error("Changing Claude account priority failed: \(String(describing: error), privacy: .private)")
-            guard !Task.isCancelled else { return }
-            if let command = error as? CommandError, command.code == .invalidArgument {
-                failure = (order, "The Mac refused this choice. Check its accounts and update Bastion on the Mac.")
-            } else {
-                failure = (order, "Couldn’t confirm the new order on \(order.machine). Check the accounts before trying again.")
-            }
-        }
+        await change.confirm(current: current)
     }
 }

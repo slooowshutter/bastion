@@ -210,7 +210,6 @@ final class DashboardUsage: ObservableObject {
             data = stale
         }
         let source = verifiedHost()
-        if let chosen, preference(for: chosen.policy.account.name) != chosen { clearPreference() }
         let next = source?.switches ?? []
         if switching != next { switching = next }
         let defaults = restartTargets(source)
@@ -221,6 +220,11 @@ final class DashboardUsage: ObservableObject {
         if let limitReport, let owners, !limitReport.matches(owners) { self.limitReport = nil }
         if source == nil, switchingApp?.work.isConnected(data.hostID) != true { limitReport = nil }
         if limitOwners != owners { limitOwners = owners }
+        if let target = chosen ?? orderChange.target {
+            let current = preference(for: target.policy.account.name)
+            orderChange.updated(current)
+            if let chosen, chosen != current { self.chosen = nil }
+        }
         if let split, split.request != splitRequest(for: split.request.account) { closeSplit() }
         move.updated(in: self)
         syncDaily()
@@ -276,11 +280,14 @@ final class DashboardUsage: ObservableObject {
 
     func preference(for name: String) -> UsageChange<ClaudePreference>.Target? {
         guard let source = verifiedHost(), source.unambiguous, limitOwners == source.work.organizations,
+              let app = switchingApp, !app.stopping, let revision = app.dashboardGeneration(source.id),
+              let epoch = app.hosts[source.id]?.state.epoch,
               let policy = ClaudePreference(name, in: source.work.organizations),
               policy.owner.accounts.allSatisfy({ OrganizationAccounts.display($0.name) == $0.name }),
               policy.owner.accountChange.isEmpty || ChatAccounts.Change(rawValue: policy.owner.accountChange) != nil
         else { return nil }
-        return .init(hostID: source.id, machine: source.machine, connection: source.connection, policy: policy)
+        return .init(hostID: source.id, machine: source.machine, connection: source.connection, policy: policy,
+                     revision: revision, epoch: epoch)
     }
 
     /// There is one pending order for the page, even when several cards can change it.
@@ -297,9 +304,8 @@ final class DashboardUsage: ObservableObject {
     }
 
     func clearPreference() {
-        guard chosen != nil else { return }
         orderChange.updated(nil)
-        chosen = nil
+        if chosen != nil { chosen = nil }
     }
 
     func currentWait(_ target: UsageWaitAction.Target, order: [String]) -> UsageWaitAction.Target? {

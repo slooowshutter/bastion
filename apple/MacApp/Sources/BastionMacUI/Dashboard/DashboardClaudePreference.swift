@@ -20,6 +20,13 @@ struct DashboardClaudePreference: View {
                     .foregroundStyle(look.strong)
                     .accessibilityLabel("First choice for new Claude chats, \(label)")
                     .accessibilityIdentifier("\(id).first")
+                if change.confirmed == target, usage.preference(for: name) == target {
+                    let text = policy.success(on: target.machine)
+                    Text(verbatim: text)
+                        .foregroundStyle(look.body)
+                        .accessibilityIdentifier("\(id).confirmed")
+                        .onAppear { AccessibilityNotification.Announcement(text).post() }
+                }
             } else if selection && change.prepared {
                 Text(verbatim: policy.confirmation(on: target.machine))
                     .foregroundStyle(look.body)
