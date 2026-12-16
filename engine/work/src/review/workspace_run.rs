@@ -40,6 +40,9 @@ fn validate(ask: &pb::RunWorkspaceCommand) -> Result<&pb::ReadBranchCommits, Eng
 impl Engine {
     /// Compare all three rows under one store lock after each worktree check.
     async fn confirm_run(&self, ready: &Ready, ask: &pb::RunWorkspaceCommand) -> Result<(), EngineError> {
+        commits::check_run_origin(self.tools().map_err(|_| changed())?, ready)
+            .await
+            .map_err(|_| changed())?;
         let workspace = ready.workspace.clone();
         let project = ready.project.clone();
         let created_ms = ask.organization_created_ms;

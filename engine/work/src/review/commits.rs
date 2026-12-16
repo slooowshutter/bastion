@@ -150,6 +150,32 @@ async fn local(tools: &Tools, cwd: &Path, args: &[&str]) -> Result<Vec<u8>, Engi
     Ok(bytes)
 }
 
+/// Tracking refs can survive an origin change. The worktree can also have
+/// its own Git configuration, so verify both views before a reviewed Run.
+pub(super) async fn check_run_origin(tools: &Tools, ready: &Ready) -> Result<(), EngineError> {
+    let expected = &ready.project.origin_url;
+    for cwd in [Path::new(&ready.project.main_path), &ready.folder] {
+        if expected.is_empty() {
+            let names = local(tools, cwd, &["remote"]).await?;
+            if !names.is_empty()
+                && line(&names)?
+                    .split('\n')
+                    .any(|name| name.is_empty() || name == "origin" || name.chars().any(line_control))
+            {
+                return Err(changed());
+            }
+        } else {
+            let output = local(tools, cwd, &["remote", "get-url", "--all", "origin"]).await?;
+            let url = line(&output)?;
+            // A second URL or an embedded newline makes the target ambiguous.
+            if url.trim() != url || url.chars().any(line_control) || git::strip_credentials(url) != *expected {
+                return Err(changed());
+            }
+        }
+    }
+    Ok(())
+}
+
 async fn regular(path: &Path) -> Result<(), EngineError> {
     let meta = fs::symlink_metadata(path).await.map_err(|_| changed())?;
     if !meta.is_file() || meta.len() > TOOL_WHOLE_OUTPUT_MAX_BYTES as u64 {
