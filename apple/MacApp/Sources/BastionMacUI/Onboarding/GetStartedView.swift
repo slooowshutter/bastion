@@ -95,7 +95,7 @@ public final class GetStartedView: NSView {
     override public func viewDidMoveToWindow() {
         super.viewDidMoveToWindow()
         if window == nil { removeExpansion() }
-        if window != nil, owner?.firstWorkspace != nil { show(model) }
+        if model.progress.current == .tools || (window != nil && owner?.firstWorkspace != nil) { show(model) }
         needsLayout = true
         owner?.refreshSleep()
         owner?.refreshTailnet()
@@ -110,7 +110,7 @@ public final class GetStartedView: NSView {
 
     override public func viewDidUnhide() {
         super.viewDidUnhide()
-        if owner?.firstWorkspace != nil { show(model) }
+        if model.progress.current == .tools || owner?.firstWorkspace != nil { show(model) }
         needsLayout = true
         owner?.refreshSleep()
         owner?.refreshTailnet()
@@ -405,6 +405,13 @@ public final class GetStartedView: NSView {
         return GSStack(spacing: 10, cards)
     }
 
+    func containsLogin(_ button: GSButton) -> Bool {
+        guard let row = button.superview as? GSRow, row.trail === button else { return false }
+        return row.isDescendant(of: pageStack) && pageStack.isDescendant(of: self)
+            && button.isEnabled && !button.isOff && !button.isHiddenOrHasHiddenAncestor
+            && button.window === window && window?.isMiniaturized != true
+    }
+
     private func toolList() -> NSView {
         let mac = model.chosenName
         let rows = GetStartedToolID.allCases.map { tool -> NSView in
@@ -441,7 +448,22 @@ public final class GetStartedView: NSView {
                     trail = GSDone()
                 }
             case .checking, .inTerminal: trail = GSStatus(state == .checking ? GetStartedText.checking : "Waiting", dot: GSSpinner(size: 12))
-            case .signedOut: trail = button(GetStartedText.logIn, .secondary, id: GetStartedID.logIn(tool), .logIn(tool)).small()
+            case .signedOut:
+                let target = model.facts.signedOutLogins[tool]
+                if target != nil || owner == nil {
+                    let login = GSButton(GetStartedText.logIn, kind: .secondary, size: .small, id: GetStartedID.logIn(tool))
+                    login.onPress = { [weak self, weak login] in
+                        guard let self, let login else { return }
+                        if let target, let owner = self.owner {
+                            owner.offerLogin(tool, target: target, from: login)
+                        } else if self.owner == nil, self.containsLogin(login) {
+                            self.send(.logIn(tool))
+                        }
+                    }
+                    trail = login
+                } else {
+                    trail = button(GetStartedText.checkAgain, .secondary, id: GetStartedID.checkAgain + "." + tool.rawValue, .checkAgain).small()
+                }
             case .failed:
                 trail = button(GetStartedText.checkAgain, .secondary, id: GetStartedID.checkAgain + "." + tool.rawValue, .checkAgain).small()
             case .missing(let install):

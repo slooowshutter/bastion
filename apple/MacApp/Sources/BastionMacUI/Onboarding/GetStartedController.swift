@@ -102,35 +102,68 @@ public final class GetStartedController {
     private var statuses: [String: [GetStartedToolID: BNAgentStatus]] = [:]
     /// The account that each check asked about, by Mac and tool: "Log in" logs in that one (card A940b).
     private var checkedAccounts: [String: [GetStartedToolID: String]] = [:]
-    private var checkedClaude: [String: GetStartedFacts.ClaudeLogin] = [:]
+    private var checkedLogins: [String: [GetStartedToolID: GetStartedFacts.Login]] = [:]
 
-    private func claudeLoginTarget(_ hostID: String) -> GetStartedFacts.ClaudeLogin? {
+    private func loginTarget(_ tool: GetStartedToolID, on hostID: String) -> GetStartedFacts.Login? {
         let machines = source.machines().filter { $0.id == hostID }
-        guard machines.count == 1, let machine = machines.first, machine.isReady else { return nil }
-        let account = Self.account(of: "claude", in: source.work(hostID))
-        let connection = app?.work.connection(hostID).map(ObjectIdentifier.init)
+        guard machines.count == 1, let machine = machines.first, machine.isReady,
+              machine.id.utf8.elementsEqual(hostID.utf8) else { return nil }
+        let work = source.work(hostID)
+        let organization = work?.organizations.first
+        let account = tool.isAgent ? Self.account(of: tool.rawValue, in: work) : ""
+        let accountID = tool.isAgent ? organization?.accounts.first { $0.agent == tool.rawValue }?.accountID : organization?.gitLoginID
+        let mac = LiveMachineTarget.resolve(hostID, in: app)
         let generation = app?.dashboardGeneration(hostID)
-        if app != nil, connection == nil || generation == nil { return nil }
-        return .init(machine: machine, account: account, generation: generation, connection: connection)
+        let epoch = app?.hosts[hostID]?.state.epoch
+        if app != nil, mac == nil || generation == nil || epoch == nil || work == nil { return nil }
+        return .init(machine: machine, organizationID: organization?.organizationID, created: organization?.createdMs,
+                     account: Data(account.utf8), accountID: accountID, gitLogins: tool == .gh ? work?.gitLogins ?? [] : [],
+                     generation: generation, connection: mac.map { ObjectIdentifier($0.connection) }, epoch: epoch)
     }
 
-    private func canLogIn(_ target: GetStartedFacts.ClaudeLogin) -> Bool {
+    private func canLogIn(_ target: GetStartedFacts.Login, tool: GetStartedToolID) -> Bool {
+        let id = target.machine.id
         guard model.progress.current == .tools, model.chosen == target.machine,
-              claudeLoginTarget(target.machine.id) == target,
-              checkedAccounts[target.machine.id]?[.claude] == target.account else { return false }
-        guard let app else { return true }
-        guard app.getStarted === self, !app.stopping, let dock = dock as? DockAppHost,
-              (app.host as? DockAppHost) === dock, let window = view.window, dock.window === window,
+              model.progress.chosenMachine == (target.machine.isLocal ? nil : id),
+              loginTarget(tool, on: id) == target else { return false }
+        if tool.isAgent {
+            guard checkedLogins[id]?[tool] == target, let account = checkedAccounts[id]?[tool],
+                  target.account.elementsEqual(account.utf8) else { return false }
+        } else if githubMissing.contains(id) { return false }
+        guard let dock = dock as? DockAppHost else { return app == nil }
+        if let app {
+            guard app.getStarted === self, !app.stopping, (app.host as? DockAppHost) === dock,
+                  !app.anySheetOpen() else { return false }
+        }
+        guard let window = view.window, dock.window === window,
+              dock.isGetStartedOpen, dock.controller.dock.panel(Self.panelID)?.view === view,
               dock.controller.dock.model.group(holding: Self.panelID)?.active == Self.panelID,
               !view.isHiddenOrHasHiddenAncestor, !dock.controller.root.isHome, dock.controller.root.chiefHost == nil,
               !dock.controller.palette.isOpen, !dock.controller.root.hasSheet,
-              !app.anySheetOpen(), window.attachedSheet == nil, NSApp.modalWindow == nil else { return false }
+              dock.controller.dock.draggedPanel == nil, dock.controller.dock.renaming == nil,
+              TourPresenter.current == nil, window.attachedSheet == nil, NSApp.modalWindow == nil else { return false }
         return true
     }
 
-    func offerClaudeLogin(_ target: GetStartedFacts.ClaudeLogin) {
-        guard model.facts.claudeLogin == target, canLogIn(target) else { return }
+    func offerClaudeLogin(_ target: GetStartedFacts.Login) {
+        guard model.facts.claudeLogin == target, canLogIn(target, tool: .claude) else { return }
         send(.logIn(.claude))
+    }
+
+    func offerLogin(_ tool: GetStartedToolID, target: GetStartedFacts.Login, from button: GSButton) {
+        let current: @MainActor () -> Bool = { [weak self, weak button] in
+            guard let self, let button, self.view.containsLogin(button),
+                  self.model.facts.signedOutLogins[tool] == target, self.canLogIn(target, tool: tool) else { return false }
+            if self.app == nil { return true }
+            return button.window?.isVisible == true && !button.visibleRect.isEmpty && !PageCover.isCovered(button)
+        }
+        guard current() else { return }
+        Task { [weak self] in
+            guard let self else { return }
+            // Marking the tool as waiting before this check would replace the row on any refresh.
+            guard current() else { self.refresh(); return }
+            if let login = self.prepareLogin(tool, on: target.machine.id) { await login() }
+        }
     }
     /// Why a check failed, by Mac and tool.
     private var failures: [String: [GetStartedToolID: String]] = [:]
@@ -238,10 +271,14 @@ public final class GetStartedController {
             for tool in GetStartedToolID.allCases {
                 facts.tools[tool] = state(of: tool, on: chosen, work: work)
                 if let version = statuses[chosen.id]?[tool]?.version, !version.isEmpty { facts.toolVersions[tool] = version }
-            }
-            if let checked = checkedClaude[chosen.id], checked == claudeLoginTarget(chosen.id),
-               facts.tools[.claude]?.isReady == true, statuses[chosen.id]?[.claude]?.login == .unknown {
-                facts.claudeLogin = checked
+                let optional = tool == .claude && facts.tools[tool]?.isReady == true && statuses[chosen.id]?[tool]?.login == .unknown
+                guard optional || facts.tools[tool] == .signedOut, let target = loginTarget(tool, on: chosen.id),
+                      !tool.isAgent || checkedLogins[chosen.id]?[tool] == target else { continue }
+                if let status = statuses[chosen.id]?[tool] {
+                    guard status.agentID == tool.rawValue,
+                          status.account.isEmpty || target.account.elementsEqual(status.account.utf8) else { continue }
+                }
+                if optional { facts.claudeLogin = target } else { facts.signedOutLogins[tool] = target }
             }
             if chosen.isReady { askChecks(on: chosen.id, work: work) }
         }
@@ -298,7 +335,7 @@ public final class GetStartedController {
             asking.insert(key)
             let account = Self.account(of: tool.rawValue, in: work)
             checkedAccounts[hostID, default: [:]][tool] = account
-            if tool == .claude { checkedClaude[hostID] = claudeLoginTarget(hostID) }
+            checkedLogins[hostID, default: [:]][tool] = loginTarget(tool, on: hostID)
             Task { [weak self] in
                 guard let self else { return }
                 do {
@@ -467,13 +504,9 @@ public final class GetStartedController {
             machinesBeforeAdd = Set(source.machines().map(\.id))
             source.addMachine()
         case .logIn(let tool):
-            guard let hostID else { return }
-            guard waiting[hostID, default: []].insert(tool).inserted else { return }
-            if tool.isAgent {
-                logIn(tool, on: hostID)
-            } else {
-                logInGitHub(on: hostID)
-            }
+            guard let hostID, let login = prepareLogin(tool, on: hostID) else { return }
+            Task { await login() }
+            return
         case .checkAgain:
             guard let hostID else { return }
             statuses[hostID] = nil
@@ -502,16 +535,23 @@ public final class GetStartedController {
         refresh()
     }
 
+    private func prepareLogin(_ tool: GetStartedToolID, on hostID: String) -> (@MainActor () async -> Void)? {
+        guard waiting[hostID, default: []].insert(tool).inserted else { return nil }
+        let login = tool.isAgent ? logIn(tool, on: hostID) : logInGitHub(on: hostID)
+        refresh()
+        return login
+    }
+
     /// The login terminal of an agent for the account its check asked about,
     /// so the check after the login asks about the account that logged in.
-    private func logIn(_ tool: GetStartedToolID, on hostID: String) {
+    private func logIn(_ tool: GetStartedToolID, on hostID: String) -> @MainActor () async -> Void {
         let account = checkedAccounts[hostID]?[tool] ?? Self.account(of: tool.rawValue, in: source.work(hostID))
         let optionalLogin = tool == .claude ? model.facts.claudeLogin : nil
         let attempt = AgentLogin(account: account)
         agentLogins[hostID, default: [:]][tool] = attempt
-        Task { [weak self] in
+        return { [weak self] in
             guard let self, self.agentLogins[hostID]?[tool] === attempt else { return }
-            if let optionalLogin, !self.canLogIn(optionalLogin) {
+            if let optionalLogin, !self.canLogIn(optionalLogin, tool: tool) {
                 self.agentLogins[hostID]?[tool] = nil
                 self.waiting[hostID]?.remove(tool)
                 self.refresh()
@@ -529,7 +569,7 @@ public final class GetStartedController {
 
     /// `create_git_login`: the host opens the terminal "GitHub login", where
     /// the owner types `gh auth login` (CONTRACTS-2.md section 7).
-    private func logInGitHub(on hostID: String) {
+    private func logInGitHub(on hostID: String) -> @MainActor () async -> Void {
         let work = source.work(hostID)
         let existing = Set((work?.gitLogins ?? []).map(\.gitLoginID))
         let taken = Set((work?.gitLogins ?? []).map { $0.name.lowercased() })
@@ -539,7 +579,7 @@ public final class GetStartedController {
         }
         var create = BNCreateGitLogin()
         create.name = (["GitHub"] + (2...9).map { "GitHub \($0)" }).first { !taken.contains($0.lowercased()) } ?? "GitHub \(taken.count + 1)"
-        Task { [weak self] in
+        return { [weak self] in
             guard let self else { return }
             switch await self.source.run(hostID, .createGitLogin(create)) {
             case .success(.gitLogin(let login)):

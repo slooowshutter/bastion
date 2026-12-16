@@ -127,13 +127,19 @@ public struct GetStartedFacts: Equatable, Sendable {
     /// The version that each tool printed, when it did.
     public var toolVersions: [GetStartedToolID: String] = [:]
     // A Claude installation can be verified without knowing whether it is logged in.
-    var claudeLogin: ClaudeLogin?
+    var claudeLogin: Login?
+    var signedOutLogins: [GetStartedToolID: Login] = [:]
 
-    struct ClaudeLogin: Equatable, Sendable {
+    struct Login: Equatable, Sendable {
         let machine: Machine
-        let account: String
+        let organizationID: String?
+        let created: UInt64?
+        let account: Data
+        let accountID: String?
+        let gitLogins: [BNGitLogin]
         let generation: Int?
         let connection: ObjectIdentifier?
+        let epoch: UInt32?
     }
     /// The projects of the chosen Mac, oldest first.
     public var projects: [Project] = []
