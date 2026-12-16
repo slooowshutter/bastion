@@ -72,6 +72,18 @@ final class PhoneToolsComparisonChecks {
         selection == target ? report : [:]
     }
 
+    func currentResults(for pair: [Target], machines: [PhoneMachineRow], model: PhoneModel) -> [String: DashboardCheckMac] {
+        let checked = results(for: pair)
+        guard !checked.isEmpty, selection(Self.options(machines, model: model)) == pair else { return [:] }
+        var current = checked
+        for item in pair {
+            let id = item.mac.id
+            guard let mac = checked[id], let host = model.hosts.first(where: { $0.id == id }) else { return [:] }
+            current[id] = mac.withWorkspaceWarnings(in: host.work)
+        }
+        return current
+    }
+
     func check(_ shown: [Target], machines: [PhoneMachineRow], model: PhoneModel) {
         guard !busy, !shown.isEmpty, selection(Self.options(machines, model: model)) == shown else { return }
         target = shown

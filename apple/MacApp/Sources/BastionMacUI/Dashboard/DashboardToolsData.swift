@@ -43,6 +43,7 @@ final class DashboardToolsSource: ObservableObject {
     /// What `check_agent` last said of each agent of a host, by agent.
     let statuses: @MainActor (String) -> [String: BNAgentStatus]
     let isReady: @MainActor (String) -> Bool
+    var hasCurrentWork: @MainActor (String) -> Bool = { _ in false }
     @Published private(set) var checkMacs: [DashboardCheckMac] = []
     private var watchingChecks = false
     private(set) var hub: DashboardHub?
@@ -172,6 +173,13 @@ final class DashboardToolsSource: ObservableObject {
             openServers: { [weak app] hostID in app?.openServersSheet(onHost: hostID) },
             isReady: { [weak chat] hostID in chat?.isReady(hostID) == true })
         source.hub = DashboardHub(app: app, source: source)
+        // Work survives a reconnect until this connection's first host snapshot.
+        source.hasCurrentWork = { [weak app] id in
+            guard let app, let target = LiveMachineTarget.resolve(id, in: app), !target.welcome.isEmpty,
+                  let generation = app.dashboardGeneration(id), let host = app.hosts[id],
+                  host.toolSnapshotGeneration == generation, host.state.epoch != nil else { return false }
+            return app.hosts.values.count(where: { $0.welcomeHostID == target.welcome }) == 1
+        }
         app.followChanges { [weak source] in source?.refreshChecks() }
         return source
     }

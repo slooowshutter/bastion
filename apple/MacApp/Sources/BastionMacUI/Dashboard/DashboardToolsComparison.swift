@@ -11,7 +11,9 @@ extension DashboardCheckMac {
         }
         let names = Self.names(ready.map(\.chip.name))
         return zip(ready, names).map { host, name in
-            Self(id: host.chip.id, name: name, agents: host.work.agents, statuses: source.statuses(host.chip.id))
+            let mac = Self(id: host.chip.id, name: name, agents: host.work.agents, statuses: source.statuses(host.chip.id))
+            guard mac.checks.values.contains(.missing), source.hasCurrentWork(mac.id) else { return mac }
+            return mac.withWorkspaceWarnings(in: host.work)
         }
     }
 }
@@ -92,6 +94,12 @@ struct DashboardToolsComparison: View {
             if visible.isEmpty {
                 Text("No differences in the reported checks.")
             }
+            if let summary = DashboardCheckRow.setupSummary(from: left, to: right) {
+                Text(verbatim: summary)
+                    .foregroundStyle(look.strong)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .accessibilityIdentifier("dashboard.tools.setup")
+            }
             ForEach(visible) { row in
                 Divider()
                 let columns = wide ? AnyLayout(HStackLayout(alignment: .firstTextBaseline, spacing: DashboardToolsMetrics.gap))
@@ -107,6 +115,13 @@ struct DashboardToolsComparison: View {
                 }
                 .accessibilityElement(children: .combine)
                 .accessibilityLabel("\(row.name), \(row.result.rawValue), \(left.name), \(row.first.text), \(right.name), \(row.second.text)")
+                ForEach([left, right]) { mac in
+                    if let warning = mac.workspaceWarnings[row.id] {
+                        Text(verbatim: warning)
+                            .foregroundStyle(look.amber)
+                            .fixedSize(horizontal: false, vertical: true)
+                    }
+                }
             }
         }
     }

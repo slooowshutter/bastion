@@ -37,8 +37,10 @@ struct PhoneToolsComparison: View {
     @ViewBuilder private func comparison(_ choices: [Target]) -> some View {
         let pair = checks.selection(choices)
         if let left = pair.first, let right = pair.last {
-            let results = checks.results(for: pair)
-            let rows = DashboardCheckRow.rows(results[left.mac.id] ?? left.mac, results[right.mac.id] ?? right.mac)
+            let results = checks.currentResults(for: pair, machines: machines, model: model)
+            let first = results[left.mac.id] ?? left.mac
+            let second = results[right.mac.id] ?? right.mac
+            let rows = DashboardCheckRow.rows(first, second)
             Text("Built-in agents last reported for each Mac’s default account.")
             picker("First Mac", left, first: true, choices: choices)
             picker("Second Mac", right, first: false, choices: choices)
@@ -55,7 +57,13 @@ struct PhoneToolsComparison: View {
                 if let notice = checks.notice { Text(verbatim: notice) }
                 Toggle("Only differences", isOn: $differences)
                     .accessibilityIdentifier("tools.compare.differences")
-                report(rows, first: left.mac.name, second: right.mac.name)
+                if !results.isEmpty, let summary = DashboardCheckRow.setupSummary(from: first, to: second) {
+                    Text(verbatim: summary)
+                        .foregroundStyle(C.text)
+                        .fixedSize(horizontal: false, vertical: true)
+                        .accessibilityIdentifier("tools.compare.setup")
+                }
+                report(rows, first: first, second: second)
             }
         } else {
             Text("Connect two Macs to compare their agent checks.")
@@ -83,7 +91,7 @@ struct PhoneToolsComparison: View {
         .accessibilityIdentifier(first ? "tools.compare.first" : "tools.compare.second")
     }
 
-    @ViewBuilder private func report(_ rows: [DashboardCheckRow], first: String, second: String) -> some View {
+    @ViewBuilder private func report(_ rows: [DashboardCheckRow], first: DashboardCheckMac, second: DashboardCheckMac) -> some View {
         let count = rows.count(where: { $0.result == .different })
         let incomplete = rows.count(where: { $0.result == .incomplete })
         let shown = rows.filter { !differences || $0.result != .same }
@@ -94,8 +102,13 @@ struct PhoneToolsComparison: View {
             VStack(alignment: .leading, spacing: H.gap) {
                 Text(verbatim: "\(row.name) · \(row.result.rawValue)")
                     .phoneFont(H.rowSize, .semibold).foregroundStyle(C.text)
-                Text(verbatim: "\(first) · \(row.first.text)")
-                Text(verbatim: "\(second) · \(row.second.text)")
+                Text(verbatim: "\(first.name) · \(row.first.text)")
+                Text(verbatim: "\(second.name) · \(row.second.text)")
+                ForEach([first, second]) { mac in
+                    if let warning = mac.workspaceWarnings[row.id] {
+                        Text(verbatim: warning).foregroundStyle(C.amber)
+                    }
+                }
             }
             .accessibilityElement(children: .combine)
             .accessibilityIdentifier("tools.compare.row.\(row.id)")
