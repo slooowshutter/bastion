@@ -43,6 +43,22 @@ struct BastionVoiceButton: ControlWidget {
     }
 }
 
+private struct StopVoiceButton: View {
+    let activityID: String
+
+    var body: some View {
+        Button(intent: StopVoiceActivityIntent(activityID: activityID)) {
+            Label("Stop", systemImage: "stop.fill")
+                .font(.headline)
+        }
+        .buttonStyle(.borderedProminent)
+        .buttonBorderShape(.capsule)
+        .tint(.red)
+        .foregroundStyle(.white)
+        .accessibilityLabel("Stop Bastion Voice")
+    }
+}
+
 struct BastionVoiceActivity: Widget {
     var body: some WidgetConfiguration {
         ActivityConfiguration(for: VoiceActivityAttributes.self) { context in
@@ -56,15 +72,19 @@ struct BastionVoiceActivity: Widget {
                     Text(context.state.microphone.title).foregroundStyle(.secondary)
                 }
                 Spacer()
+                StopVoiceButton(activityID: context.activityID)
             }
             .padding()
         } dynamicIsland: { context in
             DynamicIsland {
                 DynamicIslandExpandedRegion(.leading) {
-                    Label("Bastion Voice", systemImage: context.state.microphone.icon)
+                    VStack(alignment: .leading) {
+                        Text("Bastion Voice").font(.headline)
+                        Text(context.state.microphone.title).font(.subheadline).foregroundStyle(.orange)
+                    }
                 }
                 DynamicIslandExpandedRegion(.trailing) {
-                    Text(context.state.microphone.title).foregroundStyle(.orange)
+                    StopVoiceButton(activityID: context.activityID)
                 }
             } compactLeading: {
                 Image(systemName: context.state.microphone.icon).foregroundStyle(.orange)

@@ -18,6 +18,7 @@ struct BastionPhoneApp: App {
         // Card A710: the model and the one delegate of notifications exist
         // before the launch finishes, also when iOS starts the app for an action.
         PhoneRoot.launchAtStart(arguments: CommandLine.arguments)
+        StopVoiceActivityIntent.stop = PhoneRoot.stopVoiceActivity
         if #available(iOS 18, *) {
             VoiceButtonIntent.toggle = PhoneRoot.toggleVoiceAgentInBackground
         }

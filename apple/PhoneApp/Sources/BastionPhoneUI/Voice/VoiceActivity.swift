@@ -3,6 +3,17 @@ import ActivityKit
 import AVFAudio
 
 extension PhoneRoot {
+    private static var currentVoiceActivity: (id: String, stop: @MainActor () -> Void)?
+
+    public static func stopVoiceActivity(id: String) async {
+        if let current = currentVoiceActivity, current.id == id {
+            current.stop()
+        } else {
+            // A card can outlive the app process that made it.
+            await updateVoiceActivity(id: id, state: nil)
+        }
+    }
+
     static func beginVoiceActivity(stop: @escaping @MainActor () -> Void) throws -> VoiceTalk.ActivityUpdate {
         switch AVAudioApplication.shared.recordPermission {
         case .granted: break
@@ -29,6 +40,7 @@ extension PhoneRoot {
             }
         }
         let id = activity.id
+        currentVoiceActivity = (id, stop)
         let (updates, send) = AsyncStream.makeStream(of: VoiceActivityState.self)
         Task {
             for await state in updates {
@@ -39,6 +51,7 @@ extension PhoneRoot {
         return { state in
             if let state { send.yield(state) }
             else {
+                if currentVoiceActivity?.id == id { currentVoiceActivity = nil }
                 monitor.cancel()
                 send.finish()
             }

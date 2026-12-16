@@ -329,6 +329,7 @@ final class VoiceTalk {
             guard part == self.part, phase == .talking else { return }
         }
         input.setMuted(muted)
+        clearShortcut()
         isMuted = muted
         activity?(muted ? .muted : .listening)
     }
@@ -407,6 +408,7 @@ final class VoiceTalk {
                    saved.ideaID.utf8.elementsEqual(idea.ideaID.utf8), saved.source == PhoneIdea.Source.voice,
                    saved.talkID.utf8.elementsEqual(talkID.utf8) {
                     savedIdeaID = saved.ideaID
+                    clearShortcut()
                 }
                 store.notices.fromTalk(saved, talkID: talkID, owner: talkOwner)
             }
@@ -440,16 +442,16 @@ final class VoiceTalk {
     /// On reset, start sending fresh samples (16 kHz both ways).
     private func startSound(_ current: Int) {
         guard phase == .connecting, let link else { return }
+        clearShortcut()
         do {
             if sound != nil, let input {
                 // Keep the microphone iOS granted during the recording intent.
                 // The tap starts converting only once this stream is connected.
-                input.connect(link.send)
+                input.connect(link.send, opening: watchForFirstWords(current))
             } else {
                 try openSound(current, input: TalkInput(send: link.send, metered: true))
             }
             guard part == current, phase == .connecting else { return }
-            clearShortcut()
             startedAt = .now
             phase = .talking
             activity?(.listening)
@@ -460,9 +462,33 @@ final class VoiceTalk {
         }
     }
 
+    // Only a shortcut has an open mic before the stream is ready. Give the
+    // owner five seconds from ready to speak, then never time a thinking pause.
+    private func watchForFirstWords(_ current: Int) -> AsyncStream<Data>.Continuation {
+        let (audio, feed) = AsyncStream.makeStream(of: Data.self, bufferingPolicy: .bufferingNewest(Limits.talkAudioQueue))
+        shortcutTimeout = Task { [weak self] in
+            async let speech = OpeningSpeech.detected(in: audio)
+            defer { feed.finish() }
+            do {
+                try await Task.sleep(for: .seconds(5))
+            } catch is CancellationError {
+                return
+            } catch {
+                voiceLog.error("opening speech timer failed: \(VoiceLog.cause(error), privacy: .public)")
+                return
+            }
+            feed.finish()
+            let heard = await speech
+            guard !Task.isCancelled, !heard else { return }
+            self?.stop(part: current)
+        }
+        return feed
+    }
+
     /// A new line, or a correction of one (the same `seq`).
     private func add(_ line: PhoneTalkLine) {
         guard !line.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return }
+        if line.owner && phase == .talking { clearShortcut() }
         if let index = lines.firstIndex(where: { $0.seq == line.seq }) {
             lines[index] = line
         } else {

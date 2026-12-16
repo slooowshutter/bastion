@@ -9,6 +9,7 @@ final class TalkInput: Sendable {
     private struct State {
         var send: (@Sendable (Data) -> Void)?
         var connectedAt: UInt64?
+        var opening: AsyncStream<Data>.Continuation?
         var muted = false
         var peak: Float = 0
     }
@@ -24,10 +25,14 @@ final class TalkInput: Sendable {
 
     /// A shortcut starts the audio session before it has a talk stream.
     /// Until the host resets the stream, discard every sample.
-    func connect(_ send: @escaping @Sendable (Data) -> Void, at time: UInt64 = mach_absolute_time()) {
+    func connect(
+        _ send: @escaping @Sendable (Data) -> Void, at time: UInt64 = mach_absolute_time(),
+        opening: AsyncStream<Data>.Continuation? = nil
+    ) {
         state.withLock {
             $0.connectedAt = time
             $0.send = send
+            $0.opening = opening
         }
     }
 
@@ -53,6 +58,8 @@ final class TalkInput: Sendable {
     func close() {
         state.withLock {
             $0.send = nil
+            $0.opening?.finish()
+            $0.opening = nil
             $0.peak = 0
         }
     }
@@ -71,6 +78,7 @@ final class TalkInput: Sendable {
         state.withLock { state in
             guard let send = state.send else { return }
             send(state.muted ? Data(count: pcm.count) : pcm)
+            if !state.muted, case .terminated = state.opening?.yield(pcm) { state.opening = nil }
             if metered && !state.muted {
                 state.peak = max(state.peak, Dictation.level(of: pcm))
             }
