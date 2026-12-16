@@ -306,6 +306,8 @@ actor FixtureWorld {
     private var sleepMode = BNKeepAwake.off
     private var newChatMode = "ordered"
     private var newChatRevision = ""
+    private var resetWindow = "any"
+    private var resetRevision = ""
 
     func sleepHealth(_ value: BNKeepAwake? = nil) -> BNMachineHealth {
         if let value { sleepMode = value }
@@ -698,6 +700,26 @@ actor FixtureWorld {
         changed.accountChange = request.accountChange
         base.organizations[index] = changed
         return (changed, told(.organizationUpserted(changed)))
+    }
+
+    func readWindow(_ target: BNReadResetWindow) -> BNResetWindow? {
+        guard let owner = base.organizations.first, owner.organizationID == target.organizationID,
+              owner.name.utf8.elementsEqual(target.organizationName.utf8), owner.createdMs == target.createdMs,
+              owner.continueAtReset == target.expectedContinueAtReset else { return nil }
+        var result = BNResetWindow()
+        result.target = target
+        result.window = resetWindow
+        result.revision = resetRevision
+        return result
+    }
+
+    func setWindow(_ request: BNSetResetWindow) -> Bool {
+        guard request.hasTarget, request.target.expectedContinueAtReset != "off", readWindow(request.target) != nil,
+              request.expectedRevision == resetRevision,
+              ResetWindowEditor.Window(rawValue: request.window) != nil else { return false }
+        resetWindow = request.window
+        resetRevision = BastionID.make()
+        return true
     }
 
     func setResetDefault(_ request: BNSetResetDefault) -> (BNOrganization, ChiefEvent)? {
@@ -2482,6 +2504,18 @@ actor FixtureTransport: Transport {
                 return hostEvents([event]) + [.message(reply)]
             }
             return [.message(reply)] + hostEvents([event])
+        case .readResetWindow(let target) where ProcessInfo.processInfo.arguments.contains("--fixture-reset-default"):
+            guard let result = await world.readWindow(target) else {
+                return failed(command, .failedPrecondition, "The restart default changed.")
+            }
+            reply.commandResult.resetWindow = result
+            return [.message(reply)]
+        case .setResetWindow(let request) where ProcessInfo.processInfo.arguments.contains("--fixture-reset-default"):
+            guard await world.setWindow(request) else {
+                return failed(command, .failedPrecondition, "The longest wait changed.")
+            }
+            reply.commandResult.done = BNDone()
+            return [.message(reply)]
         case .setResetDefault(let request) where ProcessInfo.processInfo.arguments.contains("--fixture-reset-default"):
             guard let (organization, event) = await world.setResetDefault(request) else {
                 return failed(command, .failedPrecondition, "The restart default changed.")

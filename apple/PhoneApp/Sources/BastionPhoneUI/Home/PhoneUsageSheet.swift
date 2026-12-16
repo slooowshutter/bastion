@@ -17,6 +17,7 @@ struct PhoneUsageSheet: View {
     var accountPicker: PhoneAccountPicker?
     var changes: (model: PhoneModel, visible: @MainActor () -> Bool)?
     @State private var changing = Set<UUID>()
+    @State private var resetOperation: UUID?
     @State private var period = PhoneUsagePeriod.today
     @State private var choice = PhoneAccountWindow.five
     @State private var refresh: UUID?
@@ -94,11 +95,12 @@ struct PhoneUsageSheet: View {
                                     }, available: {
                                         changes?.visible() == true && selected?.id == request.recordID &&
                                             period == request.period && refresh == request.refresh &&
-                                            changing.isEmpty && accountPicker?.busy != true
+                                            changing.isEmpty && resetOperation == nil && accountPicker?.busy != true
                                     }, activity: { track($0, $1) }) {
                                     guard selected?.id == request.recordID else { return nil }
                                     return waiting()
                                 }
+                                .disabled(resetOperation != nil)
                                 .id(request.recordID)
                             }
                             if let report {
@@ -215,6 +217,7 @@ struct PhoneUsageSheet: View {
                     return models.current()
                 }, showAllowances: true,
                 splitRevision: report.splitRevision(on: host, selected: selected?.id))
+                .disabled(resetOperation != nil)
                 .id(machine?.connection)
                 .padding(M.cardInside)
                 .background(RoundedRectangle(cornerRadius: M.cardRadius).fill(C.surface))
@@ -231,7 +234,7 @@ struct PhoneUsageSheet: View {
                         guard selected?.id == verified.machine.recordID else { return nil }
                         return resolve(target.policy.id)
                     }
-                    .disabled(accountPicker?.newChats.busy == true)
+                    .disabled(resetOperation != nil || accountPicker?.newChats.busy == true)
                 }
                 .id(verified.machine.recordID)
             }
@@ -304,23 +307,34 @@ struct PhoneUsageSheet: View {
            let revision = report.historyRevision, let resolve = host.resetDefaults,
            let targets = resolve(machine), !targets.isEmpty {
             title("Automatically restart after a limit")
-            message("Each chat’s own choice wins. Turning this on won’t schedule a restart for chats already waiting without one.")
+            message("A chat’s own choice takes priority over the default. Turning this on won’t schedule a restart for chats already waiting without one.")
             let order = targets.map(\.policy.id)
             ForEach(targets, id: \.policy.id) { target in
                 let policy = target.policy
-                PhoneUsageToggle<ResetDefault>(
-                    target: target, current: {
-                        guard changes?.visible() != false, let selected, selected.id == machine.id,
-                              loader.report?.historyRevision == revision, loader.request?.refresh == refresh,
-                              loader.request?.period == period, let live = resolve(selected),
-                              live.map(\.policy.id) == order else { return nil }
-                        return live.first { $0.policy.id == policy.id }
-                    }, scope: "usage.reset", label: policy.owner.name,
-                    spoken: "Automatically restart after a limit for \(policy.owner.name) on \(target.machine)",
-                    question: "Change the automatic restart default?",
-                    notice: { "Automatic restarts are \(policy.automatic ? "on" : "off") by default for \(policy.owner.name)." },
-                    activity: { track($0, $1) })
-                .disabled(accountPicker?.newChats.busy == true)
+                let current: @MainActor () -> ResetWindowEditor.Target? = {
+                    guard changes?.visible() != false, let selected, selected.id == machine.id,
+                          loader.report?.historyRevision == revision, loader.request?.refresh == refresh,
+                          loader.request?.period == period, let live = resolve(selected),
+                          live.map(\.policy.id) == order else { return nil }
+                    return live.first { $0.policy.id == policy.id }
+                }
+                VStack(alignment: .leading, spacing: H.gap) {
+                    PhoneUsageToggle<ResetDefault>(
+                        target: target, current: current, scope: "usage.reset", label: policy.owner.name,
+                        spoken: "Automatically restart after a limit for \(policy.owner.name) on \(target.machine)",
+                        question: "Change the automatic restart default?",
+                        notice: { "Automatic restarts are \(policy.automatic ? "on" : "off") by default for \(policy.owner.name)." },
+                        activity: { track($0, $1) })
+                    .disabled(resetOperation != nil || accountPicker?.newChats.busy == true)
+                    if let changes {
+                        PhoneResetWindow(target: target, operation: $resetOperation) {
+                            guard phase == .active, changes.visible(), changing.isEmpty, accountPicker?.busy != true,
+                                  machines.count(where: { $0.id == machine.id }) == 1,
+                                  host.models?.current() == true else { return nil }
+                            return current()
+                        }
+                    }
+                }
                 .padding(M.cardInside)
                 .background(C.surface, in: RoundedRectangle(cornerRadius: M.cardRadius))
             }
