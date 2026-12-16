@@ -12,6 +12,7 @@ struct PhoneToolsSheet: View {
     var model: PhoneModel?
     @State var selectedID: String?
     var pinnedProject: PhoneProject?
+    @State private var inventoryVisit: UUID? = UUID()
     @Environment(\.dismiss) private var dismiss
 
     var body: some View {
@@ -20,7 +21,10 @@ struct PhoneToolsSheet: View {
             HStack(spacing: H.gap) {
                 heading("Tools")
                 Spacer(minLength: 0)
-                Button("Done") { dismiss() }
+                Button("Done") {
+                    inventoryVisit = nil
+                    dismiss()
+                }
                     .phoneFont(H.rowSize, .semibold)
                     .foregroundStyle(C.accent)
                     .frame(minHeight: M.tap)
@@ -51,7 +55,10 @@ struct PhoneToolsSheet: View {
                         Text("Pair a Mac to see its tools.")
                     } else {
                         if let model { PhoneToolsComparison(model: model, machines: machines) }
-                        PhoneUsageSheet.machineMenu(machine, in: machines) { selectedID = $0 }
+                        PhoneUsageSheet.machineMenu(machine, in: machines) { id in
+                            if selectedID != id { inventoryVisit = UUID() }
+                            selectedID = id
+                        }
                             .accessibilityIdentifier("tools.machine")
                         if let machine {
                             switch machine.link == .connected ? source(machine.id) : nil {
@@ -59,9 +66,11 @@ struct PhoneToolsSheet: View {
                             case .connected(let accounts, let servers)?:
                                 PhoneToolsContent(accounts: accounts, servers: servers, machine: machine, retry: retry,
                                                   selected: { selectedID == machine.id })
-                                if let model, machines.count(where: { $0.id == machine.id }) == 1 {
-                                    PhoneToolsInventory(machine: machine, model: model, selected: { selectedID == machine.id })
-                                        .id(machine.id)
+                                if let model, let visit = inventoryVisit, machines.count(where: { $0.id == machine.id }) == 1 {
+                                    PhoneToolsInventory(machine: machine, model: model, selected: {
+                                        selectedID == machine.id && inventoryVisit == visit
+                                    })
+                                    .id(visit)
                                 }
                             case nil: Text("Reconnect to this Mac to see its tools.")
                             }

@@ -11,12 +11,19 @@ struct PhoneToolsInventory: View {
     @Environment(\.scenePhase) private var phase
     @State private var reader = PhoneToolsInventoryRead()
     @State private var visible = false
+    @State private var confirming = false
 
     private var active: Bool { visible && phase == .active && selected() }
+
+    private var readLabel: String {
+        if reader.busy { return reader.servers == nil ? "Reading…" : "Updating…" }
+        return reader.servers == nil ? "Read" : "Refresh"
+    }
 
     var body: some View {
         let options = active ? PhoneToolsInventoryRead.options(machine, model: model) : []
         let visit = reader.visit
+        let revision = reader.revision
         VStack(alignment: .leading, spacing: H.gap) {
             Text("Agent servers").phoneFont(H.sectionSize, .semibold).foregroundStyle(C.text)
                 .accessibilityAddTraits(.isHeader)
@@ -49,34 +56,63 @@ struct PhoneToolsInventory: View {
                         Text("Checking starts Claude Code on the Mac. No message is sent.")
                             .accessibilityIdentifier("tools.inventory.claude")
                     }
-                    Button(reader.busy ? "Reading…" : reader.servers == nil ? "Read" : "Refresh") {
+                    Button(readLabel) {
                         reader.read(choice, visit: visit, on: machine, model: model, selected: { active })
                     }
                     .frame(minHeight: PhoneTheme.Metric.tap)
                     .foregroundStyle(C.accent)
-                    .disabled(reader.busy)
+                    .disabled(reader.busy || reader.review != nil)
                     .accessibilityIdentifier("tools.inventory.read")
                     if let problem = reader.problem { Text(verbatim: problem) }
+                    if let text = reader.confirmation {
+                        Text(verbatim: text)
+                            .foregroundStyle(C.text)
+                            .accessibilityIdentifier("tools.inventory.confirmed")
+                            .onAppear {
+                                guard active, revision == reader.revision, reader.confirmation == text,
+                                      options == PhoneToolsInventoryRead.options(machine, model: model) else { return }
+                                AccessibilityNotification.Announcement(text).post()
+                            }
+                    }
                     if let servers = reader.servers {
-                        PhoneToolsInventoryRows(servers: servers, agent: choice.keys.agent)
+                        PhoneToolsInventoryRows(servers: servers, agent: choice.keys.agent) { server in
+                            if reader.prepare(server, choice: choice, visit: visit, revision: revision,
+                                              on: machine, model: model, selected: active) {
+                                confirming = true
+                            }
+                        }
+                        .disabled(reader.busy || reader.review != nil)
                     }
                 }
             }
         }
         .fixedSize(horizontal: false, vertical: true)
         .padding(.top, H.gap)
+        .alert(Text(verbatim: reader.review?.question ?? ""), isPresented: $confirming, presenting: reader.review) { target in
+            Button(target.action) {
+                reader.confirm(target, on: machine, model: model, selected: { active })
+            }
+            Button("Cancel", role: .cancel) { reader.cancel(target) }
+        } message: { target in
+            Text(verbatim: target.detail)
+        }
         .onAppear { visible = true }
         .onDisappear {
             visible = false
+            confirming = false
             reader.reset([])
         }
-        .onChange(of: options, initial: true) { _, latest in reader.reset(latest) }
+        .onChange(of: options, initial: true) { _, latest in
+            confirming = false
+            reader.reset(latest)
+        }
     }
 }
 
 struct PhoneToolsInventoryRows: View {
     let servers: [BNAgentServer]
     let agent: String
+    var change: (@MainActor (BNAgentServer) -> Void)? = nil
 
     private enum Purpose { case signIn, sharing, other }
 
@@ -130,15 +166,31 @@ struct PhoneToolsInventoryRows: View {
         default: "Unknown"
         }
         return VStack(alignment: .leading, spacing: H.gap) {
-            Text(verbatim: server.name).phoneFont(H.rowSize, .semibold).foregroundStyle(C.text)
-            Text(verbatim: state)
-            if !server.urlHost.isEmpty { Text(verbatim: server.urlHost) }
-            if server.inBastion { Text("Also in the hub by name or address") }
+            VStack(alignment: .leading, spacing: H.gap) {
+                Text(verbatim: server.name).phoneFont(H.rowSize, .semibold).foregroundStyle(C.text)
+                Text(verbatim: state)
+                if !server.urlHost.isEmpty { Text(verbatim: server.urlHost) }
+                if server.inBastion { Text("Also in the hub by name or address") }
+            }
+            .accessibilityElement(children: .combine)
+            .accessibilityIdentifier("tools.inventory.server." + server.name)
+            if let change, server.status != "unknown" {
+                let who = AgentKinds.name(ofAgent: agent, in: [])
+                Toggle(isOn: Binding(get: { !server.off }, set: { on in
+                    if on == server.off { change(server) }
+                })) {
+                    Text(verbatim: "Use with \(who)").foregroundStyle(C.text)
+                }
+                .toggleStyle(.switch)
+                .tint(C.accent)
+                .frame(minHeight: PhoneTheme.Metric.tap)
+                .accessibilityLabel(Text(verbatim: "Use \(server.name) with \(who)"))
+                .accessibilityHint("Review the change for all accounts and folders on this Mac.")
+                .accessibilityIdentifier("tools.inventory.switch." + server.name)
+            }
         }
         .frame(maxWidth: .infinity, alignment: .leading)
         .padding(PhoneTheme.Metric.cardInside)
         .background(RoundedRectangle(cornerRadius: PhoneTheme.Metric.cardRadius).fill(C.surface))
-        .accessibilityElement(children: .combine)
-        .accessibilityIdentifier("tools.inventory.server." + server.name)
     }
 }
