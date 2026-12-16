@@ -792,7 +792,7 @@ public enum ChatBlockViews {
         title.frame = NSRect(x: titleX, y: (height - title.fittingSize.height) / 2, width: titleWidth, height: title.fittingSize.height)
         toggle.addSubview(title)
 
-        if !open {
+        if !open && !reasoning.redacted {
             let preview = oneLineLabel(reasoning.preview, font: font, color: Theme.Color.mute, truncating: true)
             let previewX = title.frame.maxX + Theme.Chat.reasoningGap
             preview.frame = NSRect(x: previewX, y: (height - preview.fittingSize.height) / 2, width: max(0, width - previewX), height: preview.fittingSize.height)

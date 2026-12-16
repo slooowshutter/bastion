@@ -104,8 +104,13 @@ struct ChatScreen: View {
 
     private var hidesThoughts: Bool { live != nil && showsThoughts == false }
 
+    private var stepRoute: PhoneAttachmentTarget.Route? {
+        live.map { .init(recordID: $0.values.recordID ?? "", workspaceID: workspace.id, chatID: $0.values.chatID) }
+    }
+
     var body: some View {
         let dock = live.flatMap(PhoneApprovalDock.init)
+        let thought = step?.thoughtID == nil ? nil : step?.current(in: blocks, on: stepRoute, hidesThoughts: hidesThoughts)
         let info = dock == nil && !thread ? live.flatMap { ship?.bar?($0.values) } : nil
         let track = shipRoute != nil && PhoneCompactProgress.fits(height: height) ? info?.progress : nil
         VStack(spacing: 0) {
@@ -235,16 +240,23 @@ struct ChatScreen: View {
                     if live.values.chatID != chat { live.actions.selectChat(chat) }
                 }))
         }
-        .environment(\.phoneOpenStep, { detail in
-            if !detail.isThought || !hidesThoughts { step = detail }
+        .environment(\.phoneOpenStep, { requested in
+            var selection = requested
+            if selection.thoughtID != nil {
+                guard !hidesThoughts else { return }
+                selection.route = stepRoute
+            }
+            step = selection
         })
-        .navigationDestination(item: $step) { detail in
-            if !detail.isThought || !hidesThoughts {
-                PhoneStepDetailScreen(detail: detail).phoneHidesNavigationBar()
+        .navigationDestination(item: $step) { selection in
+            if selection.thoughtID == nil {
+                PhoneStepDetailScreen(detail: selection).phoneHidesNavigationBar()
+            } else if selection == step, let thought {
+                PhoneStepDetailScreen(detail: thought).phoneHidesNavigationBar()
             }
         }
-        .onChange(of: hidesThoughts) {
-            if hidesThoughts, step?.isThought == true { step = nil }
+        .onChange(of: step?.thoughtID != nil && thought == nil) { _, invalid in
+            if invalid { step = nil }
         }
     }
 

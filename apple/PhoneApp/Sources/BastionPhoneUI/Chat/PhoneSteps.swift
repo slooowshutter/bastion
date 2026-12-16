@@ -137,8 +137,8 @@ struct PhoneStep: Sendable, Equatable, Identifiable {
         self.id = id
         self.kind = kind
         self.label = label
-        self.preview = preview
-        self.text = text
+        self.preview = redacted ? "" : preview
+        self.text = redacted ? "" : text
         self.input = input
         self.output = output
         self.outputCut = outputCut
@@ -288,7 +288,32 @@ struct PhoneStepDetail: Hashable, Sendable {
     /// The step: "Ran npm test".
     var step: String
     var text: String
-    var isThought = false
+    var thoughtID: String?
+    var route: PhoneAttachmentTarget.Route?
+
+    // Navigation keeps the identity only. A thought can be redacted by its final event.
+    func current(in blocks: [PhoneChatEntry], on source: PhoneAttachmentTarget.Route?, hidesThoughts: Bool) -> Self? {
+        guard let thoughtID else { return self }
+        guard !hidesThoughts, !thoughtID.isEmpty, route == source else { return nil }
+        if let route, let source {
+            guard route.recordID.utf8.elementsEqual(source.recordID.utf8),
+                  route.workspaceID.utf8.elementsEqual(source.workspaceID.utf8),
+                  route.chatID.utf8.elementsEqual(source.chatID.utf8) else { return nil }
+        }
+        var current: Self?
+        for entry in blocks {
+            guard case .tool(_, _, let steps) = entry.block else { continue }
+            for step in steps where step.id == thoughtID {
+                guard current == nil, step.id.utf8.elementsEqual(thoughtID.utf8),
+                      step.kind == .thought, !step.redacted, !step.text.isEmpty else { return nil }
+                var detail = self
+                detail.step = step.label
+                detail.text = step.text
+                current = detail
+            }
+        }
+        return current
+    }
 
     var lines: String {
         let count = PhoneStep.lineCount(text)
@@ -645,7 +670,7 @@ struct PhoneStepsView: View {
         } else {
             let lines = PhoneStep.lines(of: step.text, chars: chars)
             Button {
-                push?(PhoneStepDetail(title: "Thought", step: step.label, text: step.text, isThought: true))
+                push?(PhoneStepDetail(title: "Thought", step: step.label, text: "", thoughtID: step.id))
             } label: {
                 VStack(alignment: .leading, spacing: S.captionGap) {
                     Text(verbatim: step.text)
