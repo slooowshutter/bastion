@@ -227,9 +227,8 @@ final class VoiceTalk {
                 voiceLog.notice("retrying shortcut audio: \(VoiceLog.cause(error), privacy: .public)")
                 input?.close()
                 input = nil
-                let failed = sound
+                sound?.stop()
                 sound = nil
-                failed?.stop()
 
                 // Keep the indicator up while iOS hands off the audio route.
                 try await life.wait(delay)
@@ -531,7 +530,9 @@ struct VoiceShortcutError: LocalizedError, CustomLocalizedStringResourceConverti
         case let audio as VoiceAudioError: self.init(audio.description)
         default:
             let cause = error as NSError
-            let step = VoiceAudioError.isStartupError(cause) ? "the microphone" : "voice"
+            let step = cause.code == VoiceAudioError.cannotStartPlaying
+                ? "background audio"
+                : (VoiceAudioError.isStartupError(cause) ? "the microphone" : "voice")
             self.init("Bastion couldn't start \(step) (iOS \(cause.code)).")
         }
     }

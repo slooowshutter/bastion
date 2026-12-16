@@ -65,11 +65,12 @@ struct VoiceSessionPlan: Equatable, Sendable {
         return plan
     }
 
-    // Core Audio can fail while starting the voice-processing I/O unit.
-    // Retry with ordinary full-duplex audio and the same route and mixing.
+    // A locked start can fail either at session activation (!pla) or at
+    // the voice-processing unit ('what'). Use ordinary two-way audio on
+    // the retry, keeping the route and any other app's playback.
     func retryStartup(after error: NSError, otherAudioPlaying: Bool) -> VoiceSessionPlan {
-        if error.code == kAudioFormatUnspecifiedError {
-            var plan = self
+        if error.code == VoiceAudioError.cannotStartPlaying || error.code == kAudioFormatUnspecifiedError {
+            var plan = retryRecording(otherAudioPlaying: otherAudioPlaying)
             plan.voiceProcessing = false
             return plan
         }
@@ -128,9 +129,16 @@ enum VoiceAudioError: Error, CustomStringConvertible {
     case noMicrophone
     case noConverter
 
+    #if os(iOS)
+    static let cannotStartPlaying = AVAudioSession.ErrorCode.cannotStartPlaying.rawValue
+    #else
+    // AVAudioSession is unavailable to the Mac tests.
+    static let cannotStartPlaying = 0x21706C61 // '!pla'
+    #endif
+
     static func isStartupError(_ error: NSError) -> Bool {
-        // AVFAudio also reports 'what' outside NSOSStatusErrorDomain.
-        error.domain == NSOSStatusErrorDomain || error.code == kAudioFormatUnspecifiedError
+        // AVFAudio can report Core Audio status codes in its own domain.
+        error.domain == NSOSStatusErrorDomain || error.code == kAudioFormatUnspecifiedError || error.code == cannotStartPlaying
     }
 
     var description: String {
@@ -173,8 +181,8 @@ final class VoiceAudio: VoiceSound {
     private let waitingFor: TalkInput?
     /// What the owner taps to try again, at the end of the lines of a failure.
     private let again: String
-    private let engine = AVAudioEngine()
-    private let player = AVAudioPlayerNode()
+    private lazy var engine = AVAudioEngine()
+    private lazy var player = AVAudioPlayerNode()
     private var input = VoiceAudioFormat.standard
     private var output = VoiceAudioFormat.standard
     private var playFormat: AVAudioFormat?
@@ -207,18 +215,25 @@ final class VoiceAudio: VoiceSound {
         self.chunk = chunk
         unmutedAt = nil
         self.ended = ended
-        // From here a failure leaves nothing behind: `stop` ends the engine and the session.
-        running = true
+        var step = "category"
         do {
             #if os(iOS)
             let session = AVAudioSession.sharedInstance()
-            try session.setCategory(plan.sessionCategory, mode: .default, options: plan.sessionOptions)
+            // Select the voice-processing route before activating from the
+            // lock screen so the I/O unit needn't change modes mid-start.
+            let mode: AVAudioSession.Mode = waitingFor != nil && plan.voiceProcessing ? .voiceChat : .default
+            try session.setCategory(plan.sessionCategory, mode: mode, options: plan.sessionOptions)
+            step = "activation"
             try session.setActive(true)
             #endif
+            // Only deactivate a session we actually started.
+            running = true
             if plan.voiceProcessing {
+                step = "voice processing"
                 try engine.inputNode.setVoiceProcessingEnabled(true)
                 engine.inputNode.voiceProcessingOtherAudioDuckingConfiguration = plan.ducking
             }
+            step = "engine"
             playFormat = AVAudioFormat(commonFormat: .pcmFormatFloat32, sampleRate: Double(output.sampleRate), channels: 1, interleaved: false)
             engine.attach(player)
             try wire()
@@ -233,6 +248,7 @@ final class VoiceAudio: VoiceSound {
             }
             #endif
         } catch {
+            voiceLog.error("voice audio failed at \(step, privacy: .public): \(VoiceLog.cause(error), privacy: .public)")
             stop()
             throw error
         }
