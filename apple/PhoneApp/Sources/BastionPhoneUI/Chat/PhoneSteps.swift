@@ -194,6 +194,7 @@ struct PhoneStep: Sendable, Equatable, Identifiable {
 
 /// Thoughts and tool groups that follow each other, gathered into one block of the chat (`PhoneRoot.chatBlocks`).
 struct PhoneStepGroup {
+    static let thoughtsKey = "phone.chat.thinking"
     static let openKey = "phone.chat.toolsOpen"
     // The fixture clears its own suite on launch. Never inherit a live chat's preference there.
     @MainActor static let openStore: UserDefaults? = {
@@ -253,6 +254,22 @@ struct PhoneStepGroup {
 
     var status: String { running ? "running" : failed ? "failed" : "done" }
 
+    /// Project the cached group for display. Keep its ID, outcomes and measured calls intact.
+    static func withoutThoughts(_ entry: PhoneChatEntry) -> PhoneChatEntry? {
+        guard case .tool(_, _, let steps) = entry.block, steps.contains(where: { $0.kind == .thought }) else { return entry }
+        var group = PhoneStepGroup()
+        for step in steps where step.kind != .thought {
+            group.begin(entry.id)
+            group.steps.append(step)
+            group.running = group.running || step.status == .running
+            group.failed = group.failed || step.status == .failed || step.status == .declined
+        }
+        guard !group.isEmpty else { return nil }
+        var visible = entry
+        visible.block = .tool(title: group.title, status: group.status, steps: group.steps)
+        return visible
+    }
+
     /// Only a result recorded for this chat can describe the whole folded group.
     static func foldedResult(_ steps: [PhoneStep], status: String) -> String? {
         guard status == "done", steps.count == 1, let step = steps.first,
@@ -271,6 +288,7 @@ struct PhoneStepDetail: Hashable, Sendable {
     /// The step: "Ran npm test".
     var step: String
     var text: String
+    var isThought = false
 
     var lines: String {
         let count = PhoneStep.lineCount(text)
@@ -341,6 +359,9 @@ struct PhoneStepsView: View {
         }
         .frame(maxWidth: .infinity, alignment: .leading)
         .accessibilityElement(children: .contain)
+        .onChange(of: Self.toolsOnly(steps)) { _, onlyTools in
+            if onlyTools, !shown.isEmpty { shown.formIntersection(steps.map(\.id)) }
+        }
     }
 
     /// Count calls by kind, never the number of files or commands in their inputs.
@@ -624,7 +645,7 @@ struct PhoneStepsView: View {
         } else {
             let lines = PhoneStep.lines(of: step.text, chars: chars)
             Button {
-                push?(PhoneStepDetail(title: "Thought", step: step.label, text: step.text))
+                push?(PhoneStepDetail(title: "Thought", step: step.label, text: step.text, isThought: true))
             } label: {
                 VStack(alignment: .leading, spacing: S.captionGap) {
                     Text(verbatim: step.text)

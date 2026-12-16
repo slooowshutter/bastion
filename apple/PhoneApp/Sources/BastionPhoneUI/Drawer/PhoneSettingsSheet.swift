@@ -27,6 +27,7 @@ struct PhoneSettingsSheet<Voice: View>: View {
     @Environment(\.dismiss) private var dismiss
     @Environment(\.colorScheme) private var colorScheme
     @AppStorage(PhoneOpening.homeKey) private var opensOnHome: Bool?
+    @AppStorage(PhoneStepGroup.thoughtsKey, store: PhoneStepGroup.openStore) private var showsThoughts: Bool?
     @AppStorage(PhoneStepGroup.openKey, store: PhoneStepGroup.openStore) private var opensTools: Bool?
     @AppStorage(PhoneChatEntry.timesKey, store: PhoneStepGroup.openStore) private var showsTimes: Bool?
     @State private var showing: Shown?
@@ -149,6 +150,7 @@ struct PhoneSettingsSheet<Voice: View>: View {
                             }
                             .disabled(target == nil)
                         }
+                        thoughts
                         toolGroups
                         times
                     }
@@ -292,6 +294,23 @@ struct PhoneSettingsSheet<Voice: View>: View {
         .fixedSize(horizontal: false, vertical: true)
         .padding(.horizontal, 14).padding(.vertical, PhoneTheme.Home.gap)
         .overlay(alignment: .bottom) { Rectangle().fill(C.line).frame(height: 1).padding(.leading, 50) }
+    }
+
+    private var thoughts: some View {
+        Toggle(isOn: Binding(get: { showsThoughts != false }, set: { showsThoughts = $0 ? nil : false })) {
+            HStack(spacing: 12) {
+                Image(systemName: "brain").phoneFont(16).foregroundStyle(C.soft)
+                    .frame(width: 24).accessibilityHidden(true)
+                Text("What the agent thought").phoneFont(16).foregroundStyle(C.text)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+        }
+        .toggleStyle(.switch).tint(C.accent)
+        .padding(.horizontal, 14)
+        .frame(minHeight: 50)
+        .accessibilityLabel("What the agent thought")
+        .accessibilityHint("Show the thought lines the agent shared in chat.")
+        .accessibilityIdentifier("settings.thinking")
     }
 
     private var toolGroups: some View {

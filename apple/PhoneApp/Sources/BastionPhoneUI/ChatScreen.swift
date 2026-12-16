@@ -52,6 +52,7 @@ struct ChatScreen: View {
     var openSteps: Set<String> = []
     /// A block of a step pushed full screen.
     @State private var step: PhoneStepDetail?
+    @AppStorage(PhoneStepGroup.thoughtsKey, store: PhoneStepGroup.openStore) private var showsThoughts: Bool?
     /// The pull request of the workspace, in the Chats sheet: a host's chat only.
     var ship: PhoneShipEntry? = nil
     var changes: PhoneChangesEntry? = nil
@@ -101,6 +102,8 @@ struct ChatScreen: View {
         return artifacts?(calls)
     }
 
+    private var hidesThoughts: Bool { live != nil && showsThoughts == false }
+
     var body: some View {
         let dock = live.flatMap(PhoneApprovalDock.init)
         let info = dock == nil && !thread ? live.flatMap { ship?.bar?($0.values) } : nil
@@ -122,7 +125,8 @@ struct ChatScreen: View {
                 HostRowSlot { NewerHostBar(banner: banner, close: hostActions.closeNewer) }
             }
             if live.map({ PhoneChatStarter.shows($0.values) }) != true {
-                ChatList(blocks: blocks, live: live, dockedID: dock?.entryID, openSteps: openSteps, preview: preview,
+                ChatList(blocks: hidesThoughts ? blocks.compactMap(PhoneStepGroup.withoutThoughts) : blocks,
+                         live: live, dockedID: dock?.entryID, openSteps: openSteps, showsThoughts: !hidesThoughts, preview: preview,
                          replyPages: replyPages)
                     .frame(minHeight: 0, maxHeight: .infinity)
                     .overlay(alignment: .top) { fade(from: .bottom, to: .top, height: K.fadeTop) }
@@ -231,8 +235,17 @@ struct ChatScreen: View {
                     if live.values.chatID != chat { live.actions.selectChat(chat) }
                 }))
         }
-        .environment(\.phoneOpenStep, { step = $0 })
-        .navigationDestination(item: $step) { PhoneStepDetailScreen(detail: $0).phoneHidesNavigationBar() }
+        .environment(\.phoneOpenStep, { detail in
+            if !detail.isThought || !hidesThoughts { step = detail }
+        })
+        .navigationDestination(item: $step) { detail in
+            if !detail.isThought || !hidesThoughts {
+                PhoneStepDetailScreen(detail: detail).phoneHidesNavigationBar()
+            }
+        }
+        .onChange(of: hidesThoughts) {
+            if hidesThoughts, step?.isThought == true { step = nil }
+        }
     }
 
     /// The host is not current: no new chat.
@@ -817,6 +830,7 @@ private struct ChatList: View {
     var live: ChatLive?
     var dockedID: String?
     var openSteps: Set<String> = []
+    var showsThoughts: Bool
     @AppStorage(PhoneStepGroup.openKey, store: PhoneStepGroup.openStore) private var opensTools: Bool?
     @AppStorage(PhoneChatEntry.timesKey, store: PhoneStepGroup.openStore) private var showsTimes: Bool?
 
@@ -858,7 +872,7 @@ private struct ChatList: View {
     @State private var reader = Reader()
     @State private var atTop = false
 
-    private var working: String? { live.flatMap { PhoneWorkingLine.label(for: $0.values) } }
+    private var working: String? { live.flatMap { PhoneWorkingLine.label(for: $0.values, showsThoughts: showsThoughts) } }
 
     var body: some View {
         let target = phase == .active && sheet == nil && blocks.contains(where: { !$0.artifactPaths.isEmpty })
