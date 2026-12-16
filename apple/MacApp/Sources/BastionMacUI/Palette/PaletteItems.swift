@@ -276,7 +276,7 @@ extension PaletteController {
             let more = "\(row.keywords) \(row.description ?? "") \(page.label)"
             guard let match = Self.settingMatch(query, title: title, more: more) else { continue }
             let open: @MainActor () -> Void = { [weak self] in self?.openInSettings(page.id, row: row.id) }
-            var item = PaletteItem(key: "set:\(row.id)", label: title, hits: match.hits, gear: open, run: open)
+            var item = PaletteItem(key: "set:\(row.id)", label: title, hits: match.hits, keys: row.keys, gear: open, run: open)
             if page.id == .statusBar { configureStatusBar(&item, page: page, row: row) }
             else { configureLocalSetting(&item, page: page, row: row) }
             all.append((item, match.score, all.count))
