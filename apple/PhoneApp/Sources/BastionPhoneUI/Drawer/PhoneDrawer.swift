@@ -202,6 +202,7 @@ struct PhoneDrawer: View {
 
     @State private var query = ""
     @State private var selection: PhoneDrawerSelection?
+    @State private var reviewVisit = UUID()
     @State private var keepIdeaSearch = false
     @FocusState private var searching: Bool
     /// The rows whose chats show, by `PhoneDrawerRow.id`. The row of the chat on screen opens by itself.
@@ -242,7 +243,10 @@ struct PhoneDrawer: View {
         let previews = replySources(for: values.rows)
         let valid = reply.map { previews[$0.target.row]?.targets[$0.target.chat.chatID] == $0.target } ?? true
         panel(results, current: current, previews: previews)
-            .onDisappear { reply = nil }
+            .onDisappear { reply = nil; reviewVisit = UUID() }
+            .onChange(of: values.place) { reviewVisit = UUID() }
+            .onChange(of: reviewVisible) { reviewVisit = UUID() }
+            .onChange(of: selection?.mark) { reviewVisit = UUID() }
             .onChange(of: valid) { _, valid in if !valid { reply = nil } }
             .task(id: reply?.id) { await checkReply() }
     }
@@ -378,6 +382,7 @@ struct PhoneDrawer: View {
             }
         }
         .onChange(of: query) {
+            reviewVisit = UUID()
             expandedSearch.removeAll()
             selection = results.first(mergedExpanded: true)
             keepIdeaSearch = false
@@ -408,13 +413,15 @@ struct PhoneDrawer: View {
                 $0.recordID == $1.recordID && $0.hostID == $1.hostID && $0.epoch == $1.epoch && $0.connectionID == $1.connectionID
             }) { clearSearch() }
         }
-        .alert("Couldn’t move workspace", isPresented: Binding(
-            get: { mover.failure != nil }, set: { if !$0 { mover.failure = nil } }
-        )) {
+        .alert("Couldn’t move workspace", isPresented: showingMoveFailure) {
             Button("OK", role: .cancel) {}
         } message: {
             Text(verbatim: mover.failure ?? "")
         }
+    }
+
+    private var showingMoveFailure: Binding<Bool> {
+        Binding(get: { mover.failure != nil }, set: { if !$0 { mover.failure = nil } })
     }
 
     @ViewBuilder private func searchResults(_ matches: PhoneDrawerSearchResults, mark: PhoneDrawerSelection.Mark?,
@@ -832,6 +839,8 @@ struct PhoneDrawer: View {
         row.openSelection(chat, source: source, actions: actions, dismiss: clearSearch)
     }
 
+    private var reviewVisible: Bool { visible && !railCovered && phase == .active && project == nil && grouping == .status }
+
     private func row(_ row: PhoneDrawerRow, marked: Bool, replies: PhoneDrawerReply?) -> some View {
         let here = onScreen(row)
         let expanded = isOpen(row)
@@ -845,7 +854,11 @@ struct PhoneDrawer: View {
         var spoken = row.displayWorkspace
         let status = project == nil && grouping == .status
         let ready = status ? values.statusShipping(row, on: source) : nil
-        let showAction = status ? spoken.state != .failed && (ready != nil || pending)
+        let failed: PhoneHomeReview? = if reviewVisible, review?.checksFailed == true,
+            values.rows.count(where: { $0.id == row.id }) == 1, let model = actions.searchActions?.model,
+            let target = PhoneHomeReview(row, in: values.groupHosts),
+            target.failedChecksSheet(in: model) != nil { target } else { nil }
+        let showAction = status ? spoken.state != .failed && (ready != nil || pending || failed != nil)
             : (project == nil ? grouping == .stages : stage != nil)
         let next = showAction && source?.connectionID != nil ? row.stageAction : nil
         let subtitle = next?.subtitle(pending: pending) ?? ""
@@ -927,12 +940,15 @@ struct PhoneDrawer: View {
                     }
                 }
                 if let next, let source {
-                    let button = PhoneDrawerStageButton(action: next, row: row, machine: source.machine, review: review) {
+                    let button = PhoneDrawerStageButton(action: next, row: row, machine: source.machine, review: review) { [visit = reviewVisit] in
                         guard visible else { return }
                         if status {
                             guard grouping == .status, actions.canOpenPlaces(), let model = actions.searchActions?.model,
                                   let host = row.currentHost(source, in: model) else { return }
-                            if let ready {
+                            if let failed {
+                                guard visit == reviewVisit, failed.source == source,
+                                      failed.failedChecksSheet(in: model) != nil else { return }
+                            } else if let ready {
                                 guard ready.sheet(in: model) != nil else { return }
                             } else {
                                 guard let current = PhoneHomeReview(row, in: PhoneDrawerGroups.live(model)),

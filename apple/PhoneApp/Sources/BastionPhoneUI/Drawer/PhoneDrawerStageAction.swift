@@ -12,6 +12,18 @@ struct PhoneDrawerStageAction: Equatable, Sendable {
     // URL or prerequisite while a context menu stays on screen.
     private let evidence: [BNLeftRow]
     fileprivate let epoch: UInt32?
+    // shipSheet rebuilds the action before presenting. A replacement project
+    // or a later report can have the same branch, pull number and CI rows.
+    private struct FailedReview: Equatable, Sendable {
+        let projectCreated: UInt64
+        let organizationID: String
+        let organizationCreated: UInt64
+        let updated: UInt64
+        let generation: Int
+        let device: String
+    }
+    private let failedReview: FailedReview?
+    private static let failedDetail = "Checks need attention"
 
     @MainActor
     init?(_ workspace: BNWorkspace, on host: PhoneHost, progress: BNWorkspaceProgress?, number: UInt32?, changes: String) {
@@ -27,6 +39,13 @@ struct PhoneDrawerStageAction: Equatable, Sendable {
         loginID = organization.gitLoginID
         epoch = host.host.epoch
         evidence = progress.left.filter { $0.id == "pr_open" || $0.id == "ci" || $0.id == "merge" }
+        if stage == .inReview, evidence.contains(where: { $0.id == "ci" && $0.state == .notDone && $0.who == .agent }) {
+            failedReview = FailedReview(projectCreated: project.createdMs, organizationID: organization.organizationID,
+                                        organizationCreated: organization.createdMs, updated: progress.updatedMs,
+                                        generation: host.commandGeneration, device: host.record.deviceID)
+        } else {
+            failedReview = nil
+        }
         switch stage {
         case .readyForPr:
             guard number == nil, progress.left.contains(where: { $0.id == "pr_open" && $0.state == .notDone }),
@@ -47,6 +66,7 @@ struct PhoneDrawerStageAction: Equatable, Sendable {
         // A completed progress row doesn't give the check count or distinguish skipped checks.
         if let ci = progress.left.first(where: { $0.id == "ci" }) {
             switch ci.state {
+            case .notDone where failedReview != nil: detail = Self.failedDetail
             case .notDone: detail = ci.text.isEmpty ? "Checks incomplete" : ci.text
             case .done: detail = changes.isEmpty ? "Checks reported complete" : changes
             default: detail = "Checks unavailable"
@@ -59,7 +79,7 @@ struct PhoneDrawerStageAction: Equatable, Sendable {
         let checks = evidence.filter { $0.id == "ci" }
         if checks.count > 1 { return "Checks unavailable" }
         if let ci = checks.first, ci.state == .notDone {
-            return ci.who == .agent ? "Checks need attention" : "Checks unavailable"
+            return ci.who == .agent ? Self.failedDetail : "Checks unavailable"
         }
         return detail
     }
@@ -73,7 +93,11 @@ extension PhoneDrawerRow {
     }
 
     func pendingChecks(_ current: PhoneDrawerReview?) -> Bool {
-        guard let current, current == review, current.checksPending, current.stage == stage, fromSyncedHost,
+        current?.checksPending == true && matchesReview(current)
+    }
+
+    func matchesReview(_ current: PhoneDrawerReview?) -> Bool {
+        guard let current, current == review, current.stage == stage, fromSyncedHost,
               let archive, archive.id.workspaceID == workspace.id, archive.id.recordID == recordID,
               archive.projectID == projectID, !archive.branch.isEmpty, archive.branch.utf8.elementsEqual(workspace.branch.utf8),
               archive.createdMs == UInt64(exactly: workspace.created), current.number == menu?.pull else { return false }
@@ -82,7 +106,7 @@ extension PhoneDrawerRow {
 }
 
 extension PhoneDrawerValues {
-    /// Keep Status in sync with Home and Needs you. Reviews only get a shortcut for verified pending checks.
+    /// Keep Status in sync with Home and Needs you. Reviews have separate check shortcuts.
     func statusShipping(_ row: PhoneDrawerRow, on source: PhoneDrawerGroups?) -> NeedsYouShipping? {
         guard let action = row.stageAction, action.stage == .readyForPr || action.stage == .readyToMerge,
               let archive = row.archive, let target = shippingTargets[archive.id], target.row == row,
