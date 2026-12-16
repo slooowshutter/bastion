@@ -52,6 +52,7 @@ struct A4531MachinePhoneTests {
                 $0.capabilities = ["calendar"]
             }
             try await withFixApp(snapshot: .with { $0.phones = [phone] }) { app, dock in
+                try await a35Until("the first Machines snapshot") { app.hosts[id]?.state.epoch != nil }
                 app.hosts[id]?.welcomeOS = "macos"
                 let (board, source) = try await mount(app, dock, layout: layout)
                 let view = board.view
