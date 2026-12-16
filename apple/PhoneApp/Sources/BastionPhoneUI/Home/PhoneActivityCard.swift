@@ -38,6 +38,7 @@ private struct ActivityNote: View {
 struct PhoneActivityCard: View {
     let activity: PhoneActivity
     var toolHosts: [PhoneToolActivity.Host]?
+    var activityID = "home.activity"
     let show: @MainActor () -> Void
     @State private var spokenHour = 0
 
@@ -62,7 +63,7 @@ struct PhoneActivityCard: View {
                 }
                 .buttonStyle(PhonePlainStyle())
                 .accessibilityHint("Shows these chats by hour")
-                .accessibilityIdentifier("home.activity.chats")
+                .accessibilityIdentifier(activityID + ".chats")
                 if activity.completed > 0 || activity.waiting > 0 || activity.failed > 0 {
                     latestStates
                 }
@@ -79,7 +80,7 @@ struct PhoneActivityCard: View {
         .background(RoundedRectangle(cornerRadius: H.cardRadius).fill(C.surface))
         .overlay(RoundedRectangle(cornerRadius: H.cardRadius).stroke(C.line))
         .accessibilityElement(children: .contain)
-        .accessibilityIdentifier("home.activity")
+        .accessibilityIdentifier(activityID)
     }
 
     private var latestStates: some View {
@@ -96,7 +97,7 @@ struct PhoneActivityCard: View {
         .accessibilityElement(children: .ignore)
         .accessibilityLabel(Text(verbatim: "Latest states of chats updated in the last 24 hours on synced Macs, "
             + "\(activity.completed) completed, \(activity.waiting) waiting, \(activity.failed) failed"))
-        .accessibilityIdentifier("home.activity.states")
+        .accessibilityIdentifier(activityID + ".states")
     }
 
     @ViewBuilder private var counts: some View {
@@ -137,7 +138,7 @@ struct PhoneActivityCard: View {
             @unknown default: break
             }
         }
-        .accessibilityIdentifier("home.activity.hours")
+        .accessibilityIdentifier(activityID + ".hours")
     }
 }
 

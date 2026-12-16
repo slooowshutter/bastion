@@ -307,12 +307,27 @@ struct PhoneAgentsScreen: View {
                     PhoneAgentFilters(home: home, filter: $filter, counts: counts)
                     if let controls, let approvalRoute {
                         let scope = PhoneAgentInbox.Scope(filter)
-                        PhoneAgentInbox(home: home, groups: groups, details: details, controls: controls,
-                                        route: approvalRoute, visible: { [detailVisit, projectVisit] in
+                        let visible: @MainActor () -> Bool = { [detailVisit, projectVisit] in
                             page == .agents && phase == .active && inspecting == nil && tools == nil && !unavailable
                                 && self.detailVisit == detailVisit && self.projectVisit == projectVisit
                                 && PhoneAgentInbox.Scope(filter) == scope
-                        }, inspect: inspect)
+                        }
+                        PhoneAgentInbox(home: home, groups: groups, details: details, controls: controls,
+                                        route: approvalRoute, visible: visible, inspect: inspect)
+                            .id(scope)
+                        if !groups.isEmpty {
+                            PhoneAgentFleetUsage(source: PhoneAgentFleetSource(
+                                home: home, filter: filter, groups: groups, details: details, controls: controls,
+                                route: approvalRoute, visible: { [selected = selection?.wrappedValue, folded = filter.folded] in
+                                    visible() && selection?.wrappedValue == selected && filter.folded == folded
+                                }))
+                        }
+                        PhoneAgentActivity(home: home, filter: filter, groups: groups, details: details, controls: controls,
+                                           route: approvalRoute, visible: visible, now: now, clocks: clocks) { row, id in
+                            guard visible(), includes(row), open(row, id) else { return false }
+                            dismiss()
+                            return true
+                        }
                         .id(scope)
                     }
                     if let controls, let openChief, inspecting == nil {
