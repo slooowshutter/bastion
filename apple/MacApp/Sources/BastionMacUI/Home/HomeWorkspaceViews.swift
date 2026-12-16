@@ -43,6 +43,67 @@ extension HomeWorkspace {
     }
 }
 
+struct HomeWorkspaceTableFacts {
+    let review: String?
+    let created: String?
+    let edited: String?
+
+    // Read each machine once. A workspace ID can also occur on another host.
+    @MainActor static func read(_ rows: [HomeWorkspace], hosts: [WorkHost], model: DashboardModel,
+                                work: NeedsYouWork) -> [String: Self] {
+        let now = model.nowMs
+        let dates = HomeWorkspaceDates(timeZone: model.timeZone, nowMs: now, rows: rows)
+        let machines = work.source.machines()
+        let app = model.isFixture ? nil : model.registeredApp()
+        if !model.isFixture {
+            guard let app, work.source.testApp?() === app, model.owner?.work === app.work else { return [:] }
+        }
+        let byHost = Dictionary(grouping: rows, by: \.hostID)
+        var result = [String: Self]()
+        for (id, matches) in Dictionary(grouping: hosts, by: \.chip.id) {
+            guard matches.count == 1, let host = matches.first, let visible = byHost[id],
+                  !HomeProjectSummary.unavailable(host: id, machines: machines),
+                  machines.count(where: { $0.id == id }) <= 1 else { continue }
+            if let app {
+                guard LiveMachineTarget.resolve(id, in: app) != nil,
+                      app.hosts[id]?.state.epoch != nil, app.hosts[id]?.work == host.work else { continue }
+            }
+            let targets = app.map { ShippingReviewTarget.targets(on: id, in: $0) }
+            let reviews = ReviewTransition.read(host.work)
+            let spaces = Dictionary(grouping: host.work.workspaces, by: \.workspaceID)
+            let projects = Dictionary(grouping: host.work.projects, by: \.projectID)
+            for row in visible {
+                let key = row.workspaceID
+                guard spaces[key]?.count == 1, let space = spaces[key]?.first,
+                      projects[row.projectID]?.count == 1, let project = projects[row.projectID]?.first,
+                      space.workspaceID.utf8.elementsEqual(key.utf8),
+                      project.projectID.utf8.elementsEqual(row.projectID.utf8),
+                      space.projectID.utf8.elementsEqual(row.projectID.utf8),
+                      space.branch.utf8.elementsEqual(row.branch.utf8),
+                      space.createdMs <= now, project.createdMs <= space.createdMs,
+                      row.createdMs == (space.createdMs >= DashboardState.knownFrom ? space.createdMs : nil)
+                else { continue }
+                let created = dates.reported(row.createdMs).map {
+                    FeedDayHeading.title($0, now: dates.now, calendar: dates.calendar)
+                }
+                var edited: String?
+                if let touched = row.touchedMs, touched >= space.createdMs, dates.reported(touched) != nil {
+                    edited = HomeOverviewData.ago(touched, nowMs: now, timeZone: model.timeZone)
+                }
+                var review: String?
+                if !space.hasError, let proof = reviews[key], let progress = row.progress, progress == host.work.progress[key],
+                   targets == nil || targets?[key]?.progress == progress,
+                   progress.stage == .inReview || progress.stage == .readyToMerge,
+                   proof.updated >= space.createdMs, proof.updated <= now {
+                    review = row.pullLabel
+                }
+                result[row.id] = Self(review: review, created: created, edited: edited)
+            }
+        }
+        return result
+    }
+}
+
 struct HomeWorkspaceViews: View {
     @ObservedObject var model: DashboardModel
     @ObservedObject var work: NeedsYouWork
@@ -122,7 +183,8 @@ struct HomeWorkspaceViews: View {
                     case .board:
                         ScrollView(.horizontal) { board(layout.columns) }
                     case .table:
-                        ScrollView(.horizontal) { table(layout.columns) }
+                        let facts = HomeWorkspaceTableFacts.read(layout.rows, hosts: hosts, model: model, work: work)
+                        ScrollView(.horizontal) { table(layout.columns, facts: facts) }
                     case .calendar, .timeline:
                         let dates = HomeWorkspaceDates(timeZone: model.timeZone, nowMs: model.nowMs, rows: layout.rows)
                         HomeWorkspaceDateView(dates: dates, width: width, mode: presentation, look: model.look) { [filter] row in
@@ -262,13 +324,14 @@ struct HomeWorkspaceViews: View {
         .padding(.bottom, M.rowGap)
     }
 
-    private func table(_ groups: [HomeWorkspaceLayout.Column]) -> some View {
-        // Column widths and distribution from Table in v12-notion.tsx.
-        let width = max(width, 940)
-        let flexible = width - 118 - 132 - 112 - 76
+    private func table(_ groups: [HomeWorkspaceLayout.Column], facts: [String: HomeWorkspaceTableFacts]) -> some View {
+        // Preserve the original six columns' minimum widths when scrolling.
+        let status: CGFloat = 118, agentWidth: CGFloat = 132
+        let width = max(width - status - agentWidth, 940)
+        let flexible = width - status - agentWidth - 112 - 76
         let name = flexible * 1.6 / (1.6 + 1.2)
-        let columns = [name, 118, 132, 112, flexible - name, 76]
-        let headers = ["Name", "Status", "Agent", "Runs on", "Branch", "Edited"]
+        let columns = [name, status, agentWidth, 112, flexible - name, 76, status, agentWidth]
+        let headers = ["Name", "Status", "Agent", "Runs on", "Branch", "Edited", "Review", "Created"]
         return VStack(alignment: .leading, spacing: 0) {
             HStack(spacing: 0) {
                 ForEach(headers.indices, id: \.self) { i in
@@ -286,7 +349,8 @@ struct HomeWorkspaceViews: View {
                     .accessibilityLabel("\(group.title), \(count) \(count == 1 ? "workspace" : "workspaces")")
                     .accessibilityIdentifier("home.table.heading")
                 ForEach(group.rows) { row in
-                    workspaceButton(row) {
+                    let cells = facts[row.id]
+                    workspaceButton(row, table: cells) {
                         HStack(spacing: 0) {
                             HStack(spacing: M.lineGap) {
                                 title(row)
@@ -299,7 +363,9 @@ struct HomeWorkspaceViews: View {
                             Text(row.hostName).padding(.trailing, M.lineGap).frame(width: columns[3], alignment: .leading)
                             Text(row.branch).monospaced().truncationMode(.middle).padding(.trailing, M.lineGap)
                                 .frame(width: columns[4], alignment: .leading)
-                            Text(ago(row)).frame(width: columns[5], alignment: .leading)
+                            Text(verbatim: cells?.edited ?? "—").frame(width: columns[5], alignment: .leading)
+                            Text(verbatim: cells?.review ?? "—").monospacedDigit().frame(width: columns[6], alignment: .leading)
+                            Text(verbatim: cells?.created ?? "—").frame(width: columns[7], alignment: .leading)
                         }
                         .lineLimit(1)
                         .frame(height: 38)
@@ -370,11 +436,18 @@ struct HomeWorkspaceViews: View {
     }
 
     private func workspaceButton<Content: View>(_ row: HomeWorkspace, current: @escaping @MainActor () -> Bool = { true },
+                                                 table: HomeWorkspaceTableFacts? = nil,
                                                  @ViewBuilder label: () -> Content) -> some View {
         let selected = filter
         let stage = preview == nil ? row.statusGroup.title : row.reportedStageTitle
-        var parts = [row.project, row.name, row.hostName, stage, DashboardAgent.Status(row.mark).word,
-                     row.branch, ago(row)]
+        var parts = [row.project, row.name, row.hostName, stage, DashboardAgent.Status(row.mark).word, row.branch]
+        if presentation == .table {
+            if let edited = table?.edited { parts.append("Edited \(edited)") }
+            if let review = table?.review { parts.append("Review \(review)") }
+            if let created = table?.created { parts.append("Created \(created)") }
+        } else {
+            parts.append(ago(row))
+        }
         if presentation == .board {
             parts += [HomeOverviewData.next(row), row.pullLabel ?? ""]
         }
