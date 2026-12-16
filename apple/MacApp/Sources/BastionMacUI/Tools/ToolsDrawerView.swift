@@ -55,6 +55,8 @@ public struct ToolsDrawerModel: Equatable, Sendable {
     /// opened. Such a row with `next_prompt` says "Counts from the next
     /// prompt." under its description.
     public var changedKeys: Set<String> = []
+    /// Two verified replies can have identical labels and different owners.
+    var readingID: UUID?
     /// The keys whose state at the scope of this drawer is not known: in the
     /// "Tools" tab of an organization, a row that the workspace of the chat
     /// read set (11.2). Such a row shows no state, and says why.
@@ -68,6 +70,31 @@ public struct ToolsDrawerModel: Equatable, Sendable {
 
     /// The small text of the head of the drawer: `agentName`.
     public var meta: String { agentName }
+
+    /// A workspace action needs one unambiguous, visible control on this list.
+    func permits(_ action: ToolsDrawerAction) -> Bool {
+        guard case .set(let key, let state) = action, !key.isEmpty else { return false }
+        let matches = tools.tools.filter { $0.key == key }
+        guard matches.count == 1, let entry = matches.first, entry.key.utf8.elementsEqual(key.utf8),
+              !entry.locked, !unknownKeys.contains(key),
+              entry.state == .on || entry.state == .off || entry.state == .always,
+              entry.scope == .default || entry.scope == .organization || entry.scope == .workspace,
+              rows.contains(where: { row in
+                  switch row {
+                  case .group(_, _, let group): group == entry
+                  case .tool(let tool): tool == entry
+                  case .subHead: false
+                  }
+              }) else { return false }
+        switch state {
+        case .on, .off: return true
+        case .inherit: return entry.scope == .workspace
+        case .always:
+            return entry.asks && (entry.origin == .engine && key == "hub:run_agent"
+                || entry.origin == .outside && key.hasPrefix("hub:"))
+        default: return false
+        }
+    }
 
     /// The rows in the order of 11.1, each entry of `tools.tools` once:
     /// 1. `.group("Built-in")`, then the `BUILT_IN` entries in their order,
@@ -198,6 +225,7 @@ public enum ToolsDrawerID {
 ///   `ToolsDrawerID.cut`.
 @MainActor
 public final class ToolsDrawerView: NSView {
+    private(set) var revision = UUID()
     private var storedModel: ToolsDrawerModel
     private let scroll = NSScrollView()
     private let content = FlippedView()
@@ -258,8 +286,12 @@ public final class ToolsDrawerView: NSView {
     }
 
     private func rebuild() {
+        revision = UUID()
         for item in items { item.removeFromSuperview() }
-        let send: @MainActor (ToolsDrawerAction) -> Void = { [weak self] action in self?.onAction?(action) }
+        let send: @MainActor (ToolsDrawerAction) -> Void = { [weak self, revision] action in
+            guard let self, revision == self.revision else { return }
+            self.onAction?(action)
+        }
         var built: [ToolsItem] = []
         for row in storedModel.rows {
             switch row {

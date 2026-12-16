@@ -591,6 +591,9 @@ public final class ReviewController {
         let drawers = shell.shownDrawers
         let before = shownDrawers
         shownDrawers = drawers
+        // Tab changes can render only the review, without rendering the app.
+        followTools()
+        if !drawers.contains(.tools) { toolsView = nil }
         // A drawer that went lets go of its body first: in design 15 the
         // next drawer takes the same place.
         for drawer in before where !drawers.contains(drawer) {
@@ -764,6 +767,7 @@ public final class ReviewController {
     var toolsAction: @MainActor (ToolsDrawerAction) -> Void = { _ in }
     /// The Tools drawer opened: the owner reads the list again (11.3).
     var toolsOpened: @MainActor () -> Void = {}
+    var followTools: @MainActor () -> Void = {}
     private var toolsView: ToolsDrawerView?
     /// Card A945c. The reason that the controls of `toolsView` show, when
     /// they are off.
@@ -772,6 +776,7 @@ public final class ReviewController {
     private func renderTools(opened: Bool) {
         if opened { toolsOpened() }
         guard let model = tools() else {
+            toolsView = nil
             shell.setDrawerBody(nil, of: .tools)
             return
         }
@@ -788,14 +793,18 @@ public final class ReviewController {
         } else {
             let view = ToolsDrawerView(model: model)
             view.identifier = NSUserInterfaceItemIdentifier(ReviewID.drawerBody)
-            view.onAction = { [weak self] action in
-                guard let self, self.selectedMovedReason == nil else { return }
-                self.toolsAction(action)
-            }
             toolsView = view
         }
         if let off, let toolsView { Self.turnOffControls(in: toolsView, reason: off) }
         shell.setDrawerBody(toolsView, of: .tools)
+        guard let view = toolsView else { return }
+        view.onAction = { [weak self, weak view, weak window = view.window, revision = view.revision] action in
+            guard let self, let view, let window, self.toolsView === view, view.window === window,
+                  view.revision == revision, !view.isHiddenOrHasHiddenAncestor, window.attachedSheet == nil,
+                  self.shell.shownDrawers.contains(.tools), !self.otherSheetIsOpen(), self.selectedMovedReason == nil,
+                  self.tools() == model else { return }
+            self.toolsAction(action)
+        }
     }
 
     /// Card A945c. Every switch and menu under `view` off, with `reason` as

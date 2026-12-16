@@ -124,68 +124,150 @@ extension AppModel {
         return work.projects.first { $0.projectID == workspace.projectID }?.organizationID
     }
 
+    struct ToolSource: Equatable {
+        let shown: ShownChat
+        let machine: LiveMachineTarget
+        let welcome: Int
+        let epoch: UInt32
+        let organization: OrganizationRef
+        let organizationCreated: UInt64
+        let projectID: String
+        let projectCreated: UInt64
+        let workspaceCreated: UInt64
+        let workspaceState: BNWorkspaceState
+        let chatCreated: UInt64
+        let agent: String
+    }
+
+    @MainActor final class ToolVisit {
+        let source: ToolSource
+        var reading = false
+        var again = false
+        var reply: (tools: BNChatTools, generation: Int, id: UUID)?
+        var changing = Set<String>()
+        var changed = ChangedToolKeys()
+
+        init(_ source: ToolSource) { self.source = source }
+    }
+
+    private func toolSource(_ shown: ShownChat) -> ToolSource? {
+        let id = shown.hostID
+        guard let machine = LiveMachineTarget.resolve(id, in: self), !machine.welcome.isEmpty,
+              let welcome = dashboardGeneration(id), let host = hosts[id],
+              host.toolSnapshotGeneration == welcome, let epoch = host.state.epoch else { return nil }
+        func one<Row>(_ rows: [Row], _ key: KeyPath<Row, String>, _ id: String) -> Row? {
+            guard !id.isEmpty, !id.contains(where: \.isWhitespace) else { return nil }
+            let matches = rows.filter { $0[keyPath: key] == id }
+            guard matches.count == 1, let row = matches.first, row[keyPath: key].utf8.elementsEqual(id.utf8) else { return nil }
+            return row
+        }
+        let state = host.work
+        guard let chat = one(state.chats, \.chatID, shown.chatID), chat.workspaceID.utf8.elementsEqual(shown.workspaceID.utf8),
+              let workspace = one(state.workspaces, \.workspaceID, shown.workspaceID),
+              let project = one(state.projects, \.projectID, workspace.projectID),
+              let owner = one(state.organizations, \.organizationID, project.organizationID) else { return nil }
+        return ToolSource(
+            shown: shown, machine: machine, welcome: welcome, epoch: epoch,
+            organization: OrganizationRef(hostID: id, organizationID: owner.organizationID),
+            organizationCreated: owner.createdMs, projectID: project.projectID, projectCreated: project.createdMs,
+            workspaceCreated: workspace.createdMs, workspaceState: workspace.state, chatCreated: chat.createdMs, agent: chat.agent)
+    }
+
+    private var visibleTools: ToolSource? {
+        guard host.shownDrawers.contains(.tools), let shown = chat.shown, let selected = work.selected,
+              selected.hostID == shown.hostID, selected.workspace.workspaceID == shown.workspaceID,
+              let source = toolSource(shown), source.chatCreated > 0, source.workspaceCreated > 0,
+              selected.workspace.createdMs == source.workspaceCreated,
+              selected.workspace.projectID == source.projectID, selected.project?.organizationID == source.organization.organizationID,
+              source.workspaceState == .ready || source.workspaceState == .moving || source.workspaceState == .moved
+        else { return nil }
+        return source
+    }
+
+    func followChatTools() {
+        let source = visibleTools
+        guard drawerTools?.source != source else { return }
+        drawerTools = source.map { ToolVisit($0) }
+        if let drawerTools { readTools(drawerTools) }
+    }
+
     func toolsDrawerModel() -> ToolsDrawerModel? {
-        guard let shown = chat.shown, let listed = chatTools, listed.chatID == shown.chatID, let host = hosts[shown.hostID] else { return nil }
-        let agent = host.work.chats.first { $0.chatID == shown.chatID }?.agent ?? ""
-        // The registry's name, else the kinds table's (`AgentKinds`).
-        var model = ToolsDrawerModel(tools: listed.tools, agentName: AgentKinds.name(ofAgent: agent, in: host.work.agents), servers: host.tools.servers)
-        model.changedKeys = toolsChanged.keys(of: shown.chatID)
+        guard let visit = drawerTools, let reply = visit.reply, visibleTools == visit.source,
+              let host = hosts[visit.source.shown.hostID] else { return nil }
+        let agent = AgentKinds.name(ofAgent: visit.source.agent, in: host.work.agents)
+        var model = ToolsDrawerModel(tools: reply.tools, agentName: agent, servers: host.tools.servers)
+        model.readingID = reply.id
+        model.changedKeys = visit.changed.keys(of: visit.source.shown.chatID)
         return model
     }
 
-    /// Reads the list of the chat on the screen (11.3).
-    func readChatTools() {
-        guard let shown = chat.shown else { return }
-        toolsAsked = shown.chatID
-        readTools(of: shown.chatID, workspaceID: shown.workspaceID, onHost: shown.hostID)
+    private func current(_ visit: ToolVisit) -> Bool {
+        if drawerTools === visit { return visibleTools == visit.source }
+        return accountTools === visit && organizationToolsShown == visit.source.organization
+            && toolSource(visit.source.shown) == visit.source
     }
 
-    /// `list_chat_tools` of one chat. The list is kept for the drawer when
-    /// the chat is on the screen, and for the "Tools" tab of its organization.
-    func readTools(of chatID: String, workspaceID: String, onHost hostID: String) {
-        guard let connection = hosts[hostID]?.connection else { return }
-        guard !toolsReading.contains(chatID) else {
-            toolsReadAgain.insert(chatID)
+    /// Coalesce refreshes only within this visit. A late response cannot request
+    /// another read on behalf of the newly selected Mac.
+    private func readTools(_ visit: ToolVisit) {
+        guard !visit.reading else {
+            visit.again = true
             return
         }
-        toolsReading.insert(chatID)
+        visit.reading = true
+        let source = visit.source
+        let link = source.machine.connection
         Task { [weak self] in
-            let result: Result<BNChatTools, any Error>
-            do {
-                result = .success(try await connection.listChatTools(chatID))
-            } catch {
-                result = .failure(error)
-            }
-            guard let self else { return }
-            self.toolsReading.remove(chatID)
-            switch result {
-            case .success(let tools):
-                if self.chat.shown?.chatID == chatID { self.chatTools = (chatID, tools) }
-                if let organizationID = self.organizationID(ofWorkspace: workspaceID, onHost: hostID) {
-                    self.organizationTools["\(hostID)/\(organizationID)"] = (chatID, tools)
+            defer {
+                visit.reading = false
+                if visit.again, self?.current(visit) == true {
+                    visit.again = false
+                    self?.readTools(visit)
                 }
-            case .failure(let error):
-                self.notice("The tools of the chat were not read: \(Self.text(of: error))")
             }
-            if self.toolsReadAgain.remove(chatID) != nil {
-                self.readTools(of: chatID, workspaceID: workspaceID, onHost: hostID)
+            do {
+                guard let generation = await link.chatActionGeneration else { throw ConnectionError.stopped }
+                guard self?.current(visit) == true else { return }
+                let tools = try await link.listChatTools(
+                    source.shown.chatID, generation: generation, expectedHostID: source.machine.welcome)
+                guard self?.current(visit) == true else { return }
+                guard tools.chatID.utf8.elementsEqual(source.shown.chatID.utf8) else {
+                    throw CommandError(code: .failedPrecondition, message: "The tool list belongs to another chat.")
+                }
+                if !visit.again {
+                    visit.reply = (tools, generation, UUID())
+                    self?.organizationTools[source.organization] = (source, tools)
+                }
+            } catch {
+                guard self?.current(visit) == true else { return }
+                visit.reply = nil
+                self?.notice("The tools of the chat were not read: \(Self.text(of: error))")
             }
-            self.render()
+            self?.render()
         }
     }
 
     /// A switch or a menu of the Tools drawer: for the workspace of the chat (11.2).
     func changeTool(_ action: ToolsDrawerAction) {
-        guard case .set(let key, let state) = action, let shown = chat.shown,
-            let organizationID = organizationID(ofWorkspace: shown.workspaceID, onHost: shown.hostID)
-        else { return }
-        let chatID = shown.chatID
-        toolsChanged.changed(key, in: chatID)
-        setToolState(organizationID: organizationID, workspaceID: shown.workspaceID, key: key, state: state, onHost: shown.hostID) { [weak self] in
-            self?.toolsChanged.failed(key, in: chatID)
-            self?.render()
+        guard case .set(let key, let state) = action, let visit = drawerTools, let reply = visit.reply,
+              !visit.reading, visit.source.workspaceState == .ready, let model = toolsDrawerModel(),
+              model.permits(action), visit.changing.insert(key).inserted else { return }
+        let source = visit.source
+        Task { [weak self] in
+            defer { visit.changing.remove(key) }
+            guard let self, self.drawerTools === visit, !visit.reading, !self.review.otherSheetIsOpen(),
+                  self.toolsDrawerModel() == model else { return }
+            do {
+                try await source.machine.connection.setToolState(
+                    organizationID: source.organization.organizationID, workspaceID: source.shown.workspaceID,
+                    key: key, state: state, generation: reply.generation, expectedHostID: source.machine.welcome)
+                guard self.current(visit) else { return }
+                visit.changed.changed(key, in: source.shown.chatID)
+                self.render()
+            } catch {
+                self.notice("The change on \(source.machine.record.name) could not be confirmed: \(Self.text(of: error))")
+            }
         }
-        render()
     }
 
     func setToolState(
@@ -208,27 +290,24 @@ extension AppModel {
 
     /// `session_started` of a chat.
     func sessionStarted(_ chatID: String) {
-        guard host.shownDrawers.contains(.tools), chat.shown?.chatID == chatID else { return }
-        readChatTools()
+        guard let drawerTools, drawerTools.source.shown.chatID == chatID, current(drawerTools) else { return }
+        readTools(drawerTools)
     }
 
     /// An event of the `host` stream changed the tools of a host (11.3).
     func toolsChanged(_ change: ToolsChange, onHost hostID: String) {
-        if host.shownDrawers.contains(.tools), let shown = chat.shown, shown.hostID == hostID,
-            let organizationID = organizationID(ofWorkspace: shown.workspaceID, onHost: hostID),
-            change.asksForChat(organizationID: organizationID, workspaceID: shown.workspaceID)
-        {
-            readChatTools()
+        if let drawerTools, drawerTools.source.shown.hostID == hostID, current(drawerTools),
+           change.asksForChat(
+            organizationID: drawerTools.source.organization.organizationID, workspaceID: drawerTools.source.shown.workspaceID) {
+            readTools(drawerTools)
         }
         // The tools of the Account page are the list of the last chat of its
         // organization: it is read again (card A949), while they show (A949b).
-        if let page = organizationToolsShown, page.hostID == hostID {
-            let key = "\(hostID)/\(page.organizationID)"
-            if let last = organizationTools[key], change.asksForChat(organizationID: page.organizationID, workspaceID: ""),
-                let chat = hosts[hostID]?.work.chats.first(where: { $0.chatID == last.chatID })
-            {
-                readTools(of: chat.chatID, workspaceID: chat.workspaceID, onHost: hostID)
-            }
+        if let page = organizationToolsShown, page.hostID == hostID,
+           change.asksForChat(organizationID: page.organizationID, workspaceID: ""),
+           let source = organizationTools[page]?.source ?? accountTools?.source,
+           let live = toolSource(source.shown), live.organization == page {
+            readAccountTools(live)
         }
     }
 
@@ -421,7 +500,10 @@ extension AppModel {
     /// not know.
     func organizationTools(of ref: OrganizationRef) -> ToolsDrawerModel? {
         guard let host = hosts[ref.hostID] else { return nil }
-        return Self.organizationToolsModel(listed: organizationTools["\(ref.hostID)/\(ref.organizationID)"]?.tools, servers: host.tools.servers)
+        let tools = organizationTools[ref].flatMap { listed in
+            toolSource(listed.source.shown) == listed.source ? listed.tools : nil
+        }
+        return Self.organizationToolsModel(listed: tools, servers: host.tools.servers)
     }
 
     /// The Account page shows the tools of `ref` (nil: none, it left or its
@@ -430,11 +512,23 @@ extension AppModel {
     /// the servers alone.
     func showOrganizationTools(_ ref: OrganizationRef?) {
         guard ref != organizationToolsShown else { return }
+        accountTools = nil
         organizationToolsShown = ref
         guard let ref, let host = hosts[ref.hostID],
-            let chat = host.work.chats.first(where: { organizationID(ofWorkspace: $0.workspaceID, onHost: ref.hostID) == ref.organizationID })
+            let chat = host.work.chats.first(where: { organizationID(ofWorkspace: $0.workspaceID, onHost: ref.hostID) == ref.organizationID }),
+            let source = toolSource(ShownChat(hostID: ref.hostID, workspaceID: chat.workspaceID, chatID: chat.chatID)),
+            source.organization == ref
         else { return }
-        readTools(of: chat.chatID, workspaceID: chat.workspaceID, onHost: ref.hostID)
+        readAccountTools(source)
+    }
+
+    private func readAccountTools(_ source: ToolSource) {
+        if let drawerTools, drawerTools.source == source, drawerTools.reading {
+            accountTools = drawerTools
+            return
+        }
+        if accountTools?.source != source { accountTools = ToolVisit(source) }
+        if let accountTools { readTools(accountTools) }
     }
 
     /// A switch or a menu of the Account page's tools: for the organization,
