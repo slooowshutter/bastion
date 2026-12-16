@@ -15,7 +15,7 @@
 use std::collections::HashSet;
 use std::time::Duration;
 
-use bastion_core::limits::{CHIEF_ANSWER_WINDOW, CHIEF_ANSWERS_MAX, CHIEF_CHOICES_MAX, CHIEF_TEXT_MAX_BYTES};
+use bastion_core::limits::{CHIEF_ANSWER_WINDOW, CHIEF_ANSWERS_MAX, CHIEF_CHOICES_MAX, CHIEF_TEXT_MAX_BYTES, EVENT_NAME_MAX_BYTES};
 use bastion_protocol::ids::is_valid_id;
 use bastion_protocol::pb;
 use prost::Message;
@@ -147,6 +147,67 @@ impl Store {
             ],
         )?;
         Ok(())
+    }
+
+    /// A replacement result can keep both the ID and creation time. Compare
+    /// the original bytes in the same write that records the answer.
+    pub fn answer_current_chief_item(
+        &self,
+        mut item: pb::ChiefItem,
+        answer: pb::AnswerChiefItem,
+        answered_ms: u64,
+    ) -> Result<pb::ChiefItem> {
+        let invalid = || StoreError::Invalid("Invalid Chief item or answer.".into());
+        let mut labels = HashSet::new();
+        if item.item_id != answer.item_id
+            || !is_valid_id(&item.item_id)
+            || !is_valid_id(&item.thread_id)
+            || (!item.workspace_id.is_empty() && !is_valid_id(&item.workspace_id))
+            || item.created_ms == 0
+            || item.created_ms > answered_ms
+            || i64::try_from(answered_ms).is_err()
+            || item.answered_ms != 0
+            || !item.choice_id.is_empty()
+            || !item.note.is_empty()
+            || item.title.trim().is_empty()
+            || item.body.trim().is_empty()
+            || item.title.len() > CHIEF_TEXT_MAX_BYTES
+            || item.body.len() > CHIEF_TEXT_MAX_BYTES
+            || item
+                .decisions
+                .iter()
+                .any(|decision| decision.at_ms == 0 || i64::try_from(decision.at_ms).is_err())
+            || item.choices.len() > CHIEF_CHOICES_MAX
+            || item.choices.iter().any(|choice| {
+                choice.choice_id.len() > EVENT_NAME_MAX_BYTES || choice.label.len() > EVENT_NAME_MAX_BYTES || !labels.insert(&choice.label)
+            })
+        {
+            return Err(invalid());
+        }
+
+        let expected = item.encode_to_vec();
+        item.choice_id = answer.choice_id;
+        item.note = answer.note.trim().to_owned();
+        item.answered_ms = answered_ms;
+        // The older test path allowed a negative answer without a note.
+        if receipt_outcome(&item).ok_or_else(invalid)? == pb::ChiefReceiptOutcome::DoesNotWork && item.note.is_empty() {
+            return Err(invalid());
+        }
+        let changed = self.conn().execute(
+            "UPDATE chief_item SET answered_ms = ?1, body = ?2
+             WHERE item_id = ?3 AND created_ms = ?4 AND answered_ms = 0 AND body = ?5",
+            params![
+                i64_of(answered_ms, "answered_ms")?,
+                item.encode_to_vec(),
+                item.item_id,
+                i64_of(item.created_ms, "created_ms")?,
+                expected
+            ],
+        )?;
+        if changed != 1 {
+            return Err(StoreError::Refused("The Chief item has changed. Review it again.".into()));
+        }
+        Ok(item)
     }
 
     /// The items with no answer (`answered_ms` 0), oldest first by

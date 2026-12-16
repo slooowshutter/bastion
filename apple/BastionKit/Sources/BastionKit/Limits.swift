@@ -610,6 +610,9 @@ public enum Limits {
     public static let testReopenFor: TimeInterval = 604_800
     /// Newest Chief answers in a manual check (CHIEF_ANSWERS_MAX).
     public static let chiefAnswersMax = 100
+    public static let chiefChoicesMax = 6
+    public static let chiefTextMaxBytes = 32_768
+    public static let chiefAnswerArmDelay: TimeInterval = 0.8
     /// One local calendar day including the autumn clock change (CHIEF_ANSWER_WINDOW).
     public static let chiefAnswerWindow: TimeInterval = 25 * 3_600
 

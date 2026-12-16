@@ -40,6 +40,12 @@ impl std::fmt::Debug for pb::AnswerCurrentTest {
     }
 }
 
+impl std::fmt::Debug for pb::AnswerCurrentChiefItem {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("AnswerCurrentChiefItem(<redacted>)")
+    }
+}
+
 impl std::fmt::Debug for pb::SetProjectPrompt {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.write_str("SetProjectPrompt(<redacted>)")

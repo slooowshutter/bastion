@@ -421,7 +421,7 @@ impl Engine {
             Ok(project) => project.chief,
             Err(error) => {
                 if error.code != pb::ErrorCode::NotFound {
-                    tracing::error!(%error, chat = %chat.chat_id, "the project of a chat could not be read: it gets no tool of Chief");
+                    tracing::error!(code = ?error.code, "the project of a chat could not be read: it gets no tool of Chief");
                 }
                 false
             }
@@ -551,6 +551,11 @@ impl Engine {
     #[allow(dead_code)]
     pub(crate) fn publish_chief_item(&self, item: &pb::ChiefItem) -> Result<(), EngineError> {
         self.store(|s| s.put_chief_item(item))?;
+        self.publish_stored_chief_item(item);
+        Ok(())
+    }
+
+    fn publish_stored_chief_item(&self, item: &pb::ChiefItem) {
         let open = item.answered_ms == 0;
         self.registry().publish(|snapshot| {
             match open {
@@ -559,7 +564,6 @@ impl Engine {
             }
             Some(Event::ChiefItemUpserted(item.clone()))
         });
-        Ok(())
     }
 
     /// Stores a plan, then publishes it: in `plans` while it is `PROPOSED`
@@ -633,7 +637,7 @@ impl Engine {
         const CUT: &str = " … cut";
         if !wake::is_thread_id(self, thread_id) {
             self.chief_wake_take(thread_id);
-            tracing::debug!(thread = %text::head(thread_id, EVENT_NAME_MAX_BYTES), "a wake for a chat that is no thread was dropped");
+            tracing::debug!("a wake for a chat that is no thread was dropped");
             return;
         }
         let line = match line.len() > LINE_MAX_BYTES {

@@ -1737,6 +1737,9 @@ pub const CHIEF_STEER_SENDS_MAX: usize = 30;
 /// The most choices of one `ask_owner` (section 7).
 pub const CHIEF_CHOICES_MAX: usize = 6;
 
+/// A visible Chief choice must be stable before accepting input (part 30 §10.4).
+pub const CHIEF_ANSWER_ARM_DELAY: Duration = Duration::from_millis(800);
+
 /// The voice agent's `ask_chief` waits this long for the end of the turn
 /// (section 9).
 pub const CHIEF_ASK_WAIT: Duration = Duration::from_secs(60);

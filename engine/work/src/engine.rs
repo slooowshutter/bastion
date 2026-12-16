@@ -982,6 +982,7 @@ impl Engine {
             snapshot.workspace_groups = workspace_groups;
             snapshot.supports_workspace_pins = true;
             snapshot.supports_idea_deletion = true;
+            snapshot.supports_checked_chief_answers = true;
             None
         });
         Ok(())
@@ -1591,6 +1592,7 @@ impl Engine {
             Body::SetWorkspaceLevel(set) => self.set_workspace_level(set).await.map(Outcome::Workspace),
             Body::DecideChiefAction(decide) => self.decide_chief_action(decide).await.map(Outcome::ChiefAction),
             Body::AnswerChiefItem(answer) => self.answer_chief_item(answer).await.map(Outcome::ChiefItem),
+            Body::AnswerCurrentChiefItem(request) => self.answer_current_chief_item(request).await.map(Outcome::ChiefItem),
             Body::ReadPlan(read) => self.read_plan(read).await.map(Outcome::Plan),
             Body::ListPlans(_) => self.list_plans().await.map(Outcome::Plans),
             Body::ChangePlan(change) => self.change_plan(change).await.map(Outcome::Plan),
@@ -2200,6 +2202,7 @@ impl Engine {
                 | Body::ReadRecentTurns(_)
                 | Body::ReadProjectMerges(_)
                 | Body::ReadChiefAnswers(_)
+                | Body::AnswerCurrentChiefItem(_)
                 | Body::ReadProjectPrompt(_)
                 | Body::ReadClaudeNewChatMode(_)
                 | Body::ReadResetWindow(_)

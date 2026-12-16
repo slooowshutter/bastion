@@ -328,6 +328,8 @@ message HostSnapshot {
   bool supports_workspace_pins = 31;
   // CONTRACTS-idea-deletion.md. The host checks a saved revision before deleting it.
   bool supports_idea_deletion = 32;
+  // CONTRACTS-current-chief.md. Accepts checked owner answers.
+  bool supports_checked_chief_answers = 33;
   // Part 30 (CONTRACTS-30.md 2.3): Chief's home once made, the held actions
   // and the drafts, the open items, the proposed and the running plans.
   ChiefHome chief = 26;
@@ -783,6 +785,7 @@ message Command {
     ReadChiefAnswers read_chief_answers = 397;
     ReadResetWindow read_reset_window = 398;
     SetResetWindow set_reset_window = 399;
+    AnswerCurrentChiefItem answer_current_chief_item = 400;
   }
 }
 
@@ -6404,6 +6407,12 @@ message AnswerChiefItem {
   string item_id = 1;
   string choice_id = 2;
   string note = 3;
+}
+
+// A revised report may keep its ID and creation time.
+message AnswerCurrentChiefItem {
+  AnswerChiefItem answer = 1;
+  ChiefItem expected_item = 2;
 }
 
 enum PlanState {

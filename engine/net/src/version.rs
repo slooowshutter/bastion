@@ -147,6 +147,7 @@ impl HostNumbers {
             snapshot.workspace_groups.clear();
             snapshot.supports_workspace_pins = false;
             snapshot.supports_idea_deletion = false;
+            snapshot.supports_checked_chief_answers = false;
             snapshot.organizations.iter_mut().for_each(old_organization);
             snapshot.chats.iter_mut().for_each(old_chat);
             snapshot.terminals.iter_mut().for_each(old_terminal);

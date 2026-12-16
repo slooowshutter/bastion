@@ -394,6 +394,7 @@ impl Body {
             Body::SetWorkspaceLevel(_) => v2("set_workspace_level").app_only(),
             Body::DecideChiefAction(_) => v2("decide_chief_action").app_only(),
             Body::AnswerChiefItem(_) => v2("answer_chief_item").app_only(),
+            Body::AnswerCurrentChiefItem(_) => v2("answer_current_chief_item").app_only(),
             Body::ReadPlan(_) => v2("read_plan"),
             Body::ListPlans(_) => v2("list_plans"),
             Body::ChangePlan(_) => v2("change_plan").app_only(),
