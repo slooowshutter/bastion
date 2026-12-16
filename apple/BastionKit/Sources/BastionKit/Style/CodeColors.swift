@@ -226,8 +226,7 @@ extension CodeKind {
     ///   grammars on the web leave it.
     /// - **Keys**: in JSON, a string followed (after spaces) by ":" is a `property`; in YAML, a name at the start of
     ///   its line (after spaces and "- ") followed by ":" and a space or the line end; in TOML, a name at the start of
-    ///   its line followed (after spaces) by "=". A key is either a quoted name on one line or a bare name
-    ///   holding letters, digits, "_", "-" and ".".
+    ///   its line followed (after spaces) by "=". TOML also accepts a dotted path mixing bare and quoted names.
     /// - **CSS**: a declaration name before ":", including hyphens and the "--" of a custom property.
     /// - **Brackets and separators** `( ) [ ] { } , ; . :` are `punctuation` in the languages with names, JSON, CSS
     ///   and SQL. Operators (`+ = > /`) stay plain: card A26b's rules keep `//` plain in Python.
@@ -506,25 +505,54 @@ private struct KindScan {
     mutating func lineKey(at i: Int, rules: [ColoredSpan], next: Int) -> Int? {
         guard let mark = words.lineKey else { return nil }
         let quoted = units[i] == 0x22 || units[i] == 0x27
-        guard quoted || isWord(units[i]), startsLine(i, allowingDash: mark == 0x3A) else { return nil }
+        guard quoted || isWord(units[i]) || (mark == 0x3D && units[i] == 0x2D),
+              startsLine(i, allowingDash: mark == 0x3A) else { return nil }
+        if mark == 0x3D {
+            guard let end = tomlKeyEnd(at: i, rules: rules, next: next) else { return nil }
+            add(i, end, .property)
+            return end
+        }
         var end = i
         if quoted {
-            guard let stop = quotedKeyEnd(at: i, yaml: mark == 0x3A, rules: rules, next: next) else { return nil }
+            guard let stop = quotedKeyEnd(at: i, yaml: true, rules: rules, next: next) else { return nil }
             end = stop
         } else {
             while end < units.count, isWord(units[end]) || units[end] == 0x2D || units[end] == 0x2E { end += 1 }
         }
-        var separator = end
-        if quoted || mark == 0x3D {
-            while separator < units.count, units[separator] == 0x20 || units[separator] == 0x09 { separator += 1 }
-        }
+        let separator = quoted ? skippingSpaces(at: end) : end
         guard separator < units.count, units[separator] == mark else { return nil }
-        if mark == 0x3A {
-            let after = separator + 1 < units.count ? units[separator + 1] : Self.newline
-            guard after == 0x20 || after == 0x09 || after == Self.newline || after == 0x0D else { return nil }
-        }
+        let after = separator + 1 < units.count ? units[separator + 1] : Self.newline
+        guard after == 0x20 || after == 0x09 || after == Self.newline || after == 0x0D else { return nil }
         add(i, end, .property)
         return end
+    }
+
+    /// Validate the whole path before replacing any string, number or keyword spans inside it.
+    private func tomlKeyEnd(at start: Int, rules: [ColoredSpan], next: Int) -> Int? {
+        var component = start
+        var rule = next
+        var hasBareName = false
+        while component < units.count {
+            var end = component
+            if units[component] == 0x22 || units[component] == 0x27 {
+                while rule < rules.count, rules[rule].start < component { rule += 1 }
+                guard let stop = quotedKeyEnd(at: component, yaml: false, rules: rules, next: rule) else { return nil }
+                end = stop
+            } else {
+                while end < units.count, units[end] < 0x80, isWord(units[end]) || units[end] == 0x2D { end += 1 }
+                guard end > component else { return nil }
+                hasBareName = true
+            }
+            let separator = skippingSpaces(at: end)
+            guard separator < units.count else { return nil }
+            if units[separator] == 0x3D {
+                // Keep a series of quoted strings without any bare component ambiguous.
+                return component == start || hasBareName ? end : nil
+            }
+            guard units[separator] == 0x2E else { return nil }
+            component = skippingSpaces(at: separator + 1)
+        }
+        return nil
     }
 
     /// SyntaxRules handles backslashes. YAML doubles single quotes, which leaves adjacent string spans.
@@ -556,10 +584,15 @@ private struct KindScan {
         return i < 0 || units[i] == Self.newline
     }
 
+    private func skippingSpaces(at: Int) -> Int {
+        var i = at
+        while i < units.count, units[i] == 0x20 || units[i] == 0x09 { i += 1 }
+        return i
+    }
+
     /// `unit` stands at `at`, or after spaces and tabs with `skippingSpaces`.
     private func isFollowed(by unit: UInt16, at: Int, skippingSpaces: Bool) -> Bool {
-        var i = at
-        if skippingSpaces { while i < units.count, units[i] == 0x20 || units[i] == 0x09 { i += 1 } }
+        let i = skippingSpaces ? self.skippingSpaces(at: at) : at
         return i < units.count && units[i] == unit
     }
 
