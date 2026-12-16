@@ -29,10 +29,16 @@ struct DataJSONShape: Sendable {
         case invalid = "Invalid", nonobject = "Not an object", duplicate = "Duplicate fields"
     }
 
+    struct Frequency {
+        let kind: Kind
+        var rows = IndexSet()
+    }
+
     struct Field {
         let name: String
         var children: Int?
         var rows: [Kind: IndexSet] = [:]
+        var frequencies: [Frequency] = []
         var mixed: Bool { rows.count > 1 }
 
         func matches(_ kind: Kind, in documents: IndexSet) -> IndexSet {
@@ -75,7 +81,7 @@ struct DataJSONShape: Sendable {
         guard cells.count <= Limits.dataPageRows else { throw Failure.limit }
         total = cells.count
         var positions = [[Data: Int]()]
-        var scalars = [[Int: Set<Scalar>]()]
+        var scalars = [[Int: [Scalar: Frequency]]()]
         var bytes = Limits.dataResultBytes
         var nodes = Limits.dataSchemaObjectsMax
         for (row, cell) in cells.enumerated() {
@@ -100,7 +106,9 @@ struct DataJSONShape: Sendable {
                         groups[parent].fields.append(Field(name: name))
                     }
                     groups[parent].fields[position].rows[kind, default: []].insert(row)
-                    if let value { scalars[parent][position, default: []].insert(value) }
+                    if let value {
+                        scalars[parent][position, default: [:]][value, default: Frequency(kind: kind)].rows.insert(row)
+                    }
                     if kind == .object {
                         let child = groups[parent].fields[position].children ?? groups.count
                         if child == groups.count {
@@ -120,11 +128,20 @@ struct DataJSONShape: Sendable {
         // Parents precede their children. Carry the missing-ancestor flag
         // along exact object edges, never by comparing rendered path prefixes.
         var suppressed = Set<Int>()
-        for (level, group) in groups.enumerated() {
+        for level in groups.indices {
             try Task.checkCancellation()
-            for (index, field) in group.fields.enumerated() {
-                let found = Finding.classify(field, group: level, index: index, total: group.documents.count,
-                                              distinct: scalars[level][index]?.count ?? 0,
+            let count = groups[level].documents.count
+            for index in groups[level].fields.indices {
+                if let buckets = scalars[level].removeValue(forKey: index) {
+                    // Ties follow the first matching row, never the scalar or dictionary order.
+                    groups[level].fields[index].frequencies = buckets.values.sorted {
+                        if $0.rows.count != $1.rows.count { return $0.rows.count > $1.rows.count }
+                        return ($0.rows.first ?? Int.max) < ($1.rows.first ?? Int.max)
+                    }
+                }
+                let field = groups[level].fields[index]
+                let found = Finding.classify(field, group: level, index: index, total: count,
+                                              distinct: field.frequencies.count,
                                               suppressMissing: suppressed.contains(level))
                 if let child = field.children, suppressed.contains(level) || found.contains(where: { $0.category == .missing }) {
                     suppressed.insert(child)

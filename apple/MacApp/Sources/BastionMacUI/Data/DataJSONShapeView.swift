@@ -185,6 +185,14 @@ struct DataJSONShapeView: View {
                         matchButtons(report, at: level, Match(index: i, kind: kind), rows: matches)
                     }
                 }
+                if level.finding == nil, !field.frequencies.isEmpty {
+                    DataJSONValueGroups(field: field, index: i, objectCount: count) {
+                        current(report, at: level)
+                    } inspect: { row in
+                        guard current(report, at: level), group.documents.contains(row) else { return }
+                        request = Request(action: .inspect(row))
+                    }
+                }
             }
         }
         .id(level.id)
