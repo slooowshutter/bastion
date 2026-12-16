@@ -11,9 +11,19 @@ struct PhoneChangesSheet: View {
     @Environment(\.dismiss) private var dismiss
     @State private var refresh = UUID()
     @State private var checking: PhoneBranchCheck?
+    @State private var opened: PhoneChangesEntry.Scope?
+
+    init(entry: PhoneChangesEntry?, title: String = "Changes") {
+        self.entry = entry
+        self.title = title
+        // A parent can redraw a presented sheet with a freshly resolved entry
+        // for the same key. Only reopening should accept a replacement scope.
+        _opened = State(initialValue: entry?.source()?.scope)
+    }
 
     var body: some View {
-        let source = entry?.source()
+        let candidate = entry?.source()
+        let source = candidate?.scope == opened ? candidate : nil
         VStack(spacing: S.gap) {
             HStack(spacing: S.gap) {
                 Text(verbatim: title).phoneFont(S.sheetTitleSize, .semibold).foregroundStyle(C.text)
@@ -38,8 +48,12 @@ struct PhoneChangesSheet: View {
                     .accessibilityHint("Read local branch history on this Mac")
                     .accessibilityIdentifier("changes.commits")
                 }
-                if source != nil {
-                    Button { refresh = UUID() } label: {
+                if let source {
+                    Button {
+                        guard let current = entry?.source(), current.scope == source.scope,
+                              current.connectionID == source.connectionID, current.key == source.key else { return }
+                        refresh = UUID()
+                    } label: {
                         Image(systemName: "arrow.clockwise")
                             .phoneFont(S.actionSize, .medium)
                             .frame(width: M.tap, height: M.tap)

@@ -940,7 +940,10 @@ private struct ChatList: View {
             }
             .onChange(of: target) { if artifact?.source.target != target { artifact = nil } }
             .onChange(of: preview?.steps?.owner) { closeStep() }
-            .onChange(of: preview?.id) { closeStep() }
+            .onChange(of: preview?.id) {
+                closeStep()
+                if let sheet, sheet.source() == nil { self.sheet = nil }
+            }
             .onChange(of: phase) { if phase != .active { closeStep() } }
             .onDisappear { closeStep(); artifact = nil }
             .onChange(of: changes?.id) { _, shown in
@@ -1008,7 +1011,8 @@ private struct ChatList: View {
                 }
                 if index == blocks.indices.last, let preview, let changes, preview.id == changes.id {
                     PhoneChangesCard(summary: changes.summary) {
-                        if preview.entry.source() != nil { sheet = preview.entry }
+                        guard sheet == nil, artifact == nil, preview.entry.source() != nil else { return }
+                        sheet = preview.entry
                     }
                 }
                 if index == blocks.indices.last, let activity { PhoneWorkingLine(label: activity) }
@@ -1645,6 +1649,7 @@ private struct Composer: View {
 
     private func choose(_ command: PhoneSlashCommand, in menu: PhoneSlashMenu) {
         guard let live, let current = menu.destination(command, current: slash) else { return }
+        if command == .changes, changes?.source() == nil { return }
         // The text belongs to this exact menu. Clear it before a route can
         // switch chats, and leave all writes to the destination's controls.
         composer.edit("", chat: current.route.chatID)

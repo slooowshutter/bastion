@@ -1516,6 +1516,44 @@ public actor Connection {
         return reply
     }
 
+    /// Only for an item displayed on a legacy host. Never used to retry a checked answer.
+    public func answerChiefItem(
+        _ request: BNAnswerChiefItem, generation: Int, expectedHostID: String
+    ) async throws -> BNChiefItem {
+        try await chiefAnswerReply(.answerChiefItem(request), generation, expectedHostID)
+    }
+
+    public func answerCurrentChiefItem(
+        _ request: BNAnswerCurrentChiefItem, generation: Int, expectedHostID: String
+    ) async throws -> BNChiefItem {
+        guard BastionID.isValid(expectedHostID) else { throw ConnectionError.stopped }
+        guard CheckedChiefAnswer.valid(request) else {
+            throw CommandError(code: .invalidArgument, message: "Review this item again before answering.")
+        }
+        let item = try await chiefAnswerReply(.answerCurrentChiefItem(request), generation, expectedHostID)
+        guard CheckedChiefAnswer.accepts(item, for: request) else { throw Self.otherKind }
+        return item
+    }
+
+    private func chiefAnswerReply(
+        _ command: BNCommand.OneOf_Body, _ generation: Int, _ host: String
+    ) async throws -> BNChiefItem {
+        try Task.checkCancellation()
+        try checkTarget(generation, host)
+        let id = BastionID.make()
+        let reply = try await enqueue(command, id: id, boundTo: generation)
+        try Task.checkCancellation()
+        try checkTarget(generation, host)
+        guard reply.commandID == id, reply.unknownFields.data.isEmpty else { throw Self.otherKind }
+        if case .error(let error) = reply.result {
+            guard error.unknownFields.data.isEmpty, error.code != .unspecified else { throw Self.otherKind }
+            if case .UNRECOGNIZED = error.code { throw Self.otherKind }
+            throw CommandError(code: error.code, message: "This Mac could not confirm the answer to Chief.")
+        }
+        guard case .chiefItem(let item) = reply.result else { throw Self.otherKind }
+        return item
+    }
+
     /// A failed test can start an agent. Never retry it on another connection or as an unchecked answer.
     public func answerCurrentTest(_ request: BNAnswerCurrentTest, generation: Int, expectedHostID: String) async throws {
         try Task.checkCancellation()
@@ -1675,10 +1713,11 @@ public actor Connection {
         }
     }
 
-    // Both drawer commands support protocol 1, but a control shown on one
-    // connection must never submit or finish on its replacement.
-    private func drawerReply(
-        _ command: BNCommand.OneOf_Body, generation: Int, host: String?
+    // The drawer and ordinary Changes support protocol 1. Neither can carry
+    // a selection from one connection to its replacement.
+    private func liveReply(
+        _ command: BNCommand.OneOf_Body, generation: Int, host: String?,
+        failure: String = "The Mac could not confirm the chat’s tools."
     ) async throws -> BNCommandResult.OneOf_Result {
         try Task.checkCancellation()
         try checkLiveTarget(generation, host)
@@ -1687,7 +1726,7 @@ public actor Connection {
         try checkLiveTarget(generation, host)
         guard reply.unknownFields.data.isEmpty, let result = reply.result else { throw Self.otherKind }
         if case .error(let error) = result {
-            throw CommandError(code: error.code, message: "The Mac could not confirm the chat’s tools.")
+            throw CommandError(code: error.code, message: failure)
         }
         return result
     }
@@ -1696,7 +1735,7 @@ public actor Connection {
     public func listChatTools(_ chatID: String, generation: Int, expectedHostID: String?) async throws -> BNChatTools {
         guard ChatToolAccess.validID(chatID) else { throw Self.otherKind }
         let request = BNListChatTools.with { $0.chatID = chatID }
-        let reply = try await drawerReply(.listChatTools(request), generation: generation, host: expectedHostID)
+        let reply = try await liveReply(.listChatTools(request), generation: generation, host: expectedHostID)
         guard case .chatTools(let list) = reply, list.unknownFields.data.isEmpty,
               list.chatID.utf8.elementsEqual(chatID.utf8) else { throw Self.otherKind }
         return list
@@ -1716,7 +1755,7 @@ public actor Connection {
             $0.key = key
             $0.state = state
         }
-        let reply = try await drawerReply(.setToolState(request), generation: generation, host: expectedHostID)
+        let reply = try await liveReply(.setToolState(request), generation: generation, host: expectedHostID)
         guard case .done(let done) = reply, done.unknownFields.data.isEmpty else { throw Self.otherKind }
     }
 
@@ -1909,6 +1948,35 @@ public actor Connection {
               workspace.movedToHostID.isEmpty else {
             throw CommandError(code: .failedPrecondition, message: "Choose a ready workspace.")
         }
+    }
+
+    /// An ordinary Changes list can be partial. It cannot authorize a tool step.
+    public func readChanges(
+        workspaceID: String, path: String? = nil, oldPath: String = "", generation: Int, expectedHostID: String
+    ) async throws -> BNCommandResult.OneOf_Result {
+        guard !workspaceID.isEmpty, !workspaceID.contains(where: \.isWhitespace) else { throw Self.otherKind }
+        let command: BNCommand.OneOf_Body
+        if let path {
+            guard BNWorkspaceDiff.validStepPath(path),
+                  oldPath.isEmpty || (BNWorkspaceDiff.validStepPath(oldPath) && !path.utf8.elementsEqual(oldPath.utf8))
+            else { throw Self.otherKind }
+            command = .diffFile(.with { $0.workspaceID = workspaceID; $0.path = path; $0.oldPath = oldPath })
+        } else {
+            guard oldPath.isEmpty else { throw Self.otherKind }
+            command = .diffWorkspace(.with { $0.workspaceID = workspaceID })
+        }
+        let result = try await liveReply(command, generation: generation, host: expectedHostID,
+                                         failure: "The Mac could not read these changes.")
+        switch (path, result) {
+        case (nil, .diff(let list)):
+            guard list.files.count <= Limits.diffFilesMax, list.skipped.count <= Limits.checkpointSkippedMax
+            else { throw Self.otherKind }
+        case (.some(let path), .fileDiff(let file)):
+            guard file.path.utf8.elementsEqual(path.utf8), file.text.utf8.count <= Limits.diffFileMaxBytes
+            else { throw Self.otherKind }
+        default: throw Self.otherKind
+        }
+        return result
     }
 
     /// A step in a chat addresses one visible Mac. Generic review reads can be
@@ -2584,7 +2652,7 @@ public actor Connection {
             throw CommandError(code: .failedPrecondition, message: "Recent turns require the current Mac connection.")
         case .readProjectMerges:
             throw CommandError(code: .failedPrecondition, message: "GitHub merges require the current Mac connection.")
-        case .readChiefAnswers:
+        case .readChiefAnswers, .answerCurrentChiefItem:
             throw CommandError(code: .failedPrecondition, message: "Chief answers require the current Mac connection.")
         case .readProjectPrompt, .setProjectPrompt:
             throw CommandError(code: .failedPrecondition, message: "Project instructions require the current Mac connection.")
