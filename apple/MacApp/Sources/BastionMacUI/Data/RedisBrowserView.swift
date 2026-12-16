@@ -302,6 +302,13 @@ struct RedisBrowserView: View {
     private func keyList(_ rows: [RedisKeyTree.Row], order: RedisKeyGrid?, prefix: Data, revision: UUID) -> some View {
         ScrollView {
             LazyVStack(alignment: .leading, spacing: 0) {
+                if let order, !order.prefix.isEmpty {
+                    RedisFolderSummary(
+                        rows: rows, measurements: model.measurements, missing: model.missingKeys, canMeasure: model.measureCount > 0
+                    ) {
+                        model.measureFolder(prefix: order.prefix, revision: revision) { grid == order && !showingMemory }
+                    }
+                }
                 ForEach(rows) { row in
                     switch row {
                     case .folder(let name, let count):

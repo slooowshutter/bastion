@@ -329,30 +329,50 @@ final class RedisBrowserModel: ObservableObject {
         prepareMeasurement()
     }
 
-    // The target and each repeated key contribute independently to the
-    // wire size. Prepare the next selection once, without contacting Redis.
     private func prepareMeasurement() {
-        measureRequest = nil
-        guard measurementHalt == nil, let selected else { return }
-        var request = BNReadRedisMetadata.with { $0.target = target(selected) }
         do {
-            var remaining = Limits.dataResultBytes - (try request.serializedData().count)
-            for key in keys where measurements[key] == nil && canOpen(key) {
-                let size = try BNReadRedisMetadata.with { $0.keys = [key] }.serializedData().count
-                guard size <= remaining else { break }
-                request.keys.append(key)
-                remaining -= size
-                if request.keys.count == Limits.dataPageRows { break }
-            }
-            if !request.keys.isEmpty { measureRequest = request }
+            measureRequest = try measurementBatch(prefix: Data())
         } catch {
+            measureRequest = nil
             measurementHalt = "Couldn’t prepare this selection for measurement. Start a new scan."
         }
     }
 
+    // Each repeated key contributes independently to the wire size. A folder
+    // narrows the walk before applying the budget, regardless of grid sort.
+    private func measurementBatch(prefix: Data) throws -> BNReadRedisMetadata? {
+        guard measurementHalt == nil, let selected else { return nil }
+        var request = BNReadRedisMetadata.with { $0.target = target(selected) }
+        var remaining = Limits.dataResultBytes - (try request.serializedData().count)
+        for key in keys where key.starts(with: prefix) && measurements[key] == nil && canOpen(key) {
+            let size = try BNReadRedisMetadata.with { $0.keys = [key] }.serializedData().count
+            guard size <= remaining else { break }
+            request.keys.append(key)
+            remaining -= size
+            if request.keys.count == Limits.dataPageRows { break }
+        }
+        return request.keys.isEmpty ? nil : request
+    }
+
     func measure(revision: UUID) {
         guard accepts(revision), measureCount > 0, let request = measureRequest else { return }
-        start(.metadata) { connection, generation, host in
+        measure(request)
+    }
+
+    func measureFolder(prefix: Data, revision: UUID, inScope: @escaping @MainActor () -> Bool) {
+        guard accepts(revision), measureCount > 0, prefix.last == UInt8(ascii: ":"), inScope() else { return }
+        do {
+            if let request = try measurementBatch(prefix: prefix) {
+                measure(request, inScope: inScope)
+            }
+        } catch {
+            self.error = "Couldn’t prepare this folder for measurement. Start a new scan."
+            self.revision = UUID()
+        }
+    }
+
+    private func measure(_ request: BNReadRedisMetadata, inScope: @escaping @MainActor () -> Bool = { true }) {
+        start(.metadata, inScope: inScope) { connection, generation, host in
             let reply = try await connection.readRedisMetadata(request, generation: generation, expectedHostID: host)
             // Count the repeated row framing too. Individual sizes let a newer
             // key read release its old row without serializing the walk again.
@@ -734,6 +754,7 @@ final class RedisBrowserModel: ObservableObject {
 
     private func start<Value: Sendable>(
         _ operation: Read,
+        inScope: @escaping @MainActor () -> Bool = { true },
         read: @escaping @Sendable (Connection, Int, String) async throws -> Value,
         receive: @escaping @MainActor (RedisBrowserModel, Value) -> Void
     ) {
@@ -749,12 +770,14 @@ final class RedisBrowserModel: ObservableObject {
                 return
             }
             self?.generation = ready
+            guard inScope() else { self?.stop(revision: attempt); return }
             if operation == .stream, self?.checkStreamTime() != true { return }
             do {
                 let value = try await read(connection, ready, expectedHostID)
                 let stillReady = await connection.chatActionGeneration
                 guard let self, accepts(attempt), !Task.isCancelled else { return }
                 guard stillReady == ready else { retire(); return }
+                guard inScope() else { stop(revision: attempt); return }
                 if operation == .stream, !checkStreamTime() { return }
                 pending = nil
                 reading = nil
@@ -764,6 +787,7 @@ final class RedisBrowserModel: ObservableObject {
                 let stillReady = await connection.chatActionGeneration
                 guard let self, accepts(attempt), !Task.isCancelled else { return }
                 guard stillReady == ready else { retire(); return }
+                guard inScope() else { stop(revision: attempt); return }
                 if operation == .stream, !checkStreamTime() { return }
                 pending = nil
                 if operation == .metadata, let code = (error as? CommandError)?.code,
