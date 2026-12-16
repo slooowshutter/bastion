@@ -594,6 +594,9 @@ fn check_error(cause: EngineError) -> EngineError {
     let message = match cause.message.as_str() {
         "Azure refused this key for this endpoint." | "OpenRouter refused this key." => "The provider refused this key.",
         "ElevenLabs refused its key. Check the key and its Text to Speech access." => "ElevenLabs refused Text to Speech access.",
+        "Azure answered HTTP 402." | "OpenRouter answered HTTP 402." | "ElevenLabs answered HTTP 402." => {
+            "The provider requires payment for this key."
+        }
         "Azure answered HTTP 429." | "OpenRouter answered HTTP 429." | "ElevenLabs answered HTTP 429." => {
             "The provider rate-limited the check."
         }
@@ -2123,6 +2126,63 @@ mod e3152_tests {
         std::fs::write(paths.vault_file(), b"[")?;
         assert!(change(&paths, pending, true).is_err());
         assert!(std::fs::read(paths.vault_file())? == b"[");
+        Ok(())
+    }
+
+    #[test]
+    fn e4552_only_an_exact_billing_refusal_reports_payment_required() {
+        for provider in ["Azure", "OpenRouter", "ElevenLabs"] {
+            let cause = format!("{provider} answered HTTP 402.");
+            assert_eq!(
+                check_error(EngineError::invalid(&cause)),
+                EngineError::invalid("The provider requires payment for this key.")
+            );
+            for message in [format!("{cause} {}", new_id()), format!(" {cause}"), cause.to_lowercase()] {
+                assert_eq!(
+                    check_error(EngineError::invalid(message)),
+                    EngineError::invalid("The provider could not confirm access.")
+                );
+            }
+        }
+        assert_eq!(
+            check_error(EngineError::invalid("Other answered HTTP 402.")),
+            EngineError::invalid("The provider could not confirm access.")
+        );
+    }
+
+    #[test]
+    fn e4552_one_probe_and_a_changed_order_supersedes_a_payment_refusal() -> Result<(), Box<dyn std::error::Error>> {
+        let folder = tempfile::tempdir()?;
+        let paths = Paths::new(folder.path());
+        let shown = installed(&paths)?;
+        let backup = shown
+            .keys
+            .iter()
+            .find(|entry| entry.key_id != PRIMARY)
+            .ok_or("missing alternative")?;
+        let runtime = tokio::runtime::Builder::new_current_thread().enable_all().build()?;
+        let mut calls = 0;
+        for reorder in [false, true] {
+            let destination = paths.clone();
+            let order = priority(&shown);
+            let result = runtime.block_on(verify_saved(&paths, shown.clone(), backup.key_id.clone(), async |_, _, _| {
+                calls += 1;
+                if reorder {
+                    blocking("edit key order", move || {
+                        change(&destination, request(AZURE, RESOURCE, Action::CheckedOrder(order)), true)
+                    })
+                    .await?;
+                }
+                Err(EngineError::invalid("Azure answered HTTP 402."))
+            }));
+            if reorder {
+                assert_eq!(result, Err(selection_changed()));
+            } else {
+                assert_eq!(result, Err(EngineError::invalid("The provider requires payment for this key.")));
+                assert_eq!(listed(&paths)?.pools, std::slice::from_ref(&shown));
+            }
+        }
+        assert_eq!(calls, 2);
         Ok(())
     }
 
