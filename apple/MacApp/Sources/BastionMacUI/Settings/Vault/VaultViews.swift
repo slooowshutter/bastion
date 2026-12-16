@@ -133,6 +133,9 @@ private struct VaultShown: View {
                 VaultRowView(tokens: tokens, row: row, feed: feed, open: false, hasMore: false) { EmptyView() }
                     .settingsRow(VaultPageRows.key(row.id), model: model)
             }
+            if found == nil, !facts.adding {
+                VaultAvailableServices(tokens: tokens, facts: facts, feed: feed)
+            }
             if found?.contains(VaultPageRows.add) ?? true {
                 Group {
                     if facts.adding {
