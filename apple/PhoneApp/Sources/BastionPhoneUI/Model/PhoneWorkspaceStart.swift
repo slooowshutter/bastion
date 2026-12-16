@@ -123,6 +123,17 @@ final class PhoneWorkspaceStart {
         }
     }
 
+    func applyInitialMachine() {
+        guard phase == .editing, target == nil, filter == nil, draft.isEmpty, drafts.values.allSatisfy(\.isEmpty),
+              let preferred = PhoneWorkspaceMachineDefault(model)?.selected else { return }
+        let source = preferred.link.source
+        let options = machines(in: projects)
+        guard options.count > 1, let mac = options.first(where: { $0.id == source.recordID }),
+              mac.connection == source.connection, mac.generation == source.generation,
+              mac.pairedID == source.hostID, mac.deviceID == preferred.link.device else { return }
+        filter = mac
+    }
+
     func filterProjects(on mac: Mac?) {
         guard phase == .editing else { return }
         if let mac {

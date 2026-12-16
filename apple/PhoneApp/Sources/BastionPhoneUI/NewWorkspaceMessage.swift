@@ -11,6 +11,7 @@ struct NewWorkspaceMessage: View {
     let open: @MainActor (PhoneGitKey, String?) -> Void
 
     var fromHome = false
+    @State private var opened = false
     @State private var reviewing = false
     private var composing: Bool { fromHome && !reviewing && start.phase == .editing }
 
@@ -114,6 +115,9 @@ struct NewWorkspaceMessage: View {
             .scrollDismissesKeyboard(.interactively)
         }
         .onAppear {
+            guard !opened else { return }
+            opened = true
+            start.applyInitialMachine()
             guard !fromHome && start.target == nil else { return }
             let projects = start.projects
             if projects.count == 1, let project = projects.first { start.select(project) }

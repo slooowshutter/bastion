@@ -224,6 +224,44 @@ struct MachinesSheetList: View {
         phase == .active && visible() && inspecting == nil && (agents?.approval.visible() ?? true)
     }
 
+    private var workspaceVisit: UUID? {
+        libraryVisible && artifacts == nil && terminalModel?.presence.active == true ? machineVisit : nil
+    }
+
+    private func workspaceRow(_ preference: PhoneWorkspaceMachineDefault, mac: PhoneWorkspaceMachineDefault.Mac?,
+                              model: PhoneModel, visit: UUID) -> some View {
+        let selected = mac != nil && mac == preference.selected
+        let automatic = selected || mac == nil
+        let title = automatic ? "Automatic" : "Run here"
+        let name = mac?.label ?? "Preferred Mac unavailable"
+        return HStack(spacing: N.gap) {
+            if selected {
+                Label("New workspaces", systemImage: "checkmark.circle.fill")
+                    .foregroundStyle(C.accent)
+                    .accessibilityLabel(Text(verbatim: "Preferred for new workspaces, " + name))
+                    .accessibilityIdentifier("machines.newOn.preferred")
+            } else {
+                Text(mac == nil ? "Preferred Mac unavailable" : "New workspaces").foregroundStyle(C.soft)
+            }
+            Spacer(minLength: 0)
+            Button(title) {
+                if let mac, !machines.contains(where: { choice($0)?.link == mac.link }) { return }
+                guard preference.choose(automatic ? nil : mac, in: model, visit: visit, current: workspaceVisit)
+                else { return }
+                machineVisit = UUID()
+            }
+            .buttonStyle(PhonePlainStyle())
+            .foregroundStyle(C.accent)
+            .frame(minHeight: PhoneTheme.Metric.tap)
+            .accessibilityLabel(Text(verbatim: automatic ? "Automatic, show projects on all Macs" : "Run new workspaces here, " + name))
+            .accessibilityHint("Only changes the initial project filter on this iPhone.")
+            .accessibilityIdentifier(automatic ? "machines.newOn.automatic" : "machines.newOn." + (mac?.link.source.recordID ?? ""))
+        }
+        .phoneFont(N.footSize, .medium)
+        .fixedSize(horizontal: false, vertical: true)
+        .padding(.horizontal, PhoneTheme.Metric.side)
+    }
+
     private func details(for selection: PhoneMachineDetails.Selection) -> PhoneMachineDetails? {
         guard selection == current, let store = actions.machineHealth,
               let mac = machines.first(where: { $0.id == selection.link.source.recordID }) else { return nil }
@@ -276,8 +314,16 @@ struct MachinesSheetList: View {
 
     var body: some View {
         let current = self.current
+        let preference = terminalModel.flatMap { PhoneWorkspaceMachineDefault($0) }
         VStack(alignment: .leading, spacing: 0) {
             WorkspaceGroupHead(title: "Macs", count: machines.count, first: true)
+            if let terminalModel, let visit = workspaceVisit, let preference, preference.saved != nil,
+               !machines.contains(where: { mac in
+                   guard let selected = preference.selected else { return false }
+                   return choice(mac)?.link == selected.link
+               }) {
+                workspaceRow(preference, mac: nil, model: terminalModel, visit: visit)
+            }
             ForEach(machines) { mac in
                 // Card A1903: a Mac gone while it restarts says so, not "Not connected".
                 let track = actions.machineHealth?.entry(mac.recordID).track
@@ -288,6 +334,11 @@ struct MachinesSheetList: View {
                     guard inspecting == nil, artifacts == nil, let target, choice(mac) == target else { return }
                     machineVisit = UUID()
                     selected = selected == target ? nil : target
+                }
+                if let terminalModel, let visit = workspaceVisit, let target, let preference,
+                   let option = preference.machines.first(where: { $0.link == target.link }),
+                   machines.count > 1 || option == preference.selected {
+                    workspaceRow(preference, mac: option, model: terminalModel, visit: visit)
                 }
                 if let target, target == current, let details = details(for: target) {
                     details
@@ -362,7 +413,11 @@ struct MachinesSheetList: View {
             if selection == nil { inspecting = nil; selected = nil }
         }
         .onChange(of: libraryVisible) { if !libraryVisible { artifacts = nil } }
-        .onDisappear { if inspecting == nil && artifacts == nil { selected = nil } }
+        .onChange(of: workspaceVisit == nil) { machineVisit = UUID() }
+        .onDisappear {
+            machineVisit = UUID()
+            if inspecting == nil && artifacts == nil { selected = nil }
+        }
     }
 }
 
