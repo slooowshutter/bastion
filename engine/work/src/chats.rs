@@ -37,6 +37,7 @@ pub(crate) mod hub_calls;
 mod hub_upload;
 mod models;
 mod nested;
+pub(crate) mod new_chat_mode;
 mod probe;
 mod project_config;
 mod project_prompt;
@@ -410,6 +411,8 @@ pub(crate) struct State {
     /// A process of this chat started before (CONTRACTS-5.md 5.8 rule 6:
     /// a line comes with the first one).
     had_process: bool,
+    /// Keep the most-room choice through this chat's first process only.
+    chose_most_room: bool,
     /// The conversation of a Codex chat (CONTRACTS-5.md section 5).
     codex: codex::CodexState,
     /// The conversation of an ACP chat (section 7, card E60).
@@ -3466,9 +3469,25 @@ impl Engine {
         self.create_chat_in(create, "", String::new()).await
     }
 
+    /// Only the user's CreateChat command may opt into most-room selection.
+    /// Chief plans also create top-level chats, with an ordered account forecast.
+    pub(crate) async fn create_user_chat(&self, create: pb::CreateChat) -> Result<pb::Chat, EngineError> {
+        self.create_chat_from(create, "", String::new(), true).await
+    }
+
     /// `create_chat`, with the parent of a nested chat (`run_agent`, empty
     /// for a chat of the owner) and its first title.
     async fn create_chat_in(&self, create: pb::CreateChat, parent_chat_id: &str, title: String) -> Result<pb::Chat, EngineError> {
+        self.create_chat_from(create, parent_chat_id, title, false).await
+    }
+
+    async fn create_chat_from(
+        &self,
+        create: pb::CreateChat,
+        parent_chat_id: &str,
+        title: String,
+        user_command: bool,
+    ) -> Result<pb::Chat, EngineError> {
         let workspace = self.workspace(&create.workspace_id)?;
         if workspace.state != pb::WorkspaceState::Ready as i32 {
             return Err(failed(ErrorCode::FailedPrecondition, "this workspace is not ready"));
@@ -3487,7 +3506,17 @@ impl Engine {
         // Part 30 (CONTRACTS-30.md 4.3 rule 2): a thread of Chief runs only
         // on an agent whose built-in tools the engine can turn off.
         self.refuse_thread_agent(&workspace, &agent)?;
-        let account = self.account_of_new_chat(&workspace.workspace_id, &agent, kind, &create.account)?;
+        let selected = if user_command && kind == AgentKind::Claude && create.account.is_empty() {
+            let project_id = workspace.project_id.clone();
+            self.store_blocking(move |engine| engine.most_room_account(&project_id)).await?
+        } else {
+            None
+        };
+        let chose_most_room = selected.is_some();
+        let account = match selected {
+            Some(name) => name,
+            None => self.account_of_new_chat(&workspace.workspace_id, &agent, kind, &create.account)?,
+        };
         // 17.2: the model of a chat of a model provider is one of its
         // models; empty, the first.
         let model = match provider_model(&agent, &create.model) {
@@ -3523,6 +3552,7 @@ impl Engine {
         let mut state = State::new(row, journal, kind);
         state.capabilities = capabilities;
         state.owner_account = !create.account.is_empty();
+        state.chose_most_room = chose_most_room;
         state.parent_chat_id = parent_chat_id.to_string();
         state.model_provider = agent.model_provider.is_some();
         let chat = self.add_chat(state)?;
@@ -4563,6 +4593,9 @@ impl Engine {
     // account reads the chat with no cache. Compare the end of its last
     // turn with the cache's life if that cost shows.
     fn back_to_first(&self, chat: &Chat, st: &mut State) {
+        if st.chose_most_room && !st.had_process {
+            return;
+        }
         let busy = st.next_account.is_some() || st.again.is_some() || st.again_accepted() || st.limit_wait().is_some();
         if st.owner_account || busy || st.came_from.is_some() || st.gone_back.is_some() || !self.limit_rule(st) {
             return;
@@ -4951,6 +4984,7 @@ impl State {
             came_from: None,
             gone_back: None,
             had_process: false,
+            chose_most_room: false,
             codex: codex::CodexState::default(),
             acp: acp::AcpState::default(),
             starting: None,

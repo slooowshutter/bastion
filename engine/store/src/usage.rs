@@ -338,6 +338,17 @@ impl Store {
         statement.query_and_then([], limit_sample_of)?.collect()
     }
 
+    /// An event and a probe can report the same window in the same millisecond.
+    /// Keep both for account selection so a lower reading cannot hide a full one.
+    pub fn latest_limits_with_ties(&self) -> Result<Vec<LimitSampleRow>> {
+        let sql = format!(
+            "SELECT {SAMPLE_COLUMNS} FROM limit_sample AS s WHERE ts_ms = (SELECT MAX(ts_ms) FROM limit_sample \
+             WHERE account = s.account AND agent = s.agent AND \"window\" = s.\"window\")"
+        );
+        let mut statement = self.conn().prepare(&sql)?;
+        statement.query_and_then([], limit_sample_of)?.collect()
+    }
+
     /// The `limit_sample` rows of a chat, in the order of `ts_ms`, then of
     /// `window`, then of `source`.
     pub fn limit_samples_of(&self, chat_id: &str) -> Result<Vec<LimitSampleRow>> {

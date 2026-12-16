@@ -123,6 +123,8 @@ impl Body {
             Body::CreateOrganization(_) => v1("create_organization").stored(),
             Body::UpdateOrganization(_) => v1("update_organization"),
             Body::PreferClaudeAccount(_) => v2("prefer_claude_account").stored().app_only(),
+            Body::ReadClaudeNewChatMode(_) => v2("read_claude_new_chat_mode").app_only(),
+            Body::SetClaudeNewChatMode(_) => v2("set_claude_new_chat_mode").stored().app_only(),
             Body::SetAccountChange(_) => v2("set_account_change").stored().app_only(),
             Body::SetResetDefault(_) => v2("set_reset_default").stored().app_only(),
             Body::ListHabits(_) => v2("list_habits").app_only(),

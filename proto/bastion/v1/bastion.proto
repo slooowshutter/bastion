@@ -775,6 +775,8 @@ message Command {
     RunWorkspaceCommand run_workspace_command = 390;
     ReadProjectPrompt read_project_prompt = 391;
     SetProjectPrompt set_project_prompt = 392;
+    ReadClaudeNewChatMode read_claude_new_chat_mode = 393;
+    SetClaudeNewChatMode set_claude_new_chat_mode = 394;
   }
 }
 
@@ -977,6 +979,7 @@ message CommandResult {
     RecentTurns recent_turns = 242;
     ProjectMerges project_merges = 243;
     ProjectPrompt project_prompt = 244;
+    ClaudeNewChatMode claude_new_chat_mode = 245;
   }
 }
 
@@ -6867,4 +6870,24 @@ message SetProjectPrompt {
   ReadProjectPrompt target = 1;
   string expected_revision = 2;
   string text = 3;
+}
+
+// CONTRACTS-new-chat-mode.md. Independent of switching at a limit.
+message ReadClaudeNewChatMode {
+  string organization_id = 1;
+  string organization_name = 2;
+  uint64 created_ms = 3;
+  repeated AgentAccount expected_accounts = 4;
+}
+
+message ClaudeNewChatMode {
+  ReadClaudeNewChatMode target = 1;
+  string mode = 2; // ordered or most-room
+  string revision = 3;
+}
+
+message SetClaudeNewChatMode {
+  ReadClaudeNewChatMode target = 1;
+  string expected_revision = 2;
+  string mode = 3;
 }
