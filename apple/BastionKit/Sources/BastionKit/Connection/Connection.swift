@@ -816,6 +816,32 @@ public actor Connection {
         return history
     }
 
+    /// A single observation on the selected Mac. The tap time stays on this device.
+    public func projectMergeReport(
+        project: BNProject, organization: BNOrganization, fromMs: UInt64, throughMs: UInt64,
+        generation: Int, expectedHostID: String
+    ) async throws -> ProjectMergeReport {
+        try Task.checkCancellation()
+        try checkTarget(generation, expectedHostID)
+        guard BastionID.isValid(expectedHostID) else { throw ConnectionError.stopped }
+        guard let target = ProjectMergeReport.target(project, organization, fromMs: fromMs, throughMs: throughMs) else {
+            throw CommandError(code: .failedPrecondition, message: "Choose an available GitHub project.")
+        }
+        let reply = try await enqueue(.readProjectMerges(target), id: BastionID.make(), boundTo: generation)
+        try Task.checkCancellation()
+        try checkTarget(generation, expectedHostID)
+        guard reply.unknownFields.data.isEmpty else { throw Self.otherKind }
+        if case .error(let error) = reply.result, error.unknownFields.data.isEmpty {
+            throw CommandError(code: error.code, message: "This Mac could not read GitHub merges.")
+        }
+        guard case .projectMerges(let page) = reply.result,
+              let report = ProjectMergeReport(page, target: target, throughMs: throughMs) else {
+            throw CommandError(code: .failedPrecondition, message: "GitHub merges could not be verified.")
+        }
+        try Task.checkCancellation()
+        return report
+    }
+
     /// One displayed chat, bound to this pairing and this connection only.
     public func chatPreview(
         _ chat: BNChat, generation: Int, expectedHostID: String
@@ -2226,6 +2252,8 @@ public actor Connection {
             throw CommandError(code: .failedPrecondition, message: "Header keys require the current Mac connection.")
         case .readRecentTurns:
             throw CommandError(code: .failedPrecondition, message: "Recent turns require the current Mac connection.")
+        case .readProjectMerges:
+            throw CommandError(code: .failedPrecondition, message: "GitHub merges require the current Mac connection.")
         case .readHabitActivity:
             throw CommandError(code: .failedPrecondition, message: "Activity requires the current Mac connection.")
         case .listRedisSources, .scanRedis, .readRedisKey, .readRedisEntries, .readRedisStream, .readRedisServer, .readRedisMetadata:

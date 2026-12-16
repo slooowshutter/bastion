@@ -765,6 +765,9 @@ struct PhoneLiveRoot: View {
         .onChange(of: ideas.hostReady) { _, ready in
             if loaded && scenePhase == .active && ready { talk.connectShortcut(on: model.hosts.first?.id) }
         }
+        .onChange(of: loaded && notifier.morning.openHome && !notifier.morning.busy, initial: true) { _, requested in
+            if requested { notifier.morning.takeHome(&opening) }
+        }
         .onChange(of: PhoneRoot.notificationRoute(notifier.opening, hosts: model.hosts), initial: true) { _, route in
             if route != .none { opening.cancel() }
             PhoneRoot.openNotification(route, model: model, notifier: notifier) { routes in
@@ -792,7 +795,7 @@ struct PhoneLiveRoot: View {
     }
 
     private var openingDecision: PhoneOpening.Decision? {
-        guard opening.pending else { return nil }
+        guard opening.pending, !notifier.morning.checkingTap, !notifier.morning.openHome else { return nil }
         let onHome = onDashboard && needsPath.isEmpty && chiefPath.isEmpty && ideaPath.isEmpty
             && !flow.isOpen && opensOnHome != true && scenePhase != .background
         let sheet = showing != nil || ideaFlow.sheet != nil || ideaFlow.viewing != nil || searchStart != nil
@@ -1367,6 +1370,7 @@ struct PhoneLiveRoot: View {
                     toolsModel: model,
                     voiceSettings: talk.settings,
                     alerts: notifier.alerts,
+                    morning: notifier.morning,
                     accountPicker: PhoneAccountPicker(model),
                     shown: scenePhase == .active,
                     terminalVisible: { [route = $showing] in
@@ -3114,6 +3118,9 @@ extension PhoneRoot {
             }
             let model = try model(for: start, folder: folder, life: life, names: SystemDeviceName())
             let notifier = LocalNotifier(model: model, bundleIdentifier: Bundle.main.bundleIdentifier, makeCenter: systemNotificationCenter)
+            #if os(iOS) && !targetEnvironment(simulator) && !DEBUG
+            notifier.liveMorning = start == .live && NSClassFromString("XCTestCase") == nil
+            #endif
             notifier.push = pushHandler(model: model, notifier: notifier)
             let buildDefaults: UserDefaults
             // Card A1803: the fixture host stands in for X's pictures too.
@@ -3151,7 +3158,7 @@ extension PhoneRoot {
     /// The underlying dot drives actions and read receipts. A host-reported
     /// outcome supersedes the older watched flag and is applied only for display.
     static func dot(of chat: BNChat, facts: [String: PhoneChatFacts], on host: PhoneHost? = nil) -> AgentDot {
-        let known = facts[chat.chatID]
+        let known = if let host { host.facts(for: chat, fallback: facts) } else { facts[chat.chatID] }
         let marked = host?.drawerReads[chat.chatID].flatMap { $0.matches(chat) ? $0.lastSeq : nil }
         var watchedFailure = known?.lastTurnFailed == true && (!chat.hasLastTurn || chat.recordedTurnOutcome?.status == .failed)
         // A start suppresses the previous badge without claiming a successful completion.
@@ -3256,8 +3263,8 @@ extension PhoneRoot {
         default:
             if agent == .needsYou {
                 // Only a chat that waits now, with an approval, and that the phone watched.
-                let tool = chats.first { $0.pendingApprovals > 0 && facts[$0.chatID]?.approvalTool.isEmpty == false }
-                    .flatMap { facts[$0.chatID]?.approvalTool }
+                let tool = chats.lazy.filter { $0.pendingApprovals > 0 }
+                    .compactMap { host.facts(for: $0, fallback: facts)?.approvalTool }.first { !$0.isEmpty }
                 if let tool { detail = "Approve or deny: \(tool)" }
             } else if state == .idle || state == .unread, let next = progress?.next, !next.isEmpty {
                 detail = next
@@ -3471,9 +3478,14 @@ extension PhoneRoot {
             markdown = []
         }
         var approvals: [String: ChatCommandApproval] = [:]
+        // ChatRows formats even a missing timestamp as a time on January 1, 1970.
+        var missingTimes = Set<String>()
         let current = !chatID.isEmpty && state.chat.chatID.utf8.elementsEqual(chatID.utf8)
         if current {
-            for entry in state.entries where entry.commandApproval != nil { approvals[entry.id] = entry.commandApproval }
+            for entry in state.entries {
+                if let approval = entry.commandApproval { approvals[entry.id] = approval }
+                if entry.tsMs == 0 { missingTimes.insert(entry.id) }
+            }
         }
         var observed: LoadedToolCall.Observations?
         var steps = PhoneStepGroup()
@@ -3517,10 +3529,12 @@ extension PhoneRoot {
             flushText()
             switch row {
             case .user(let user) where user.author == .owner:
-                blocks.append(PhoneChatEntry(id: user.id, block: .owner(time: user.time, text: owners[user.id] ?? "")))
+                blocks.append(PhoneChatEntry(id: user.id, block: .owner(time: user.time, text: owners[user.id] ?? ""),
+                                             hasPromptTime: current && !missingTimes.contains(user.id)))
             case .user(let user):
                 let prompt = PhoneAuthored.of(user.author, time: user.time, text: owners[user.id] ?? "", thread: thread)
-                blocks.append(PhoneChatEntry(id: user.id, block: .authored(prompt)))
+                blocks.append(PhoneChatEntry(id: user.id, block: .authored(prompt),
+                                             hasPromptTime: current && !missingTimes.contains(user.id)))
             case .approval(let approval):
                 let key = PhoneApprovalKey(chatID: chatID, requestID: approval.requestID)
                 let request = approval.engineQuestion ?? state.approvals.first { $0.id == approval.requestID }?.request
@@ -3531,11 +3545,13 @@ extension PhoneRoot {
                     block: .approval(PhoneApproval(
                         detail: summary.detail ?? summary.title, command: command, machine: machine, request: request,
                         answering: answers[key], answerFailed: failed.contains(key)))))
-            case .turnEnd(let end):
+            case .turnEnd(var end):
                 let parts = [end.model, end.time, end.duration, end.status ?? ""].filter { !$0.isEmpty }
+                if !current || missingTimes.contains(end.id) { end.time = "" }
+                if !current { end.duration = "" }
                 let reply = replies[end.id]
                 let paths: [String] = thread ? [] : reply.map { WorkspaceArtifact.references(in: $0) } ?? []
-                blocks.append(PhoneChatEntry(id: end.id, block: .turnEnd(parts), reply: reply, artifactPaths: paths))
+                blocks.append(PhoneChatEntry(id: end.id, block: .turnEnd(parts), reply: reply, artifactPaths: paths, turnEnd: end))
             case .notice(let notice):
                 blocks.append(PhoneChatEntry(id: notice.id, block: .agentText([.plain(notice.text)])))
             case .restored(let restored):

@@ -245,11 +245,15 @@ struct PhoneAuthored: Sendable, Equatable {
 
 /// A block of the chat with the identity that the list keeps it by.
 struct PhoneChatEntry: Identifiable, Sendable, Equatable {
+    static let timesKey = "phone.chat.times"
+
     var id: String
     var block: PhoneBlock
     var commandApprovals: [String: ChatCommandApproval] = [:]
     var reply: String?
     var artifactPaths: [String] = []
+    var turnEnd: TurnEndRow?
+    var hasPromptTime = true
 }
 
 struct PhoneApproval: Sendable, Equatable {

@@ -79,6 +79,8 @@ public final class LocalNotifier {
     @ObservationIgnored let model: PhoneModel
     @ObservationIgnored let watch: ApprovalWatch
     let alerts: PhoneAlertPreferences
+    let morning = PhoneMorningReminder()
+    @ObservationIgnored var liveMorning = false
     @ObservationIgnored private let identifier: String?
     @ObservationIgnored private let makeCenter: @MainActor () -> (any PhoneNotificationCenter)?
     @ObservationIgnored let approvalWait: TimeInterval
@@ -177,6 +179,12 @@ extension LocalNotifier {
         alerts.reviews.changed = { [weak self] in self?.update() }
         guard isOn, let made = makeCenter() else { return }
         center = made
+        #if os(iOS)
+        if liveMorning, let system = made as? SystemPhoneNotificationCenter {
+            system.morning = morning
+            morning.connect(system, hosts: model.hosts)
+        }
+        #endif
         made.begin { [weak self] response in await self?.respond(response) }
         Task { await self.readPermission() }
     }
@@ -185,7 +193,10 @@ extension LocalNotifier {
     /// Active: the permission is read again.
     public func sceneChanged(active: Bool) {
         sceneActive = active
-        if active { Task { await self.readPermission() } }
+        if active {
+            morning.refresh()
+            Task { await self.readPermission() }
+        }
         update()
     }
 
@@ -217,6 +228,7 @@ extension LocalNotifier {
     /// connections stopped, and the first state after a reconnect gives
     /// nothing. Each notification goes to `deliver`.
     func update() {
+        morning.follow(model.hosts)
         alerts.follow()
         let old = pairs
         pairs.removeAll(keepingCapacity: true)
@@ -444,7 +456,10 @@ extension LocalNotifier {
     private func askOnce(_ center: any PhoneNotificationCenter) async -> PhoneNotificationPermission {
         if !asked {
             asked = true
-            if await center.permission() == .notAsked { _ = await center.askPermission() }
+            if await center.permission() == .notAsked {
+                _ = await center.askPermission()
+                morning.refresh()
+            }
         }
         let permission = await center.permission()
         notificationsOff = permission == .denied
@@ -664,6 +679,7 @@ private final class PhoneOnce<T: Sendable> {
 @MainActor
 public final class SystemPhoneNotificationCenter: NSObject, PhoneNotificationCenter {
     private var respond: (@MainActor @Sendable (PhoneNotificationResponse) async -> Void)?
+    weak var morning: PhoneMorningReminder?
 
     public override init() {
         super.init()
@@ -739,6 +755,15 @@ extension SystemPhoneNotificationCenter: UNUserNotificationCenterDelegate {
         withCompletionHandler completionHandler: @escaping @Sendable () -> Void
     ) {
         let request = response.notification.request
+        if PhoneMorningNotice.local(request.identifier, isPush: request.trigger is UNPushNotificationTrigger) {
+            let tap = response.actionIdentifier == UNNotificationDefaultActionIdentifier
+            let matches = PhoneMorningNotice.matches(request)
+            Task { @MainActor in
+                self.morning?.tapped(isTap: tap, matches: matches)
+                completionHandler()
+            }
+            return
+        }
         let answer = LocalNotifier.response(
             actionIdentifier: response.actionIdentifier, isTap: response.actionIdentifier == UNNotificationDefaultActionIdentifier,
             userInfo: request.content.userInfo, isPush: request.trigger is UNPushNotificationTrigger)
@@ -756,6 +781,14 @@ extension SystemPhoneNotificationCenter: UNUserNotificationCenterDelegate {
         _ center: UNUserNotificationCenter, willPresent notification: UNNotification,
         withCompletionHandler completionHandler: @escaping @Sendable (UNNotificationPresentationOptions) -> Void
     ) {
+        let request = notification.request
+        if PhoneMorningNotice.local(request.identifier, isPush: request.trigger is UNPushNotificationTrigger) {
+            let valid = PhoneMorningNotice.matches(request)
+            Task { @MainActor in
+                completionHandler(valid && self.morning?.canPresent == true ? [.banner, .list] : [])
+            }
+            return
+        }
         Task { @MainActor in completionHandler([.banner, .list, .sound]) }
     }
 }

@@ -818,6 +818,7 @@ private struct ChatList: View {
     var dockedID: String?
     var openSteps: Set<String> = []
     @AppStorage(PhoneStepGroup.openKey, store: PhoneStepGroup.openStore) private var opensTools: Bool?
+    @AppStorage(PhoneChatEntry.timesKey, store: PhoneStepGroup.openStore) private var showsTimes: Bool?
 
     var preview: PhoneChangesPreview?
     let replyPages: @MainActor () -> PhoneArtifacts?
@@ -972,7 +973,8 @@ private struct ChatList: View {
                         id: entry.id, block: entry.block, chatID: live?.values.chatID ?? "", waiting: waiting,
                         answer: live?.actions.answer, live: live != nil, recordID: live?.values.recordID ?? "",
                         openSteps: live == nil ? openSteps : [], openTools: live != nil && opensTools == true,
-                        attachmentNames: live?.values.attachmentNames[entry.id] ?? [], reply: entry.reply
+                        attachmentNames: live?.values.attachmentNames[entry.id] ?? [], reply: entry.reply,
+                        turnEnd: entry.turnEnd, showTimes: live == nil || (showsTimes != false && entry.hasPromptTime)
                     )
                     .equatable()
                     if let target, !entry.artifactPaths.isEmpty {
@@ -1100,11 +1102,14 @@ private struct BlockRow: View, Equatable {
     var openTools: Bool
     var attachmentNames: [String]
     var reply: String?
+    var turnEnd: TurnEndRow?
+    var showTimes: Bool
 
     nonisolated static func == (left: BlockRow, right: BlockRow) -> Bool {
         left.id == right.id && left.block == right.block && left.chatID == right.chatID && left.waiting == right.waiting && left.live == right.live
             && left.recordID == right.recordID && left.openSteps == right.openSteps && left.openTools == right.openTools
             && left.attachmentNames == right.attachmentNames && left.reply == right.reply
+            && left.turnEnd == right.turnEnd && left.showTimes == right.showTimes
     }
 
     var body: some View {
@@ -1143,18 +1148,52 @@ private struct BlockRow: View, Equatable {
                     PhoneReplyCopy(reply: reply, write: PhoneStepDetailScreen.copy)
                         .id(chatID)
                         .accessibilityIdentifier("reply.copy." + id)
-                    TurnEnd(parts: parts)
+                    caption(parts)
                 }
             } else {
-                TurnEnd(parts: parts)
+                caption(parts)
             }
         case .owner(let time, let text):
-            OwnerMessage(time: time, text: text, attachmentNames: attachmentNames)
+            OwnerMessage(time: showTimes ? time : "", text: text, attachmentNames: attachmentNames)
         case .authored(let prompt):
-            AuthoredMessage(prompt: prompt)
+            AuthoredMessage(prompt: prompt, showTime: showTimes)
         case .approval(let approval):
             ApprovalCard(approval: approval, chatID: chatID, catchingUp: waiting, answer: answer)
         }
+    }
+
+    @ViewBuilder private func caption(_ parts: [String]) -> some View {
+        if let turnEnd {
+            let text = turnEnd.phoneCaption(showTimes: showTimes)
+            if !text.isEmpty {
+                HStack(spacing: K.endGap) {
+                    if !chatID.isEmpty { AgentMark.machine(chatID).accessibilityHidden(true) }
+                    Text(verbatim: text)
+                        .phoneFont(K.endSize)
+                        .foregroundStyle(turnEnd.isError ? C.del : C.faint)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+                .accessibilityElement(children: .ignore)
+                .accessibilityLabel(Text(verbatim: text))
+                .accessibilityIdentifier("reply.meta." + id)
+            }
+        } else if showTimes {
+            TurnEnd(parts: parts)
+        }
+    }
+}
+
+extension TurnEndRow {
+    func phoneCaption(showTimes: Bool) -> String {
+        var caption = model
+        if showTimes {
+            if !time.isEmpty { caption += caption.isEmpty ? time : " at \(time)" }
+            if !duration.isEmpty {
+                caption += caption.isEmpty ? "Worked for \(duration)" : ", worked for \(duration)"
+            }
+        }
+        if let status, !status.isEmpty { caption += caption.isEmpty ? status : ". \(status)" }
+        return caption
     }
 }
 
@@ -1205,7 +1244,7 @@ struct OwnerMessage: View {
 
     var spoken: String {
         let files = attachmentNames.map { "Attachment, \($0)" }
-        return (["You", time] + (text.isEmpty ? [] : [text]) + files).joined(separator: ", ")
+        return (["You", time, text].filter { !$0.isEmpty } + files).joined(separator: ", ")
     }
 
     var body: some View {
@@ -1227,9 +1266,11 @@ struct OwnerMessage: View {
             .padding(.horizontal, K.bubbleSide)
             .padding(.vertical, K.bubbleVertical)
             .background(RoundedRectangle(cornerRadius: K.bubbleRadius, style: .continuous).fill(C.raised))
-            Text(time)
-                .phoneFont(K.ownerHeadSize)
-                .foregroundStyle(C.faint)
+            if !time.isEmpty {
+                Text(time)
+                    .phoneFont(K.ownerHeadSize)
+                    .foregroundStyle(C.faint)
+            }
         }
         .padding(.leading, K.bubbleLead)
         .frame(maxWidth: .infinity, alignment: .trailing)

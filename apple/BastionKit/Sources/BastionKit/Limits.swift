@@ -145,6 +145,10 @@ public enum Limits {
     /// The title of a pull request, in characters (`PR_TITLE_MAX` of
     /// CONTRACTS-6.md section 14).
     public static let prTitleMax = 256
+    /// Pull requests in one GitHub listing (`PR_LIST_MAX`, CONTRACTS-6 §5.4).
+    public static let prListMax = 200
+    /// Raw GitHub timestamp including any fraction and time zone (`GITHUB_TIME_MAX_BYTES`).
+    public static let githubTimeMaxBytes = 35
     /// The title of a workspace, in characters (`WORKSPACE_TITLE_MAX` of
     /// CONTRACTS-2.md section 10).
     public static let workspaceTitleMax = 60
@@ -314,6 +318,8 @@ public enum Limits {
     /// The body of a local notification of an approval, in characters
     /// (`NOTIFY_APPROVAL_TEXT_MAX`).
     public static let notifyApprovalTextMax = 160
+    /// Hour on the phone's local clock (CONTRACTS-morning-brief).
+    public static let morningBriefHour = 8
     /// The largest zoom of a terminal on the phone (`TERMINAL_ZOOM_MAX`).
     public static let terminalZoomMax = 4
     /// The font size that "Fit to this phone" sizes for, in points

@@ -84,7 +84,7 @@ struct PhoneChiefAgents: Identifiable {
                 if case .UNRECOGNIZED = chat.state { return empty("Unavailable") }
                 let target = Target(link: source, machine: machine, projectID: project.projectID, projectCreated: project.createdMs,
                                     workspaceCreated: space.createdMs, chat: chat)
-                var row = PhoneRoot.chiefThreadRow(chat, in: work, facts: known, now: now)
+                var row = PhoneRoot.chiefThreadRow(chat, in: work, facts: known, now: now, on: host)
                 row.title = display(row.title)
                 row.detail = display(row.detail)
                 rows.append(Thread(target: target, row: row))

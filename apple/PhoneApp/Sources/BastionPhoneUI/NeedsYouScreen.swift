@@ -348,7 +348,8 @@ struct NeedsYouValues: Equatable, Sendable {
                     for chat in host.work.chats(ofWorkspace: space.workspaceID) where stopsAnAgent(chat) {
                         let ask = NeedsYouAsk(
                             recordID: host.id, workspaceID: space.workspaceID, chatID: chat.chatID, workspace: name,
-                            chat: chat.title == name ? "" : chat.title, line: line(of: chat, tool: facts[chat.chatID]?.approvalTool ?? ""),
+                            chat: chat.title == name ? "" : chat.title,
+                            line: line(of: chat, tool: host.facts(for: chat, fallback: facts)?.approvalTool ?? ""),
                             age: age(since: chat.activeMs), machine: machine,
                             stoppedAtLimit: chat.state == .limitWait && chat.pendingApprovals == 0 ? chat : nil)
                         asks.append((chat.activeMs, ask))

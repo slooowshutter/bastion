@@ -17,6 +17,7 @@ struct PhoneSettingsSheet<Voice: View>: View {
     var toolsModel: PhoneModel?
     var voiceSettings: VoiceSettingsStore?
     var alerts: PhoneAlertPreferences?
+    var morning: PhoneMorningReminder?
     @State var accountPicker: PhoneAccountPicker? = nil
     var shown = true
     var terminalVisible: @MainActor () -> Bool = { false }
@@ -27,6 +28,7 @@ struct PhoneSettingsSheet<Voice: View>: View {
     @Environment(\.colorScheme) private var colorScheme
     @AppStorage(PhoneOpening.homeKey) private var opensOnHome: Bool?
     @AppStorage(PhoneStepGroup.openKey, store: PhoneStepGroup.openStore) private var opensTools: Bool?
+    @AppStorage(PhoneChatEntry.timesKey, store: PhoneStepGroup.openStore) private var showsTimes: Bool?
     @State private var showing: Shown?
     @State private var alertTarget: PhoneAlertSettings.Target?
     @State private var priorities: PhoneKeyPrioritiesRead?
@@ -138,6 +140,7 @@ struct PhoneSettingsSheet<Voice: View>: View {
                         row("Notifications", symbol: "bell", id: "notifications", outside: true) {
                             PhoneRoot.openSettings()
                         }
+                        if let morning { morningBrief(morning) }
                         if toolsModel != nil {
                             let target = priorityTarget
                             row("API key priorities", symbol: "key", id: "keyPriorities") {
@@ -147,6 +150,7 @@ struct PhoneSettingsSheet<Voice: View>: View {
                             .disabled(target == nil)
                         }
                         toolGroups
+                        times
                     }
                     .background(RoundedRectangle(cornerRadius: 14, style: .continuous).fill(C.surface))
                     .overlay(RoundedRectangle(cornerRadius: 14, style: .continuous).stroke(C.line))
@@ -261,6 +265,35 @@ struct PhoneSettingsSheet<Voice: View>: View {
         Text(home ? "Home" : "Last chat").phoneFont(14.5).foregroundStyle(C.soft)
     }
 
+    private func morningBrief(_ reminder: PhoneMorningReminder) -> some View {
+        let visible = shown && showing == nil && alertTarget == nil && priorities == nil
+        return VStack(alignment: .leading, spacing: PhoneTheme.Home.gap) {
+            Toggle(isOn: Binding(get: { reminder.enabled }, set: { on in
+                guard visible, terminalVisible(), reminder.canChange else { return }
+                reminder.set(on)
+            })) {
+                HStack(spacing: 12) {
+                    Image(systemName: "sunrise").phoneFont(16).foregroundStyle(C.soft)
+                        .frame(width: 24).accessibilityHidden(true)
+                    Text("Morning brief at \(Limits.morningBriefHour)").phoneFont(16).foregroundStyle(C.text)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+            }
+            .toggleStyle(.switch).tint(C.accent)
+            .disabled(!visible || !reminder.canChange)
+            .accessibilityIdentifier("settings.morning")
+            Text("This iPhone reminds you to check Home daily at \(Limits.morningBriefHour):00 AM local time. No overnight summary is generated.")
+                .accessibilityIdentifier("settings.morning.description")
+            if let explanation = reminder.explanation {
+                Text(verbatim: explanation).accessibilityIdentifier("settings.morning.status")
+            }
+        }
+        .phoneFont(PhoneTheme.Home.detailSize).foregroundStyle(C.soft)
+        .fixedSize(horizontal: false, vertical: true)
+        .padding(.horizontal, 14).padding(.vertical, PhoneTheme.Home.gap)
+        .overlay(alignment: .bottom) { Rectangle().fill(C.line).frame(height: 1).padding(.leading, 50) }
+    }
+
     private var toolGroups: some View {
         Toggle(isOn: Binding(get: { opensTools == true }, set: { opensTools = $0 ? true : nil })) {
             HStack(spacing: 12) {
@@ -276,6 +309,23 @@ struct PhoneSettingsSheet<Voice: View>: View {
         .accessibilityLabel("Open tool groups")
         .accessibilityHint("Show tool rows by default in new groups without thoughts.")
         .accessibilityIdentifier("settings.toolsOpen")
+    }
+
+    private var times: some View {
+        Toggle(isOn: Binding(get: { showsTimes != false }, set: { showsTimes = $0 ? nil : false })) {
+            HStack(spacing: 12) {
+                Image(systemName: "clock").phoneFont(16).foregroundStyle(C.soft)
+                    .frame(width: 24).accessibilityHidden(true)
+                Text("Times and durations").phoneFont(16).foregroundStyle(C.text)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+        }
+        .toggleStyle(.switch).tint(C.accent)
+        .padding(.horizontal, 14)
+        .frame(minHeight: 50)
+        .accessibilityLabel("Times and durations")
+        .accessibilityHint("Show message times and how long each reply took when reported.")
+        .accessibilityIdentifier("settings.times")
     }
 
     private var appearance: some View {
