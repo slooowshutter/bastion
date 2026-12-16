@@ -448,7 +448,8 @@ private struct ProjectsBody: View {
                                     target: model.app?.work === work ? ProjectSymbolTarget(ref, in: model) : nil)
                         .id(ref)
                 }
-                ProjectsRowList(model: model, content: content, source: source, rows: ProjectsRow.allCases, headings: true, dirty: $dirty)
+                ProjectsRowList(model: model, content: content, source: source, menu: ProjectOrganizationMenu(content, source: source, model: model),
+                                rows: ProjectsRow.allCases, headings: true, dirty: $dirty)
                 if let app = model.app, app.work === work, let ref = content.ref {
                     if let scope = ProjectPreferenceScope(ref, app: app), let defaults = app.chat.defaults {
                         if let run = ProjectRunSetting(scope, app: app) {
@@ -499,7 +500,8 @@ private struct ProjectsResults: View {
                     .foregroundStyle(Color(tokens.soft))
                     .text(tokens, SettingsMetrics.noteFont)
             }
-            ProjectsRowList(model: model, content: content, source: source, rows: rows, headings: false, dirty: $dirty)
+            ProjectsRowList(model: model, content: content, source: source, menu: ProjectOrganizationMenu(content, source: source, model: model),
+                            rows: rows, headings: false, dirty: $dirty)
         }
     }
 }
@@ -732,6 +734,8 @@ private struct ProjectsRowList: View {
     @ObservedObject var model: SettingsModel
     let content: ProjectsPageContent
     let source: ProjectsSource
+    // A new host generation can publish identical rows. Carry its identity from the observed work.
+    let menu: ProjectOrganizationMenu?
     let rows: [ProjectsRow]
     let headings: Bool
     @Binding var dirty: Set<String>
@@ -764,11 +768,72 @@ private struct ProjectsRowList: View {
                     }
                 }
                 ForEach(group.rows) { row in
-                    ProjectsRowView(content: content, source: source, tokens: tokens, row: row, dirty: $dirty).settingsRow(row.id, model: model)
+                    ProjectsRowView(content: content, source: source, model: model, menu: menu, tokens: tokens, row: row, dirty: $dirty)
+                        .settingsRow(row.id, model: model)
                 }
             }
         }
         .projectDraft(in: source.work, dirty: !dirty.isEmpty)
+    }
+}
+
+/// A retained menu can outlive a pairing or a project and still have the same IDs.
+@MainActor
+private struct ProjectOrganizationMenu {
+    let ref: ProjectSettingsRef
+    let host: HostChip
+    let project: BNProject
+    let organizations: [BNOrganization]
+    let connection: Connection?
+    let machine: LiveMachineTarget?
+    let generation: Int?
+    let epoch: UInt32?
+
+    init?(_ content: ProjectsPageContent, source: ProjectsSource, model: SettingsModel) {
+        guard content.connected, let ref = content.ref, let project = content.project, !project.chief,
+              !ref.hostID.isEmpty, !ref.hostID.contains(where: \.isWhitespace),
+              !ref.projectID.isEmpty, !ref.projectID.contains(where: \.isWhitespace),
+              project.projectID.utf8.elementsEqual(ref.projectID.utf8)
+        else { return nil }
+        let hosts = source.work.hosts().filter { $0.chip.id == ref.hostID }
+        guard hosts.count == 1, let host = hosts.first, host.chip.id.utf8.elementsEqual(ref.hostID.utf8),
+              host.work.projects.count(where: { $0.projectID == ref.projectID }) == 1 else { return nil }
+        self.ref = ref
+        self.host = host.chip
+        self.project = project
+        organizations = content.organizations
+        connection = source.work.connection(ref.hostID)
+        machine = LiveMachineTarget.resolve(ref.hostID, in: model.app)
+        generation = model.app?.dashboardGeneration(ref.hostID)
+        epoch = model.app?.hosts[ref.hostID]?.state.epoch
+        if let app = model.app {
+            guard app.work === source.work, let machine, !machine.welcome.isEmpty,
+                  let generation, app.hosts[ref.hostID]?.toolSnapshotGeneration == generation,
+                  epoch != nil else { return nil }
+        }
+        guard organization(project.organizationID) != nil else { return nil }
+    }
+
+    private func organization(_ id: String) -> BNOrganization? {
+        guard !id.isEmpty, !id.contains(where: \.isWhitespace),
+              organizations.count(where: { $0.organizationID == id }) == 1,
+              let row = organizations.first(where: { $0.organizationID.utf8.elementsEqual(id.utf8) }),
+              !row.name.isEmpty, organizations.count(where: { $0.name == row.name }) == 1 else { return nil }
+        return row
+    }
+
+    func choose(_ id: String, source: ProjectsSource, model: SettingsModel) {
+        guard let destination = organization(id),
+              let current = Self(ProjectsPageContent(source), source: source, model: model),
+              current.host == host, current.ref.hostID.utf8.elementsEqual(ref.hostID.utf8),
+              current.connection === connection, current.machine == machine,
+              current.generation == generation, current.epoch == epoch,
+              current.project == project, current.ref.projectID.utf8.elementsEqual(ref.projectID.utf8),
+              current.organization(project.organizationID) == organization(project.organizationID),
+              current.organization(id) == destination,
+              let form = source.work.settingsForm(of: ref),
+              form.organizationID.utf8.elementsEqual(project.organizationID.utf8) else { return }
+        source.set(.organization, to: id, for: ref)
     }
 }
 
@@ -778,6 +843,8 @@ private struct ProjectsRowList: View {
 private struct ProjectsRowView: View {
     let content: ProjectsPageContent
     let source: ProjectsSource
+    let model: SettingsModel
+    let menu: ProjectOrganizationMenu?
     let tokens: StyleTokens
     let row: ProjectsRow
     @Binding var dirty: Set<String>
@@ -846,8 +913,8 @@ private struct ProjectsRowView: View {
             ProjectMenuField(
                 id: row.id, choices: content.organizations.map { ProjectsMenuChoice(value: $0.organizationID, label: $0.name) }, value: value,
                 label: row.label, tokens: tokens
-            ) { [ref = content.ref] in source.set(row, to: $0, for: ref) }
-            .disabled(!enabled)
+            ) { menu?.choose($0, source: source, model: model) }
+            .disabled(!enabled || menu == nil)
         }
     }
 }
