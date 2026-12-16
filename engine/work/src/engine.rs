@@ -1742,7 +1742,7 @@ impl Engine {
                 format!("a project has the name {} already", row.name),
             ));
         }
-        let with_settings = update.settings.is_some();
+        let approval = update.settings.is_some().then_some(update.approve_setup);
         if let Some(settings) = update.settings {
             project_file::check_settings(&settings)?;
             project_file::check_branch_name(&settings.base_branch)?;
@@ -1751,19 +1751,17 @@ impl Engine {
             project_file::write(Path::new(&row.main_path), &settings)?;
             row.settings = settings;
         }
-        self.store(|s| s.update_project(&row))?;
-        if with_settings {
-            // `approve_setup` is the tick of the owner: on approves exactly
-            // this text, off takes a stored approval back (section 6.1,
-            // step 7). An empty text approves nothing.
-            let command = if update.approve_setup {
-                row.settings.setup_command.trim()
-            } else {
-                ""
-            };
-            self.store(|s| s.approve_setup(&row.project_id, command))?;
+        let (row, owner_changed) = self
+            .store_blocking(move |engine| {
+                let changed = engine.store(|s| s.update_project_with_approval(&row, approval))?;
+                Ok((row, changed))
+            })
+            .await?;
+        let project = self.publish_project(&row).await;
+        if owner_changed {
+            self.tools_changed(&row.organization_id, "");
         }
-        Ok(self.publish_project(&row).await)
+        Ok(project)
     }
 
     async fn remove_project(&self, project_id: &str) -> Result<(), EngineError> {

@@ -171,6 +171,21 @@ impl Store {
         Ok(())
     }
 
+    /// Saves the owner's setup choice and project together, returning whether
+    /// its organization changed. Without settings the approval stays as it was.
+    pub fn update_project_with_approval(&self, project: &ProjectRow, approve_setup: Option<bool>) -> Result<bool> {
+        let tx = self.conn().unchecked_transaction()?;
+        // Another client can move the project while its settings are checked.
+        let previous = self.project(&project.project_id)?;
+        self.update_project(project)?;
+        if let Some(approved) = approve_setup {
+            let command = if approved { project.settings.setup_command.trim() } else { "" };
+            self.approve_setup(&project.project_id, command)?;
+        }
+        tx.commit()?;
+        Ok(previous.is_some_and(|old| old.organization_id != project.organization_id))
+    }
+
     /// Removes the project, its used names and private prompt. `NotFound`, or `Refused` when
     /// a workspace of the project exists.
     pub fn remove_project(&self, project_id: &str) -> Result<()> {
@@ -459,6 +474,42 @@ mod tests {
         assert!(store.project(&row.project_id)?.is_some());
         assert!(store.name_used(&row.project_id, "first")?);
         assert_eq!(store.engine_value(&key)?.as_deref(), Some("keep"));
+        Ok(())
+    }
+
+    #[test]
+    fn e4586_failed_approval_rolls_back_the_owner_and_settings() -> Result<()> {
+        let store = store();
+        let mut original = project(&store, "alpha");
+        original.settings.setup_command = "echo old".into();
+        store.insert_project(&original)?;
+        store.approve_setup(&original.project_id, &original.settings.setup_command)?;
+        let mut moved = original.clone();
+        moved.organization_id = new_id();
+        moved.settings.setup_command = "  echo new  ".into();
+        store.insert_organization(&pb::Organization {
+            organization_id: moved.organization_id.clone(),
+            name: "Work".into(),
+            ..Default::default()
+        })?;
+        store.conn().execute_batch(
+            "CREATE TEMP TRIGGER refuse_approval BEFORE UPDATE OF setup_approved ON main.project
+             BEGIN SELECT RAISE(ABORT, 'refused approval'); END;",
+        )?;
+        assert!(matches!(
+            store.update_project_with_approval(&moved, Some(true)),
+            Err(StoreError::Sql(_))
+        ));
+        assert_eq!(store.project(&original.project_id)?.as_ref(), Some(&original));
+        assert_eq!(store.approved_setup(&original.project_id)?, "echo old");
+
+        store.conn().execute_batch("DROP TRIGGER refuse_approval;")?;
+        assert!(store.update_project_with_approval(&moved, Some(true))?);
+        assert_eq!(store.project(&moved.project_id)?.as_ref(), Some(&moved));
+        assert!(!store.update_project_with_approval(&moved, None)?);
+        assert_eq!(store.approved_setup(&moved.project_id)?, "echo new");
+        assert!(!store.update_project_with_approval(&moved, Some(false))?);
+        assert_eq!(store.approved_setup(&moved.project_id)?, "");
         Ok(())
     }
 }
