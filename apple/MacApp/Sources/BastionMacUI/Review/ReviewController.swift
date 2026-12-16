@@ -1003,11 +1003,18 @@ public final class ReviewController {
         return ChatPageReview(visit: editorVisit, connection: source?.connection, git: fresh ? git : nil, diff: changes)
     }
 
-    func feedReview(for selection: WorkSelection, visit: UUID) -> FeedReview? {
-        guard sample == nil, let key, let git, gitEnded.isEmpty, !selection.workspace.branch.isEmpty,
+    /// A retained Git value can outlive its connection or the workspace that produced it.
+    func currentGitReport(for selection: WorkSelection) -> BNGitState? {
+        guard sample == nil, let key, let git, gitEnded.isEmpty, ready == selection,
+              key.hostID == selection.hostID, key.workspaceID == selection.workspace.workspaceID,
+              !selection.workspace.branch.isEmpty, git.branch.utf8.elementsEqual(selection.workspace.branch.utf8),
               let pageGitSource, pageGitSource == fileSource(key),
-              let feedSource, feedSource == FeedReview.Source(selection, in: feedApp),
-              let page = chatPageReview(for: selection) else { return nil }
+              let feedSource, feedSource == FeedReview.Source(selection, in: feedApp) else { return nil }
+        return git
+    }
+
+    func feedReview(for selection: WorkSelection, visit: UUID) -> FeedReview? {
+        guard let git = currentGitReport(for: selection), let page = chatPageReview(for: selection) else { return nil }
         return FeedReview(git, page: page, visit: visit, revision: feedRevision)
     }
 
@@ -2050,7 +2057,10 @@ public final class ReviewController {
         await openPort(port, of: key, preview: nil) { true }
     }
 
-    func openPort(_ port: UInt16, of key: Key, preview: ProjectPreview?, current: @MainActor () -> Bool) async {
+    func openPort(
+        _ port: UInt16, of key: Key, preview: ProjectPreview?, verifiedMachine: HostRecord? = nil,
+        current: @MainActor () -> Bool
+    ) async {
         guard current() else { return }
         // Card A945c: no forward to a workspace that moves or moved (CONTRACTS-8.md 7.12).
         guard movedReason(key) == nil else { return }
@@ -2063,18 +2073,19 @@ public final class ReviewController {
             changed()
             return
         }
+        let record = preview?.scope.machine.record ?? verifiedMachine
         guard let target = forwardTarget(key.hostID, key.workspaceID, port) else {
+            if let record { guard record.isLocal, current() else { return } }
             if let preview {
-                guard preview.scope.machine.record.isLocal, let url = preview.address(port), current() else { return }
+                guard let url = preview.address(port) else { return }
                 openURL(url)
             } else if let url = URL(string: "http://localhost:\(port)") { openURL(url) }
             return
         }
-        if let preview {
-            let record = preview.scope.machine.record
+        if let record {
             guard case .webSocket(let socket) = record.endpoint, socket == target.socketURL,
                   record.deviceID == target.deviceID, !target.token.isEmpty,
-                  target.workspaceID == key.workspaceID, target.port == port else { return }
+                  target.workspaceID == key.workspaceID, target.port == port, current() else { return }
         } else if let open = forwards[key]?[port]?.localPort {
             if let url = PortLink(port: port, localPort: open).url { openURL(url) }
             return
@@ -2085,7 +2096,7 @@ public final class ReviewController {
         changed()
         do {
             let info: ForwardInfo
-            if preview != nil {
+            if record != nil {
                 guard let verified = try await forwarder.openVerified(target) else {
                     forwards[key]?[port] = previous
                     notice("A different machine is using this preview. Check its port link.")
@@ -2098,9 +2109,12 @@ public final class ReviewController {
             }
             forwards[key, default: [:]][port] = Forward(localPort: info.localPort)
             changed()
+            if record != nil {
+                guard forwardProblem(key.hostID) == nil, forwardTarget(key.hostID, key.workspaceID, port) == target,
+                      current() else { return }
+            }
             if let preview {
-                guard current(), forwardProblem(key.hostID) == nil, forwardTarget(key.hostID, key.workspaceID, port) == target,
-                      let url = preview.address(info.localPort) else { return }
+                guard let url = preview.address(info.localPort) else { return }
                 openURL(url)
             } else if let url = PortLink(port: port, localPort: info.localPort).url { openURL(url) }
         } catch is CancellationError {

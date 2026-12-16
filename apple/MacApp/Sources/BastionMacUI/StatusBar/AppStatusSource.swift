@@ -57,6 +57,7 @@ struct AppStatusState: Equatable {
         var port: UInt16
         /// The program that listens; empty when not known.
         var command = ""
+        var target: StatusPortTarget?
     }
 
     /// A chat that waits for the owner.
@@ -116,7 +117,7 @@ struct AppStatusState: Equatable {
     var hostID: String?
     var workspaceID: String?
     var branch: String?
-    var unpushed = 0
+    var unpushed: Int?
     /// `nil`: no pull request, or one with no check.
     var checks: Checks?
     var stage: BNWorkspaceProgress?
@@ -141,6 +142,7 @@ struct AppStatusState: Equatable {
     var fable: StatusFable?
     var week: StatusWorkspaceWeek?
     var unread = 0
+    var unreadChats: [StatusUnreadChat] = []
     var update: Update?
 
     /// Card A2501. The workspaces at work on this Mac: "Restart when idle"
@@ -152,13 +154,15 @@ struct AppStatusState: Equatable {
 struct AppStatusActions {
     /// Brings the tab of a drawer forward: Changes, Checks.
     var showDrawer: @MainActor (DrawerKind) -> Void
-    var openPort: @MainActor (UInt16) -> Void
+    var openPort: @MainActor (UInt16) -> Void = { _ in }
+    var openServer: (@MainActor (StatusPortTarget) -> Void)?
     var showChat: @MainActor (_ chatID: String, _ workspaceID: String) -> Void
     var showTerminal: @MainActor (String) -> Void
     /// The composer's model menu of the chat in front.
     var openModelMenu: @MainActor () -> Void
     var openUsage: @MainActor () -> Void
     var nextUnread: @MainActor () -> Void
+    var unreadMenu: (@MainActor ([StatusUnreadChat]) -> StatusBarMenu?)?
     var goToLine: @MainActor () -> Void
     /// "Open Machines settings". `nil` while that page is not built.
     var openMachines: (@MainActor () -> Void)?
@@ -271,13 +275,20 @@ enum AppStatusWords {
     static func branch(_ state: AppStatusState, _ actions: AppStatusActions) -> StatusBarItem? {
         guard let branch = state.branch, !branch.isEmpty else { return nil }
         let pushed: String
-        switch state.unpushed {
-        case 0: pushed = "every commit pushed"
-        case 1: pushed = "1 commit not pushed yet"
-        default: pushed = "\(state.unpushed) commits not pushed yet"
+        let detail: String?
+        if let count = state.unpushed {
+            switch count {
+            case 0: pushed = "every commit pushed"
+            case 1: pushed = "1 commit not pushed yet"
+            default: pushed = "\(count) commits not pushed yet"
+            }
+            detail = count > 0 ? "\(count) to push" : nil
+        } else {
+            pushed = "push status unavailable"
+            detail = nil
         }
         return StatusBarItem(
-            .branch, text: branch, detail: state.unpushed > 0 ? "\(state.unpushed) to push" : nil, tooltip: "On \(branch), \(pushed)",
+            .branch, text: branch, detail: detail, tooltip: "On \(branch), \(pushed)",
             click: { _ in actions.showDrawer(.changes) })
     }
 
@@ -369,9 +380,16 @@ enum AppStatusWords {
         let menu = StatusBarMenu(
             title: "Running in this workspace",
             rows: state.ports.map { port in
-                StatusBarMenu.Row(
+                var run: (@MainActor () -> Void)?
+                if let open = actions.openServer {
+                    if let target = port.target { run = { open(target) } }
+                } else {
+                    run = { actions.openPort(port.port) }
+                }
+                let detail = port.target?.tree.map { "\($0) · Open in the browser" } ?? "Open in the browser"
+                return StatusBarMenu.Row(
                     id: "port-\(port.port)", text: port.command.isEmpty ? ":\(port.port)" : "\(port.command)  :\(port.port)",
-                    detail: "Open in the browser", tone: .ok, run: { actions.openPort(port.port) })
+                    detail: run == nil ? nil : detail, tone: .ok, run: run)
             })
         return StatusBarItem(
             .servers, text: "\(count) running", detail: state.ports.map { ":\($0.port)" }.joined(separator: ", "), tooltip: tooltip, tone: .ok, menu: menu)
@@ -445,6 +463,10 @@ enum AppStatusWords {
 
     static func notifications(_ state: AppStatusState, _ actions: AppStatusActions) -> StatusBarItem? {
         guard state.unread > 0 else { return nil }
+        if state.unread > 1, state.unreadChats.count == state.unread, let menu = actions.unreadMenu?(state.unreadChats) {
+            return StatusBarItem(.notifications, text: "\(state.unread)", detail: "to read",
+                                 tooltip: "\(state.unread) chats to read. Choose a chat", tone: .accent, menu: menu)
+        }
         let tooltip = state.unread == 1 ? "1 chat to read. Click for it" : "\(state.unread) chats to read. Click for the next"
         return StatusBarItem(.notifications, text: "\(state.unread)", detail: "to read", tooltip: tooltip, tone: .accent, click: { _ in actions.nextUnread() })
     }
@@ -579,18 +601,17 @@ final class AppStatusReader {
             }
             let key = ReviewController.Key(hostID: selection.hostID, workspaceID: workspaceID)
             let git = app.review.key == key ? app.review.git : nil
-            let branch = git?.branch ?? ""
-            state.branch = branch.isEmpty ? (selection.workspace.branch.isEmpty ? nil : selection.workspace.branch) : branch
-            state.unpushed = Int(git?.unpushed ?? 0)
+            state.branch = selection.workspace.branch.isEmpty ? nil : selection.workspace.branch
+            if let report = app.review.currentGitReport(for: selection), !report.noOrigin, report.fetchError.isEmpty {
+                state.unpushed = Int(report.unpushed)
+            }
             if let git, git.hasPullRequest {
                 let pullRequest = git.pullRequest
                 state.checks = AppStatusState.Checks(
                     passed: Int(pullRequest.checksPassed), failed: Int(pullRequest.checksFailed),
                     running: pullRequest.checks.filter { $0.state == .pending }.map(\.name))
             }
-            state.ports = (app.review.ports(selection.hostID).byWorkspace[workspaceID] ?? []).compactMap { port in
-                UInt16(exactly: port.port).map { AppStatusState.Port(port: $0, command: port.command) }
-            }
+            state.ports = StatusPortTarget.rows(for: selection, in: app)
             if app.review.key == key, let diff = app.review.diff {
                 state.diff = AppStatusState.Diff(added: diff.added, removed: diff.removed, files: diff.files.count)
             }
@@ -607,6 +628,7 @@ final class AppStatusReader {
                 workspace: dot.workspaceName.isEmpty ? "New workspace" : dot.workspaceName)
         }
         state.unread = NextUnread.count(rail: dots)
+        if state.unread > 1 { state.unreadChats = StatusUnreadChat.list(dots, in: app) }
         state.frontChatID = app.chat.shown?.chatID
         if let source = app.usage.summarySource,
            !state.machines.contains(where: { $0.id == source.hostID && $0.state == .ready }) {
@@ -735,10 +757,9 @@ final class AppStatusReader {
         let showDrawer: @MainActor (DrawerKind) -> Void = { [weak self] kind in
             self?.dock?.reviewHost.show(kind)
         }
-        let openPort: @MainActor (UInt16) -> Void = { [weak self] port in
-            guard let app = self?.app, let selection = app.work.selected else { return }
-            let key = ReviewController.Key(hostID: selection.hostID, workspaceID: selection.workspace.workspaceID)
-            Task { await app.review.openPort(port, of: key) }
+        let openServer: @MainActor (StatusPortTarget) -> Void = { [weak self] target in
+            guard let app = self?.app else { return }
+            target.open(in: app)
         }
         let showChat: @MainActor (String, String) -> Void = { [weak self] chatID, workspaceID in
             self?.app?.showChat(chatID, inWorkspace: workspaceID)
@@ -761,8 +782,9 @@ final class AppStatusReader {
             openMachines = { SettingsWindowController.open(page: .machines, style: style) }
         }
         return AppStatusActions(
-            showDrawer: showDrawer, openPort: openPort, showChat: showChat, showTerminal: showTerminal, openModelMenu: { [weak self] in self?.openModelMenu() },
+            showDrawer: showDrawer, openServer: openServer, showChat: showChat, showTerminal: showTerminal, openModelMenu: { [weak self] in self?.openModelMenu() },
             openUsage: openUsage, nextUnread: { [weak self] in self?.app?.showNextUnread() },
+            unreadMenu: { [weak self] chats in StatusUnreadChat.menu(chats, in: self?.app) },
             goToLine: { [weak self] in self?.dock?.controller.openPalette(":") }, openMachines: openMachines,
             connectAgain: { [weak self] in self?.app?.connectAgain($0) }, restartNow: { [weak self] in self?.app?.updates.restartNow() },
             restartWhenIdle: { [weak self] in self?.app?.updates.restartWhenIdle() },
