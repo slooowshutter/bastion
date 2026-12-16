@@ -70,12 +70,30 @@ final class DashboardToolsSource: ObservableObject {
     /// Opens the MCP servers of a host, as its chip menu's "MCP servers…" does: the Settings window's Agents page,
     /// with that host, scrolled to its servers (card A948).
     let openServers: @MainActor (String) -> Void
-    /// The lists read so far, by host. Set by `read(host:)`, or given (the fixture's sample).
-    @Published private(set) var lists: [String: [DashboardToolsList]]
+    @Published private var cachedLists: [String: [DashboardToolsList]]
+    private weak var liveApp: AppModel?
+    private var visit: DashboardToolsVisit?
+
+    var lists: [String: [DashboardToolsList]] {
+        guard hub != nil else { return cachedLists }
+        guard let visit, let id = cachedLists.keys.first, visit.current, current(visit, host: id) else { return [:] }
+        return cachedLists
+    }
+
+    private func current(_ visit: DashboardToolsVisit, host: String) -> Bool {
+        guard self.visit === visit, hasCurrentWork(host) else { return false }
+        if let model = hub?.owner, !currentApp(model) || DashboardToolsSource.of(model) !== self { return false }
+        return true
+    }
+
     /// The part in front and the Mac chosen at the right; kept while the Dashboard shows another page.
     @Published var part = DashboardToolsPart.agents
     /// Nil: the first host.
-    @Published var chosenHost: String?
+    @Published var chosenHost: String? {
+        didSet {
+            if chosenHost != oldValue, hub != nil { stopReading() }
+        }
+    }
     /// Counts the reads, so that an answer for a read that a later one replaced changes nothing.
     private var readNumber: [String: Int] = [:]
     /// Card A967b. The reads under way, by host: a newer read of the host, or the page going, stops one.
@@ -98,7 +116,7 @@ final class DashboardToolsSource: ObservableObject {
         self.readTools = readTools
         self.openSettings = openSettings
         self.openServers = openServers
-        self.lists = lists
+        cachedLists = lists
     }
 
     /// The chats whose lists say what a host's agents may use: for each organization of the host and each agent,
@@ -126,7 +144,25 @@ final class DashboardToolsSource: ObservableObject {
     /// agent. An answer that comes after a newer read of the same host, or for a host the app no longer has, is
     /// dropped.
     func read(host hostID: String) {
-        guard let readTools, let host = hosts().first(where: { $0.chip.id == hostID }) else { return }
+        let host = hosts().first { $0.chip.id == hostID }
+        if hub != nil {
+            stopReading()
+            guard let liveApp, let host, hasCurrentWork(hostID),
+                  let visit = DashboardToolsVisit(host: host, app: liveApp) else { return }
+            self.visit = visit
+            reading[hostID] = Task { @MainActor [weak self] in
+                defer {
+                    if self?.visit === visit { self?.reading[hostID] = nil }
+                }
+                let reply = await visit.read { self?.current(visit, host: hostID) == true }
+                guard let self, !Task.isCancelled, current(visit, host: hostID), let reply else { return }
+                cachedLists = [hostID: reply]
+            }
+            return
+        }
+
+        // Injected sources have no connection or live inventory.
+        guard let readTools, let host else { return }
         let number = (readNumber[hostID] ?? 0) + 1
         readNumber[hostID] = number
         let wanted = Self.chatsToRead(host.work)
@@ -141,7 +177,7 @@ final class DashboardToolsSource: ObservableObject {
                 }
             }
             guard let self, !Task.isCancelled, self.readNumber[hostID] == number, self.hosts().contains(where: { $0.chip.id == hostID }) else { return }
-            self.lists[hostID] = read
+            self.cachedLists[hostID] = read
             self.reading[hostID] = nil
         }
     }
@@ -150,6 +186,10 @@ final class DashboardToolsSource: ObservableObject {
     func stopReading() {
         for task in reading.values { task.cancel() }
         reading = [:]
+        if visit != nil {
+            visit = nil
+            if !cachedLists.isEmpty { cachedLists = [:] }
+        }
     }
 
     /// True while a read of a host is under way.
@@ -173,14 +213,12 @@ final class DashboardToolsSource: ObservableObject {
                 guard let app else { return [] }
                 return loadedCalls(app)
             },
-            readTools: { [weak work] hostID, chatID in
-                guard let connection = work?.connection(hostID) else { return nil }
-                return try? await connection.listChatTools(chatID)
-            },
+            readTools: nil,
             // The window's opener of Settings pages, as the workspace list's gear uses it.
             openSettings: { [weak work] page in work?.openSettings(page) },
             openServers: { [weak app] hostID in app?.openServersSheet(onHost: hostID) },
             isReady: { [weak chat] hostID in chat?.isReady(hostID) == true })
+        source.liveApp = app
         source.hub = DashboardHub(app: app, source: source)
         source.setup = DashboardSetupChecks(app, source: source)
         source.hasCurrentWork = { [weak app] id in currentHost(id, in: app) != nil }
@@ -212,7 +250,7 @@ final class DashboardToolsSource: ObservableObject {
               !chat.isBehind(ofChat: shown.chatID, onHost: shown.hostID), chat.sampleState(shown.chatID) == nil,
               !chat.follows.failed.contains(key), chat.follows.chats[key] == nil,
               let slot = chat.slots[shown.chatID], slot.chat == shown, let watch = slot.model,
-              watch.holdsCurrentTranscript(on: host.connection) else { return [] }
+              !chat.failedToolsWatch(watch), watch.holdsCurrentTranscript(on: host.connection) else { return [] }
         let state = watch.state
         // Validate uniqueness on this Mac. A different Mac can legitimately have the same chat ID.
         let machines = app.work.hosts().filter { $0.chip.id == shown.hostID }
@@ -277,6 +315,11 @@ final class DashboardToolsSource: ObservableObject {
             return DashboardToolsCall(chatID: state.chat.chatID, agentID: state.chat.agent, item: summary,
                                       atMs: valid ? call.when : 0, hostID: hostID, workspace: workspace)
         }
+    }
+
+    func calls(on host: WorkHost, in model: DashboardModel) -> [DashboardToolsCall] {
+        guard currentApp(model), hub == nil || liveApp?.chat.shown?.hostID == host.chip.id else { return [] }
+        return calls().filter { $0.belongs(to: host) }
     }
 
     func watchChecks(_ active: Bool) {

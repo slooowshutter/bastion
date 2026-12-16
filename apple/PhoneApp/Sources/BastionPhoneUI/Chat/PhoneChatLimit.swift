@@ -47,7 +47,7 @@ struct PhoneChatLimit: View {
         VStack(alignment: .leading, spacing: R.rowGap) {
             if let chat = waiting, let record = values.recordID {
                 let reason = NeedsYouLimitCard.explanation(chat, now: model.hostNow(of: record))
-                    + (chat.continuesAtMs == 0 ? " No automatic restart is scheduled." : "")
+                    + (chat.continuesAtMs == 0 && !UsageWait.resetTooFar(chat) ? " No automatic restart is scheduled." : "")
                 if let pick = choice(for: chat) {
                     Button {
                         guard phase == .active, visit == nil, waiting == chat,

@@ -150,7 +150,7 @@ extension AppModel {
         init(_ source: ToolSource) { self.source = source }
     }
 
-    private func toolSource(_ shown: ShownChat) -> ToolSource? {
+    func toolSource(_ shown: ShownChat) -> ToolSource? {
         let id = shown.hostID
         guard let machine = LiveMachineTarget.resolve(id, in: self), !machine.welcome.isEmpty,
               let welcome = dashboardGeneration(id), let host = hosts[id],

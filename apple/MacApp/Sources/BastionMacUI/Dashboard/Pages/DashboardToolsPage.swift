@@ -195,7 +195,7 @@ private struct DashboardToolsBody: View {
         let hosts = source.hosts()
         let host = hosts.first { $0.chip.id == source.chosenHost } ?? hosts.first
         let lists = host.map { source.lists[$0.chip.id] ?? [] } ?? []
-        let calls = source.currentApp(model) ? source.calls() : []
+        let calls = host.map { source.calls(on: $0, in: model) } ?? []
         let agents = host.map { DashboardToolsAgent.make($0, statuses: source.statuses($0.chip.id), lists: lists, calls: calls) } ?? []
         let servers = host.map { DashboardToolsServer.make(servers: source.servers($0.chip.id), lists: lists) } ?? []
         GeometryReader { proxy in
@@ -227,7 +227,7 @@ private struct DashboardToolsBody: View {
                                     .onDisappear { source.hub?.show(nil) }
                             }
                         }
-                        let used = DashboardToolsUsed(uses: DashboardToolsUse.make(calls.filter { $0.belongs(to: host) }),
+                        let used = DashboardToolsUsed(uses: DashboardToolsUse.make(calls),
                                                       look: look, zone: model.timeZone, locale: model.locale)
                         let allowed = DashboardToolsAllowed(host: host, look: look, source: source)
                         // The agents with what they did beside them; the servers' table on the whole column, as the

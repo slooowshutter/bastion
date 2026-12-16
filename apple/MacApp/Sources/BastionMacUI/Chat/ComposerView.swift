@@ -547,6 +547,14 @@ public final class ComposerView: NSView {
         }
     }
 
+    // A button AppKit still tracks must not send or attach in the next chat.
+    func retireAttachmentControls() {
+        storedModel.attachments = []
+        builtRow = nil
+        buildChips()
+        buildControls()
+    }
+
     var slashChoices: (@MainActor (String) -> ComposerSlash.Target?)?
     var onSlash: (@MainActor (ComposerSlash, ComposerSlash.Target, String) -> Void)?
     private(set) var slashMenu: ComposerMenuView?
@@ -1380,6 +1388,7 @@ public final class ComposerView: NSView {
         builtRow = input
         // Send sits after attach: it is made again with the row.
         builtSend = nil
+        attachButton?.action = nil
         for view in controlViews { view.removeFromSuperview() }
         controlViews.removeAll()
         modelPill = nil
@@ -1448,6 +1457,7 @@ public final class ComposerView: NSView {
         if let dictation = storedModel.dictation { input = .done(enabled: !dictation.isFinishing) }
         guard input != builtSend else { return }
         builtSend = input
+        sendOrStop?.action = nil
         sendOrStop?.removeFromSuperview()
         let button: RoundButton
         switch input {
@@ -1895,7 +1905,8 @@ public final class ComposerView: NSView {
     }
 
     @objc private func removeAttachmentPressed(_ sender: NSButton) {
-        guard let id = sender.identifier?.rawValue, id.hasPrefix("composer.removeAttachment.") else { return }
+        guard sender.isDescendant(of: self), let id = sender.identifier?.rawValue,
+              id.hasPrefix("composer.removeAttachment.") else { return }
         onAction?(.removeAttachment(String(id.dropFirst("composer.removeAttachment.".count))))
     }
 

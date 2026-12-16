@@ -17,6 +17,8 @@ public struct ShownChat: Equatable, Sendable {
     public var hostID: String
     public var workspaceID: String
     public var chatID: String
+
+    fileprivate var attachmentKey: ChatKey { ChatKey(hostID: hostID, chatID: chatID) }
 }
 
 @MainActor
@@ -142,7 +144,9 @@ public final class ChatController {
     /// of the host. `nil` outside such a pass.
     private var passChats: [String: [BNChat]]?
     private var passHosts: [WorkHost]?
-    private var attachments: [String: [ComposerAttachment]] = [:]
+    // Text drafts follow a moved chat. Its uploaded files belong to just one Mac.
+    private var attachments: [ChatKey: [ComposerAttachment]] = [:]
+    private var sendingFiles: [ChatKey: Set<String>] = [:]
     /// The block of each attachment that is on its host.
     private var uploaded: [String: BNAttachment] = [:]
     private var uploads: [String: Task<Void, Never>] = [:]
@@ -844,7 +848,7 @@ public final class ChatController {
         if !record.capabilities.isEmpty { composer.capabilities = record.capabilities }
         askAgentModelsEarly(for: record, of: shown)
         composer.modelList = modelList(of: shown, record: record)
-        composer.attachments = attachments[shown.chatID] ?? []
+        composer.attachments = attachments[shown.attachmentKey] ?? []
         composer.queue = ChatRows.queue(state)
         composer.hostName = host?.name ?? ""
         composer.hostColorHex = host?.colorHex ?? ""
@@ -890,6 +894,13 @@ public final class ChatController {
     }
 
     private weak var toolsComposer: ComposerView?
+    // A pane can hand its watch to a background follower and get it back.
+    // The notice can be dismissed long before the stream gets a new reset.
+    private let failedWatches = NSHashTable<ChatModel>(options: [.weakMemory, .objectPointerPersonality])
+
+    func failedToolsWatch(_ model: ChatModel) -> Bool {
+        failedWatches.contains(model)
+    }
 
     /// Resolve ownership on a shell change or replay, never for each streamed text fragment.
     private func refreshComposerTools() {
@@ -911,7 +922,8 @@ public final class ChatController {
 
     private func composerTools(in slot: ChatPaneSlot) -> ComposerTools? {
         let chat = slot.chat
-        guard frontSlot === slot, shown == chat, !isBehind(ofChat: chat.chatID, onHost: chat.hostID),
+        guard frontSlot === slot, shown == chat, let model = slot.model, !failedToolsWatch(model),
+              !isBehind(ofChat: chat.chatID, onHost: chat.hostID),
               let app = fileReview?.feedApp, app.chat === self,
               let source = app.selectedToolsSource, source.shown == chat, source.workspaceState == .ready,
               source.projectCreated > 0, source.organizationCreated > 0,
@@ -943,7 +955,7 @@ public final class ChatController {
             state.lastSeq == 0, !state.hasOlder, state.entries.isEmpty, state.queue.isEmpty, state.approvals.isEmpty,
             state.startSteps == nil, state.retry == nil, state.nestedRuns.isEmpty, slot.nested.isEmpty, !replays(slot),
             slot.pane.composer.acceptsStarter, draft(of: chat.chatID).isEmpty,
-            attachments[chat.chatID, default: []].isEmpty, chief.edits[chat.chatID] == nil,
+            (attachments[chat.attachmentKey] ?? []).isEmpty, chief.edits[chat.chatID] == nil,
             isReady(chat.hostID), movedReason(of: chat) == nil,
             let work = workHost(chat.hostID)?.work, !work.isChiefWorkspace(chat.workspaceID),
             let workspace = work.workspaces.first(where: { $0.workspaceID == chat.workspaceID }), workspace.state == .ready,
@@ -1073,16 +1085,49 @@ public final class ChatController {
         model.text = ChatAccounts.limitText(account: limited, resetsAtMs: resets, now: now(), timeZone: timeZone, locale: locale)
         // To-do 23: only the host's list follows `continues_at_ms` (the engine publishes the chat when it
         // arms or drops the continue); the stream's copy is the one of its start.
-        model.goOnText = ChatAccounts.goOnText(
-            continuesAtMs: record.continuesAtMs, resetsAtMs: resets, now: now(), timeZone: timeZone, locale: locale)
+        let defaultChoice = organization(of: chat)?.continueAtReset ?? ""
+        model.restart = restartTarget(chat, record: record, state: state, defaultChoice: defaultChoice)
+        model.restartEnabled = model.restart != nil && !record.hasResetTooFar
+        if record.hasResetTooFar {
+            if model.restart != nil && UsageWait.resetTooFar(record) {
+                model.text += " " + UsageWait.resetTooFarReason + "."
+            }
+        } else {
+            model.goesOn = ChatAccounts.goesOn(chat: record.continueAtReset, organization: defaultChoice)
+            model.goOnText = ChatAccounts.goOnText(
+                continuesAtMs: record.continuesAtMs, resetsAtMs: resets, now: now(), timeZone: timeZone, locale: locale)
+        }
         // Every account but the limited one: also the one the chat is on
         // now, when it was moved and its turn did not start ("try again").
         let all = names.contains(record.account) ? names : [record.account] + names
         model.otherAccounts = ChatAccounts.others(all, current: limited)
         model.isEnabled = isReady(chat.hostID) && !limitBusy.contains(chat.chatID)
         model.continueOffReason = movedReason(of: chat) ?? ""
-        model.goesOn = ChatAccounts.goesOn(chat: record.continueAtReset, organization: organization(of: chat)?.continueAtReset ?? "")
         return model
+    }
+
+    private func restartTarget(
+        _ chat: ShownChat, record: BNChat, state: ChatState, defaultChoice: String
+    ) -> LimitWaitModel.Restart? {
+        let id = chat.hostID
+        guard record.state == .limitWait, record.lastSeq > 0, record.parentChatID.isEmpty,
+              record.pendingApprovals == 0, !record.hasRetry, state.approvals.isEmpty,
+              let slot = slots[chat.chatID], slot.chat == chat, isReady(id), hasHostSnapshot(id),
+              !isBehind(ofChat: chat.chatID, onHost: id), let link = connection(id),
+              let selected = selection(), selected.hostID == id, selected.workspace.workspaceID == chat.workspaceID,
+              selected.workspace.state == .ready, selected.project?.chief == false, movedReason(of: chat) == nil,
+              workHost(id)?.work.chats.filter({ $0.chatID == chat.chatID }) == [record] else { return nil }
+        if !state.chat.chatID.isEmpty {
+            guard state.sessionState == .limitWait, state.chat.chatID == record.chatID,
+                  state.chat.workspaceID == record.workspaceID, state.chat.createdMs == record.createdMs else { return nil }
+        }
+        let app = fileReview?.feedApp
+        let welcome = app?.dashboardGeneration(id)
+        if let app {
+            guard welcome != nil, LiveMachineTarget.resolve(id, in: app)?.connection === link else { return nil }
+        }
+        return .init(chat: record, visit: slot.approvalVisit, link: ObjectIdentifier(link),
+                     welcome: welcome, organizationDefault: defaultChoice)
     }
 
     func renderSheet() {
@@ -1178,8 +1223,11 @@ public final class ChatController {
         switch event {
         case .streamFailed(let id, _, let message):
             if let slot = slots[id], slot.chat.hostID == hostID {
+                if let model = slot.model { failedWatches.add(model) }
+                slot.pane.composer.setTools(nil)
                 slot.forgetDataChips()
                 fail("The stream of this chat stopped", message, in: slot.chat)
+                changed()
             } else {
                 receiveFollowed(event, from: hostID)
             }
@@ -1196,6 +1244,17 @@ public final class ChatController {
             chatID = id
         }
         if !follows.chats.isEmpty { adoptFollowed() }
+        var recovered = false
+        if case .reset(_, let reset) = event, reset.chat.chatID.utf8.elementsEqual(chatID.utf8),
+           let record = workHost(hostID)?.work.chats.first(where: { $0.chatID == chatID }),
+           record.workspaceID.utf8.elementsEqual(reset.chat.workspaceID.utf8), record.createdMs == reset.chat.createdMs {
+            let slot = slots[chatID]
+            let watch = slot?.chat.hostID == hostID ? slot?.model : follows.chats[ChatKey(hostID: hostID, chatID: chatID)]?.model
+            if let watch, failedToolsWatch(watch) {
+                failedWatches.remove(watch)
+                recovered = true
+            }
+        }
         guard let slot = slots[chatID], slot.chat.hostID == hostID, let model = slot.model else {
             receiveFollowed(event, from: hostID)
             return
@@ -1214,7 +1273,7 @@ public final class ChatController {
             noteEdits(event, of: slot)
             return paneChanged(slot, from: before)
         }
-        if dotChanged { changed() }
+        if dotChanged || recovered { changed() }
         else if case .reset = event, slot === frontSlot { refreshComposerTools() }
     }
 
@@ -1279,8 +1338,15 @@ public final class ChatController {
     /// Removing an old copy clears that host's position. A draft and selection
     /// still belong to the shared ID until the last copy is gone.
     private func forgetKeys(_ message: BNHostMessage, from hostID: String) {
-        if case .resumeReset(let reset)? = message.body, case .host? = reset.state {
+        if case .resumeReset(let reset)? = message.body, case .host(let host)? = reset.state {
             made = made.filter { $0.key.hostID != hostID }
+            if host.hasSnapshot, !attachments.isEmpty || !sendingFiles.isEmpty {
+                let listed = Set(host.snapshot.chats.map(\.chatID))
+                let pending = Set(attachments.keys).union(sendingFiles.keys)
+                for key in pending where key.hostID == hostID && !listed.contains(key.chatID) {
+                    forgetAttachments(key)
+                }
+            }
         }
         guard case .hostEvent(let hostEvent)? = message.body else { return }
         // The hosts now, not the copy of a pass: the event is applied.
@@ -1304,6 +1370,7 @@ public final class ChatController {
 
     private func forgetChat(_ chatID: String, onHost hostID: String, elsewhere: Bool) {
         let key = ChatKey(hostID: hostID, chatID: chatID)
+        forgetAttachments(key)
         made[key] = nil
         seen[key] = nil
         unsavedSeen.remove(key)
@@ -1654,7 +1721,7 @@ public final class ChatController {
         guard let approval = state.approvals.first else { return false }
         let text = front.pane.composerText
         guard text?.string.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ?? true, text?.hasMarkedText() != true else { return false }
-        guard (attachments[front.chat.chatID] ?? []).isEmpty else { return false }
+        guard (attachments[front.chat.attachmentKey] ?? []).isEmpty else { return false }
         let responder = front.pane.window?.firstResponder
         guard responder == nil || responder === front.pane.window || hasKeyboard else { return false }
         // Card A42: a card answers with its own buttons. Return takes the
@@ -1746,6 +1813,7 @@ public final class ChatController {
     /// chat, and makes it the chat in front (a draft that changes has the
     /// keyboard there already).
     func send(_ action: ComposerAction, in slot: ChatPaneSlot) {
+        guard slots[slot.chat.chatID] === slot else { return }
         let shown = slot.chat
         let chatID = shown.chatID
         if case .draftChanged = action {} else { bringInFront(slot) }
@@ -1803,23 +1871,23 @@ public final class ChatController {
             accountChange = (shown, change)
             renderSheet()
         case .attach:
-            chooseFiles { [weak self] files in
-                guard let self, self.slots[chatID]?.chat == shown else { return }
+            chooseFiles { [weak self, weak slot] files in
+                guard let self, let slot, self.slots[chatID] === slot else { return }
                 for file in files { self.attach(file: file, to: shown) }
             }
         case .paste(let items):
             for item in items {
                 switch item {
                 case .file(let url): attach(file: url, to: shown)
-                case .image(let data, let mediaType): attach(data, name: pastedName(in: chatID), mediaType: mediaType, to: shown)
+                case .image(let data, let mediaType): attach(data, name: pastedName(in: shown), mediaType: mediaType, to: shown)
                 }
             }
         case .removeAttachment(let id):
-            guard attachments[chatID]?.contains(where: { $0.id == id }) == true else { return }
-            uploads.removeValue(forKey: id)?.cancel()
-            dataTargets[id] = nil
-            uploaded[id] = nil
-            attachments[chatID]?.removeAll { $0.id == id }
+            let key = shown.attachmentKey
+            guard attachments[key]?.contains(where: { $0.id == id }) == true else { return }
+            releaseAttachment(id)
+            attachments[key]?.removeAll { $0.id == id }
+            if attachments[key]?.isEmpty == true { attachments[key] = nil }
             renderPane(slot)
         case .cancelQueued(let promptID):
             command("The prompt was not taken back", onHost: shown.hostID, in: shown) { try await $0.cancelPrompt(promptID, in: chatID) }
@@ -1891,6 +1959,36 @@ public final class ChatController {
         }
     }
 
+    private func setRestart(_ on: Bool, from line: LimitWaitModel, in slot: ChatPaneSlot) {
+        let chat = slot.chat
+        guard line.isEnabled, line.restartEnabled, line.goesOn != on,
+              let drawn = line.restart, !drawn.chat.hasResetTooFar, let link = connection(chat.hostID) else { return }
+        let call = enqueue(on: link, ofHost: chat.hostID, checking: { [weak self, weak slot] in
+            guard let self, let slot, self.slots[chat.chatID] === slot, slot.pane.limit == line,
+                  !self.limitBusy.contains(chat.chatID), !slot.pane.isHiddenOrHasHiddenAncestor,
+                  let record = self.record(of: chat), record == drawn.chat else { return false }
+            return self.restartTarget(chat, record: record, state: self.state(in: chat),
+                                      defaultChoice: self.organization(of: chat)?.continueAtReset ?? "") == drawn
+        }) { connection in
+            guard let generation = connection.chatActionGeneration else { throw Unsent() }
+            var request = BNCheckedChatAction()
+            request.expected = drawn.chat
+            request.continueAtReset = on
+            try await connection.checkedChatAction(request, generation: generation)
+        }
+        Task {
+            do { try await call.value }
+            catch is Unsent { self.notice("The chat changed before its restart setting could be sent.") }
+            catch {
+                if self.slots[chat.chatID] === slot, slot.pane.limit?.restart == drawn {
+                    self.fail("Couldn’t confirm the restart change", error, in: chat)
+                } else {
+                    self.notice("Couldn’t confirm the restart change after leaving the wait.")
+                }
+            }
+        }
+    }
+
     /// The line of the chat in front that waits at a limit.
     func send(_ action: LimitWaitAction) {
         guard let frontSlot else { return }
@@ -1901,6 +1999,7 @@ public final class ChatController {
     /// the chat in front then.
     func send(_ action: LimitWaitAction, in slot: ChatPaneSlot) {
         let shown = slot.chat
+        let drawn = slot.pane.limit
         bringInFront(slot)
         switch action {
         case .wait:
@@ -1909,10 +2008,7 @@ public final class ChatController {
             limitsHidden[shown.chatID] = max(record(of: shown)?.resetsAtMs ?? 0, state(in: shown).chat.resetsAtMs)
             renderPane(slot)
         case .goOn(let on):
-            // To-do 23: this chat only. The line shows the host's answer.
-            command(on ? "The chat will not go on by itself" : "The chat still goes on by itself", onHost: shown.hostID, in: shown) {
-                _ = try await $0.updateChat(shown.chatID, continueAtReset: on)
-            }
+            if let drawn { setRestart(on, from: drawn, in: slot) }
         case .continueOn(let account):
             guard !limitBusy.contains(shown.chatID), movedReason(of: shown) == nil else { return }
             guard let connection = connection(shown.hostID) else {
@@ -2000,7 +2096,8 @@ public final class ChatController {
             fail("The prompt was not sent", "its text is larger than \(Limits.promptTextMaxBytes / 1024) KB", in: chat)
             return
         }
-        let files = attachments[chat.chatID] ?? []
+        let key = chat.attachmentKey
+        let files = attachments[key] ?? []
         let data = files.first { dataTargets[$0.id] != nil }
         var blocks: [BNPromptBlock] = []
         if !text.isEmpty {
@@ -2015,7 +2112,8 @@ public final class ChatController {
             blocks.append(block)
         }
         guard !blocks.isEmpty else { return }
-        attachments[chat.chatID] = []
+        attachments[key] = nil
+        if !files.isEmpty { sendingFiles[key, default: []].formUnion(files.map(\.id)) }
         setDraft("", of: chat.chatID)
         slots[chat.chatID]?.lastError = nil
         // The owner may have begun the next prompt while this one was on
@@ -2023,6 +2121,11 @@ public final class ChatController {
         // is lost, and they are not sent as one by surprise (review finding 12).
         let giveBack: @MainActor (_ reason: String) -> Void = { [weak self] reason in
             guard let self else { return }
+            // A removed copy no longer owns files, even if the shared words can still be recovered.
+            if !files.isEmpty, self.sendingFiles[key]?.isSuperset(of: files.map(\.id)) == true {
+                self.finishSending(files, for: key)
+                self.attachments[key] = files + (self.attachments[key] ?? [])
+            }
             let since = self.draft(of: chat.chatID)
             let both = !text.isEmpty && !since.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
             if both {
@@ -2030,10 +2133,15 @@ public final class ChatController {
             } else if !text.isEmpty {
                 self.setDraft(text, of: chat.chatID)
             }
-            self.attachments[chat.chatID] = files + (self.attachments[chat.chatID] ?? [])
-            self.fail("The prompt was not sent", both ? "\(reason). It is back in the box, above your new text" : reason, in: chat)
+            let detail = both ? "\(reason). It is back in the box, above your new text" : reason
+            if !files.isEmpty, self.slots[chat.chatID]?.chat != chat {
+                self.notice("The prompt was not sent: \(detail)")
+            } else {
+                self.fail("The prompt was not sent", detail, in: chat)
+            }
         }
-        guard let model = slots[chat.chatID]?.model, model.chatID == chat.chatID, let connection = connection(chat.hostID) else {
+        guard let slot = slots[chat.chatID], slot.chat == chat, let model = slot.model,
+              model.chatID == chat.chatID, let connection = connection(chat.hostID) else {
             Task { giveBack("no connection to this host") }
             return
         }
@@ -2043,9 +2151,7 @@ public final class ChatController {
         // It shows as "Sending" once it leaves, before the host answers.
         let sent: Task<Void, any Error>
         if let data, let consent = dataTargets[data.id] {
-            let receipt = slots[chat.chatID].flatMap {
-                SentDataChips.begin(promptID, in: self, slot: $0, link: connection, generation: consent.generation)
-            }
+            let receipt = SentDataChips.begin(promptID, in: self, slot: slot, link: connection, generation: consent.generation)
             // Repeat after older commands have left the queue. An account change can be ahead of us.
             sent = enqueue(through: model, on: connection, ofHost: chat.hostID) { [blocks] model in
                 defer { receipt?.finish(promptID) }
@@ -2057,16 +2163,20 @@ public final class ChatController {
                     await receipt.confirm(chip, promptID: promptID)
                 }
             }
+        } else if !files.isEmpty {
+            sent = enqueue(through: model, on: connection, ofHost: chat.hostID) { [blocks] model in
+                guard self.connection(chat.hostID) === connection,
+                      self.sendingFiles[key]?.isSuperset(of: files.map(\.id)) == true else { throw Unsent() }
+                try await model.send(blocks, promptID: promptID, steer: steer)
+            }
         } else {
             sent = enqueue(blocks, through: model, on: connection, ofHost: chat.hostID, promptID: promptID, steer: steer)
         }
         Task {
             do {
                 try await sent.value
-                for file in files {
-                    self.uploaded[file.id] = nil
-                    self.dataTargets[file.id] = nil
-                }
+                self.finishSending(files, for: key)
+                for file in files { self.releaseAttachment(file.id) }
             } catch {
                 self.signposts.removeValue(forKey: promptID)?.endFailed()
                 giveBack(data == nil ? Self.text(of: error) : "could not confirm delivery. Check the chat and remove or preview the Data attachment again")
@@ -2077,6 +2187,23 @@ public final class ChatController {
     }
 
     // MARK: - Attachments
+
+    private func releaseAttachment(_ id: String) {
+        uploads.removeValue(forKey: id)?.cancel()
+        dataTargets[id] = nil
+        uploaded[id] = nil
+    }
+
+    private func forgetAttachments(_ key: ChatKey) {
+        for file in attachments.removeValue(forKey: key) ?? [] { releaseAttachment(file.id) }
+        for id in sendingFiles.removeValue(forKey: key) ?? [] { releaseAttachment(id) }
+    }
+
+    // The owner may have sent another prompt while this one awaited its reply.
+    private func finishSending(_ files: [ComposerAttachment], for key: ChatKey) {
+        sendingFiles[key]?.subtract(files.map(\.id))
+        if sendingFiles[key]?.isEmpty == true { sendingFiles[key] = nil }
+    }
 
     /// Rejecting an older picker request must not release a newer one.
     func dataModelPick(_ model: String, in chat: ShownChat) -> @MainActor () -> Void {
@@ -2132,11 +2259,11 @@ public final class ChatController {
 
     func attachData(_ file: DataAgentFile, to target: DataAgentTarget, generation: Int, current: @escaping @MainActor () -> Bool) throws {
         guard current(), dataTarget() == target else { throw DataAgentError.changed }
-        guard !dataTargets.values.contains(where: { $0.target.chat.chatID == target.chat.chatID })
+        guard !dataTargets.values.contains(where: { $0.target.chat.attachmentKey == target.chat.attachmentKey })
         else { throw DataAgentError.duplicate }
         let id = BastionID.make()
         dataTargets[id] = (target, generation)
-        attachments[target.chat.chatID, default: []].append(
+        attachments[target.chat.attachmentKey, default: []].append(
             ComposerAttachment(id: id, database: file))
         renderPane(of: target.chat)
         uploads[id] = Task {
@@ -2153,8 +2280,8 @@ public final class ChatController {
         for file in files { attach(file: file, to: shown) }
     }
 
-    private func pastedName(in chatID: String) -> String {
-        let count = (attachments[chatID] ?? []).filter { $0.name.hasPrefix("Pasted image") }.count
+    private func pastedName(in chat: ShownChat) -> String {
+        let count = (attachments[chat.attachmentKey] ?? []).filter { $0.name.hasPrefix("Pasted image") }.count
         return count == 0 ? "Pasted image.png" : "Pasted image \(count + 1).png"
     }
 
@@ -2171,7 +2298,7 @@ public final class ChatController {
             // A file that is too large is never read.
             chip.state = .failed(Self.tooLargeText)
         }
-        attachments[chat.chatID, default: []].append(chip)
+        attachments[chat.attachmentKey, default: []].append(chip)
         renderPane(of: chat)
         guard case .uploading = chip.state else { return }
         uploads[id] = Task {
@@ -2179,17 +2306,18 @@ public final class ChatController {
             guard !Task.isCancelled else { return }
             switch read {
             case .success(let data):
-                self.change(id, in: chat.chatID) { $0.bytes = UInt64(data.count) }
+                self.change(id, in: chat) { $0.bytes = UInt64(data.count) }
                 await self.upload(data, id: id, name: name, mediaType: mediaType, to: chat)
             case .failure(let error):
-                self.change(id, in: chat.chatID) { $0.state = .failed("Not read: \(error.localizedDescription)") }
+                self.uploads[id] = nil
+                self.change(id, in: chat) { $0.state = .failed("Not read: \(error.localizedDescription)") }
             }
         }
     }
 
     private func attach(_ data: Data, name: String, mediaType: String, to chat: ShownChat) {
         let id = BastionID.make()
-        attachments[chat.chatID, default: []].append(
+        attachments[chat.attachmentKey, default: []].append(
             ComposerAttachment(id: id, name: name, bytes: UInt64(data.count), isImage: mediaType.hasPrefix("image/"), state: .uploading(0)))
         renderPane(of: chat)
         uploads[id] = Task { await self.upload(data, id: id, name: name, mediaType: mediaType, to: chat) }
@@ -2199,25 +2327,27 @@ public final class ChatController {
                         generation: Int? = nil, checking current: (@MainActor () -> Bool)? = nil) async {
         defer { uploads[id] = nil }
         guard data.count <= Limits.attachmentMaxBytes else {
-            change(id, in: chat.chatID) { $0.state = .failed(Self.tooLargeText) }
+            change(id, in: chat) { $0.state = .failed(Self.tooLargeText) }
             return
         }
         guard let connection = connection(chat.hostID) else {
-            change(id, in: chat.chatID) { $0.state = .failed("No connection") }
+            change(id, in: chat) { $0.state = .failed("No connection") }
             return
         }
         do {
             let attachment = try await AttachmentUpload.send(
                 data, name: name, mediaType: mediaType, workspaceID: chat.workspaceID,
                 through: { part in
-                    try await self.enqueue(on: connection, ofHost: chat.hostID, checking: current) { link in
+                    try await self.enqueue(on: connection, ofHost: chat.hostID, checking: {
+                        self.uploads[id] != nil && self.connection(chat.hostID) === connection && (current?() ?? true)
+                    }) { link in
                         if let generation { return try await link.uploadDataAttachment(part, generation: generation) }
                         return try await link.uploadAttachment(part)
                     }.value
                 },
                 progress: { [weak self] share in
                     Task { @MainActor in
-                        self?.change(id, in: chat.chatID) { chip in
+                        self?.change(id, in: chat) { chip in
                             // `complete` sets the chip, not the last share.
                             if case .uploading = chip.state, share < 1 { chip.state = .uploading(share) }
                         }
@@ -2227,26 +2357,27 @@ public final class ChatController {
             if let generation {
                 guard await connection.chatActionGeneration == generation, current?() == true else { throw Unsent() }
             }
+            guard !Task.isCancelled, uploads[id] != nil else { return }
             uploaded[id] = attachment
-            change(id, in: chat.chatID) { $0.state = .ready(path: attachment.path) }
+            change(id, in: chat) { $0.state = .ready(path: attachment.path) }
         } catch {
             guard !Task.isCancelled else { return }
             if generation != nil {
-                change(id, in: chat.chatID) { $0.state = .failed("Upload or chat changed. Remove and preview again.") }
+                change(id, in: chat) { $0.state = .failed("Upload or chat changed. Remove and preview again.") }
                 return
             }
             let text = Self.text(of: error)
-            change(id, in: chat.chatID) { $0.state = .failed(text) }
+            change(id, in: chat) { $0.state = .failed(text) }
             notice("\(name) was not uploaded: \(text)")
         }
     }
 
-    private func change(_ id: String, in chatID: String, _ change: (inout ComposerAttachment) -> Void) {
-        guard let index = attachments[chatID]?.firstIndex(where: { $0.id == id }) else { return }
-        guard var chip = attachments[chatID]?[index] else { return }
+    private func change(_ id: String, in chat: ShownChat, _ change: (inout ComposerAttachment) -> Void) {
+        let key = chat.attachmentKey
+        guard let index = attachments[key]?.firstIndex(where: { $0.id == id }), var chip = attachments[key]?[index] else { return }
         change(&chip)
-        attachments[chatID]?[index] = chip
-        if let slot = slots[chatID] { renderPane(slot) }
+        attachments[key]?[index] = chip
+        renderPane(of: chat)
     }
 
     // MARK: - Commands and their errors
