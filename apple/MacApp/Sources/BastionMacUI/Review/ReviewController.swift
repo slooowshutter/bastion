@@ -207,7 +207,10 @@ public final class ReviewController {
     /// Most recently used first. At most one preview per workspace.
     private var editors: [Key: [EditorSession]] = [:]
 
-    public private(set) var diff: BNWorkspaceDiff?
+    public private(set) var diff: BNWorkspaceDiff? {
+        didSet { chatChanges = nil }
+    }
+    private var chatChanges: ChatChangesPreview?
     private var diffError = ""
     private var diffLoading = false
     private(set) var selectedChange: String?
@@ -866,12 +869,7 @@ public final class ReviewController {
         }
         model.files = diff.files.map(ChangedFile.init)
         model.emptyText = diff.files.isEmpty ? "No changes against \(diff.base)." : ""
-        var notes: [String] = []
-        if diff.cut { notes.append("The list is cut: more than \(diff.files.count) files changed.") }
-        if !diff.skipped.isEmpty {
-            notes.append(
-                diff.skipped.count == 1 ? "1 file is too large for the diff." : "\(diff.skipped.count) files are too large for the diff.")
-        }
+        var notes = ChangesDrawerModel.listNotes(diff)
         if !diffError.isEmpty { notes.append("The changes could not be read again: \(diffError)") }
         model.note = notes.joined(separator: " ")
         guard let path = selectedChange, let file = model.files.first(where: { $0.path.utf8.elementsEqual(path.utf8) }) else { return model }
@@ -990,7 +988,7 @@ public final class ReviewController {
 
     // MARK: - Opening a file
 
-    func chatPageReview(for selection: WorkSelection) -> ChatPageReview? {
+    func chatPageReview(for selection: WorkSelection, includeFiles: Bool = false) -> ChatPageReview? {
         guard let key, ready == selection, key.hostID == selection.hostID, key.workspaceID == selection.workspace.workspaceID,
               isGit(selection), isReady(key.hostID), movedReason(key) == nil,
               let project = selection.project, project.projectID == selection.workspace.projectID else { return nil }
@@ -999,8 +997,21 @@ public final class ReviewController {
         let fresh = gitEnded.isEmpty && (sample != nil || (source != nil && source == pageGitSource))
         let branch = selection.workspace.branch
         guard !fresh || git?.branch.utf8.elementsEqual(branch.utf8) != false else { return nil }
-        let changes = !diffLoading && diffError.isEmpty && (sample != nil || source == diffSource) ? diff : nil
-        return ChatPageReview(visit: editorVisit, connection: source?.connection, git: fresh ? git : nil, diff: changes)
+        var changes = !diffLoading && diffError.isEmpty && (sample != nil || source == diffSource) ? diff : nil
+        var preview: ChatChangesPreview?
+        if includeFiles, let result = changes {
+            if let owner = countsOwner, owner.matches(selection), owner == ReviewFileHistory.Owner(key, review: self),
+               fresh, let git, !branch.isEmpty, git.fetchError.isEmpty,
+               !git.hasLinesAdded || result.added == git.linesAdded,
+               !git.hasLinesRemoved || result.removed == git.linesRemoved {
+                if chatChanges == nil { chatChanges = ChatChangesPreview(result) }
+                preview = chatChanges
+            } else {
+                changes = nil
+            }
+        }
+        return ChatPageReview(visit: editorVisit, connection: source?.connection, git: fresh ? git : nil,
+                              diff: changes, preview: preview)
     }
 
     /// A retained Git value can outlive its connection or the workspace that produced it.
@@ -1846,12 +1857,14 @@ public final class ReviewController {
         guard let key, sample == nil, !diffLoading, let selection = ready, isGit(selection) else { return }
         guard let connection = connection(key.hostID) else {
             diffError = "no connection to this host"
+            if chatChanges != nil { reviewChat?.refreshChatPage() }
             updateMissingFile()
             return
         }
         let source = fileSource(key)
         let owner = ReviewFileHistory.Owner(key, review: self)
         diffLoading = true
+        if chatChanges != nil { reviewChat?.refreshChatPage() }
         diffPass = UUID()
         updateMissingFile()
         if diff == nil { diffAsked = now() }
