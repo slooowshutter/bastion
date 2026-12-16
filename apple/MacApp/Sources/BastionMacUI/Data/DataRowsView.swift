@@ -564,6 +564,11 @@ struct DataCellInspector: View {
             }
             .padding(10).frame(maxWidth: .infinity, alignment: .leading)
             .background(DataLook.wash, in: RoundedRectangle(cornerRadius: 8))
+            if let presentation, let visit = model.inspectorFieldVisit {
+                DataRelatedRows(model: model, inspectorIsCurrent: { [source = model.filterSource] in
+                    self.presentation == presentation && model.inspectorFieldVisit == visit && model.filterSource == source
+                })
+            }
         }
         .padding(.horizontal, 16).padding(.vertical, 24)
     }
