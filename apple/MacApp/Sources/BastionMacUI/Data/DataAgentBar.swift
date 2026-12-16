@@ -146,6 +146,11 @@ struct DataAgentPreview: View {
             Text(verbatim: "“\(target.title)” on \(target.machine) · \(target.agent.agentID) · \(target.model)")
                 .font(DataLook.ui(13, .medium)).fixedSize(horizontal: false, vertical: true).accessibilityIdentifier("data.agent.destination")
             Text(verbatim: "\(file.label) · \(file.text.utf8.count.formatted()) of \(Limits.attachmentMaxBytes.formatted()) bytes. \(file.disclosure)")
+            if let counts = file.previewCounts {
+                Text(verbatim: counts)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .accessibilityIdentifier("data.agent.counts")
+            }
             ScrollView([.horizontal, .vertical]) {
                 Text(verbatim: file.text)
                     .font(DataLook.mono()).fixedSize().padding(8)

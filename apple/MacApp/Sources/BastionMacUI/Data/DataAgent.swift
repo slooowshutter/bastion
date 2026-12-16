@@ -33,6 +33,7 @@ struct DataAgentFile: Sendable {
     let mediaType: String
     let text: String
     let disclosure: String
+    let previewCounts: String?
 
     static func isProduction(_ tag: BNDataTag, sources: [BNDataSource]) -> Bool {
         tag == .production || sources.contains {
@@ -64,6 +65,18 @@ struct DataAgentFile: Sendable {
         if export.shortened { notes.append("Long values shortened.") }
         if export.omitted { notes.append("Sensitive or binary values masked as [omitted].") }
         disclosure = notes.joined(separator: " ")
+
+        var counts: [String] = []
+        if export.omittedCells > 0 {
+            counts.append("\(export.omittedCells) \(export.omittedCells == 1 ? "cell" : "cells") omitted")
+        }
+        if export.omittedHeaders > 0 {
+            counts.append("\(export.omittedHeaders) \(export.omittedHeaders == 1 ? "header" : "headers") omitted")
+        }
+        if export.visibleCuts > 0 {
+            counts.append("\(export.visibleCuts) \(export.visibleCuts == 1 ? "cell" : "cells") shortened")
+        }
+        previewCounts = counts.isEmpty ? nil : counts.joined(separator: " · ")
     }
 
     static func safeRedisName(_ name: String) -> Bool {
@@ -104,6 +117,7 @@ struct DataAgentFile: Sendable {
         mediaType = "text/plain"
         text = summary
         disclosure = "Only this key label. No values, connection details or live access."
+        previewCounts = nil
     }
 
     init(definition: String, kind: BNDataObjectKind) throws {
@@ -118,6 +132,7 @@ struct DataAgentFile: Sendable {
         mediaType = "text/plain"
         text = definition
         disclosure = "Complete definition from the database. No rows included."
+        previewCounts = nil
     }
 }
 
