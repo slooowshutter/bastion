@@ -2,6 +2,7 @@ import BastionKit
 import SwiftUI
 
 struct DataHomeView: View {
+    private typealias Details = DataConnectionSettings
     @ObservedObject var model: DataModel
     @ObservedObject var appearance = AppearanceSettings.current
     var windowButton: DataWindowButton?
@@ -38,7 +39,7 @@ struct DataHomeView: View {
             HStack(spacing: 0) {
                 VStack(spacing: 0) {
                     toolbar(compact: compact, stacked: box.size.width - inspectorWidth < compactWidth, current: current)
-                    if let error = model.error, !model.failures.values.contains(error) {
+                    if let error = Details.notice(in: model) {
                         Text(verbatim: error).foregroundStyle(DataLook.mute).textSelection(.enabled).padding()
                     }
                     GeometryReader { area in
@@ -208,7 +209,7 @@ struct DataHomeView: View {
         HStack(spacing: 0) {
             HStack(spacing: 10) {
                 glyph(size: 20)
-                Text(verbatim: c.name).font(DataLook.ui(12.5, .medium))
+                Text(verbatim: Details.safe(c.name)).font(DataLook.ui(12.5, .medium))
             }.homeColumn(0)
             Text(model.kindName(c)).foregroundStyle(DataLook.soft).homeColumn(1)
             DataTagMark(tag: c.tag).homeColumn(2)
@@ -224,7 +225,9 @@ struct DataHomeView: View {
                 }
             }.homeColumn(3).accessibilityHidden(true)
             Text(holds(c)).foregroundStyle(DataLook.soft).homeColumn(4)
-            HStack { DataSourceLabel(connection: c) }.homeColumn(5)
+            HStack {
+                DataSourceLabel(connection: .with { $0.sources = c.sources.map(Details.publicSource) })
+            }.homeColumn(5)
         }
         .lineLimit(1).frame(height: DataLook.row)
         .overlay(alignment: .bottom) { DataLook.line.opacity(0.5).frame(height: 1) }
@@ -237,7 +240,7 @@ struct DataHomeView: View {
                 Text(model.emptyConnectionsMessage)
             } else {
                 Text("Found in \(files) \(files == 1 ? "file" : "files") of this workspace on")
-                Label(model.hostName, systemImage: "desktopcomputer").font(DataLook.ui(12))
+                Label(Details.safe(model.hostName), systemImage: "desktopcomputer").font(DataLook.ui(12))
                     .padding(.horizontal, 6).padding(.vertical, 3)
                     .background(DataLook.wash, in: RoundedRectangle(cornerRadius: 6))
                 if model.cut { Text("Some connections aren’t shown.") }
@@ -248,26 +251,27 @@ struct DataHomeView: View {
 
     func inspector(_ c: BNDataConnection) -> some View {
         let unique = model.uniqueConnection(c.connectionID)
-        let failure = unique ? model.failures[c.connectionID] : nil
+        let failure = Details.failure(c, in: model)
         let radius: CGFloat = 12
         return ScrollView {
             VStack(alignment: .leading, spacing: 20) {
                 HStack(spacing: 12) {
                     glyph(size: 40)
                     VStack(alignment: .leading, spacing: 3) {
-                        Text(verbatim: c.name).font(DataLook.ui(15, .semibold))
+                        Text(verbatim: Details.safe(c.name)).font(DataLook.ui(15, .semibold))
                         Text(model.kindName(c)).foregroundStyle(DataLook.mute)
                     }
                 }
                 VStack(alignment: .leading, spacing: 6) {
                     Text(verbatim: state(c)).font(DataLook.ui(13, .medium))
-                        .foregroundStyle(failure != nil && model.openingID != c.connectionID ? DataLook.red : DataLook.soft)
+                        .foregroundStyle(failure != nil ? DataLook.red : DataLook.soft)
                         .accessibilityIdentifier("data.connection.state")
-                    if let failure, model.openingID != c.connectionID {
+                    if let failure {
                         if model.repeatedFailureID == c.connectionID {
                             Text("The last retry returned the same error.").accessibilityIdentifier("data.connection.repeated")
                         }
                         Text(verbatim: failure).foregroundStyle(DataLook.mute).textSelection(.enabled)
+                            .accessibilityIdentifier("data.connection.failure")
                     }
                 }
                 connectionActions(c) {
@@ -276,10 +280,10 @@ struct DataHomeView: View {
                 }
                 VStack(alignment: .leading, spacing: 12) {
                     fact("Holds", holds(c))
-                    fact("Server", unique ? model.schemas[c.connectionID]?.server ?? "" : "")
-                    fact("Found in", c.sources.map { DataSourceLabel.source($0) }.joined(separator: "\n"), code: true)
-                    fact("Address", c.address, code: true)
-                    fact("Runs on", model.hostName)
+                    fact("Server", unique ? Details.safe(model.schemas[c.connectionID]?.server ?? "") : "")
+                    fact("Found in", c.sources.map(Details.origin).joined(separator: "\n"), code: true)
+                    fact("Address", Details.address(c), code: true)
+                    fact("Runs on", Details.safe(model.hostName))
                     fact("Edits", "Off: read only for now")
                 }
                 .padding(.top, 4)

@@ -117,8 +117,8 @@ struct DataNotionHome: View {
                     VStack(alignment: .leading, spacing: NotionMetrics.headingGap) {
                         heading(list)
                         if !list.failures.isEmpty { failures(list, reader: reader) }
-                        if let error = model.error, !model.failures.values.contains(error) {
-                            Text(verbatim: Details.safe(error)).foregroundStyle(DataLook.amber)
+                        if let error = Details.notice(in: model) {
+                            Text(verbatim: error).foregroundStyle(DataLook.amber)
                         }
                         if list.count == 0 { Text(model.emptyConnectionsMessage).foregroundStyle(DataLook.mute) }
                         ForEach(list.sections.indices, id: \.self) { i in
@@ -277,8 +277,9 @@ struct DataNotionHome: View {
                     DataTagMark(tag: c.tag).fixedSize()
                 }
             }
-            if let failure = model.failures[item.id], model.openingID != item.id {
-                Text(verbatim: Details.safe(failure)).foregroundStyle(DataLook.amber)
+            if let failure = Details.failure(c, in: model) {
+                Text(verbatim: failure).foregroundStyle(DataLook.amber)
+                    .accessibilityIdentifier("data.connection.failure")
                 if model.repeatedFailureID == item.id {
                     Text("The last retry returned the same error.").accessibilityIdentifier("data.connection.repeated")
                 }
