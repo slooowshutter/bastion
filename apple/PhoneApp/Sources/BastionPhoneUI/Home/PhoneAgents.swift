@@ -260,6 +260,7 @@ struct PhoneAgentsScreen: View {
     @State private var tools: PhoneProjectTools?
     @State private var inspecting: PhoneAgentDetails.Target?
     @Environment(PhoneAgentControls.self) private var controls: PhoneAgentControls?
+    @Environment(\.phoneAgentApproval) private var approvalRoute
     @State var filter = PhoneAgentsFilter()
     @State private var agentOrder = PhoneAgentsOrder()
     @FocusState private var agentFocus: PhoneAgentDetails.Target?
@@ -304,6 +305,16 @@ struct PhoneAgentsScreen: View {
                 }
                 if page == .agents {
                     PhoneAgentFilters(home: home, filter: $filter, counts: counts)
+                    if let controls, let approvalRoute {
+                        let scope = PhoneAgentInbox.Scope(filter)
+                        PhoneAgentInbox(home: home, groups: groups, details: details, controls: controls,
+                                        route: approvalRoute, visible: { [detailVisit, projectVisit] in
+                            page == .agents && phase == .active && inspecting == nil && tools == nil && !unavailable
+                                && self.detailVisit == detailVisit && self.projectVisit == projectVisit
+                                && PhoneAgentInbox.Scope(filter) == scope
+                        }, inspect: inspect)
+                        .id(scope)
+                    }
                     if let controls, let openChief, inspecting == nil {
                         PhoneChiefAgentsCard(controls: controls) { target in
                             guard page == .agents, inspecting == nil, !unavailable else { return }
