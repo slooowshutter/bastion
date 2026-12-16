@@ -258,7 +258,8 @@ struct PhoneHomeScreen: View {
                                 .padding(.top, H.sectionTop)
                             }
                             PhoneHomeWorkspaces(
-                                cards: cards, details: details, now: now, shown: shown, clocks: clocks, open: actions.openAgent,
+                                cards: cards, details: details, now: now, shown: shown, replies: continueReplies,
+                                clocks: clocks, open: actions.openAgent,
                                 openWorkspace: { workspace in
                                     guard available, let live = controls?.details(in: values).current(workspace),
                                           actions.openAgent(live.row, nil) else {
@@ -369,6 +370,17 @@ struct PhoneHomeScreen: View {
     }
 
     private var available: Bool { shown && browser == nil && !showingActivity && library == nil }
+
+    private var continueReplies: PhoneHomeReply? {
+        guard let controls, let approvalSource, available, phase == .active else { return nil }
+        let visit = testVisit
+        let selection = selectedAgent
+        return PhoneHomeReply(home: values, owners: actions.reviewSources, model: approvalSource.model,
+                              controls: controls, interacted: actions.interacted) {
+            available && phase == .active && testVisit == visit && selectedAgent == selection
+                && (testAnswers == nil || showTests())
+        }
+    }
 
     private var tests: PhoneHomeTestVisit? {
         guard available, phase == .active, showTests(), let testAnswers, let approvalSource else { return nil }
