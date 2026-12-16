@@ -1095,8 +1095,6 @@ final class VaultFeed: ObservableObject {
         poolErrors[pool.statusID] = nil
         sendForVault(.changeVaultPool(command), to: hostID, validating: { [weak self] result in
             guard let self else { return false }
-            guard changesRouting else { return true }
-            if case .removeID = action { return true }
             guard case .vault(let reply) = result, self.acceptsPoolChange(action, in: pool, reply: reply) else {
                 // A malformed acknowledgement cannot authorize another read or a retry.
                 refreshOnFailure = false
@@ -1125,7 +1123,17 @@ final class VaultFeed: ObservableObject {
     }
 
     private func acceptsPoolChange(_ action: BNChangeVaultPool.OneOf_Action, in pool: BNVaultPool, reply: BNVault) -> Bool {
-        guard let vault, vault.matchesActive(pool), reply.unknownFields.data.isEmpty,
+        guard let vault, reply.unknownFields.data.isEmpty else { return false }
+        switch action {
+        case .save(let save) where save.value.isEmpty:
+            return Self.matchesPoolEdit(save.keyID, rename: save.name, in: pool, previous: vault, reply: reply)
+        case .removeID(let id):
+            return Self.matchesPoolEdit(id, in: pool, previous: vault, reply: reply)
+        case .removeInactiveID(let id):
+            return Self.matchesPoolEdit(id, inactive: true, in: pool, previous: vault, reply: reply)
+        default: break
+        }
+        guard vault.matchesActive(pool),
               let updated = reply.pools.first(where: { $0.providerID == pool.providerID }),
               !pool.checkedEdits || updated.checkedEdits else { return false }
         var expected = pool
@@ -1165,6 +1173,52 @@ final class VaultFeed: ObservableObject {
             }
             return reply.matchesActive(expected)
         default: return false
+        }
+    }
+
+    /// Neither a label change nor a removal can introduce new values or revisions.
+    private static func matchesPoolEdit(
+        _ id: String, rename: String? = nil, inactive: Bool = false,
+        in pool: BNVaultPool, previous: BNVault, reply: BNVault
+    ) -> Bool {
+        guard !pool.providerID.isEmpty, !id.isEmpty,
+              let index = pool.keys.firstIndex(where: { $0.keyID.utf8.elementsEqual(id.utf8) }) else { return false }
+        if pool.checkedEdits, id != "primary" {
+            guard BastionID.isValid(id), !pool.keys[index].builtin, pool.keys[index].setMs > 0,
+                  !previous.keys.contains(where: { $0.keyID == id }),
+                  (previous.pools + previous.inactivePools).flatMap(\.keys).count(where: { $0.keyID == id }) == 1
+            else { return false }
+        }
+        var expected = previous
+        if inactive {
+            func sameResource(_ list: BNVaultPool) -> Bool {
+                list.providerID == pool.providerID && list.endpoint == pool.endpoint
+            }
+            guard pool.isInactiveBackupList, !previous.pools.contains(where: sameResource),
+                  previous.inactivePools.count(where: sameResource) == 1,
+                  let list = previous.inactivePools.firstIndex(of: pool),
+                  Set(pool.keys.map(\.keyID)).count == pool.keys.count,
+                  pool.keys.allSatisfy({ VaultKeyCheck.masked($0.masked) }) else { return false }
+            expected.inactivePools[list].keys.remove(at: index)
+            if expected.inactivePools[list].keys.isEmpty { expected.inactivePools.remove(at: list) }
+        } else {
+            guard previous.matchesActive(pool), let list = previous.pools.firstIndex(of: pool) else { return false }
+            if let rename {
+                guard !rename.utf8.elementsEqual(pool.keys[index].name.utf8),
+                      !pool.keys.contains(where: { $0.keyID != id && $0.name.lowercased() == rename.lowercased() })
+                else { return false }
+                expected.pools[list].keys[index].name = rename
+            } else {
+                guard id != "primary" else { return false }
+                expected.pools[list].keys.remove(at: index)
+            }
+        }
+        // Swift string equality normalizes Unicode, while the host checks exact bytes.
+        do {
+            return try expected.serializedData() == reply.serializedData()
+        } catch {
+            vaultLogger.error("Could not encode the masked Vault to verify a key edit.")
+            return false
         }
     }
 
