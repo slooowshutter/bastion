@@ -28,6 +28,7 @@ struct DashboardOverviewPage: View {
     @ObservedObject var model: DashboardModel
     @State private var curve = DashboardCurveHover()
     @State private var history = OverviewTurnHistory()
+    @State private var branch = OverviewBranchUsage()
     @State private var reviews = OverviewReviews()
 
     /// Explanation for hosts without per-turn reports.
@@ -115,9 +116,11 @@ struct DashboardOverviewPage: View {
         }
         .environment(curve)
         .environment(history)
-        .background(NeedsYouCoverWatch(model: model, onRestart: { [weak curve, weak history, weak reviews] in
+        .environment(branch)
+        .background(NeedsYouCoverWatch(model: model, onRestart: { [weak curve, weak history, weak branch, weak reviews] in
             curve?.clear()
             history?.clear()
+            branch?.clear()
             reviews?.failure = nil
         }))
         .onChange(of: model.forward) { model.restartNeedsYouDelays() }
@@ -429,6 +432,7 @@ extension DashboardRunningTurn {
 }
 
 private struct Fleet: View {
+    @Environment(OverviewBranchUsage.self) private var usage
     @ObservedObject var model: DashboardModel
     let visit: UUID
     let turns: [String: DashboardRunningTurn]
@@ -439,6 +443,9 @@ private struct Fleet: View {
         let look = model.look
         let leads = model.shownLeads
         let open = model.openLead
+        let revision = usage.revision
+        let target = usage.displayed(in: model)
+        let report = target == nil ? nil : usage.report
         let stopped = DashboardLastTurn.stoppedOnOverview(in: model, visit: visit)
         let subs = leads.flatMap { model.subAgents(of: $0) }
         // Card A955c. One kind of count: the agents this view shows.
@@ -478,14 +485,18 @@ private struct Fleet: View {
             } else if side, !leads.contains(where: { !model.subAgents(of: $0).isEmpty }) {
                 // No lead here started a sub-agent: the leads fill both columns, none of them dimmed.
                 LazyVGrid(columns: [GridItem(.flexible(), spacing: 8, alignment: .top), GridItem(.flexible(), spacing: 8, alignment: .top)], spacing: 8) {
-                    ForEach(leads) { lead in LeadCard(model: model, agent: lead, stopped: stopped.contains(lead.id), turn: turns[lead.id], isOpen: true) }
+                    ForEach(leads) { lead in
+                        LeadCard(model: model, agent: lead, stopped: stopped.contains(lead.id), turn: turns[lead.id],
+                                 isOpen: true, usage: target, report: report)
+                    }
                 }
                 .padding(16)
             } else if side {
                 HStack(alignment: .top, spacing: DashboardMetrics.treeGap) {
                     VStack(spacing: 8) {
                         ForEach(leads) { lead in
-                            LeadCard(model: model, agent: lead, stopped: stopped.contains(lead.id), turn: turns[lead.id], isOpen: lead.id == open?.id)
+                            LeadCard(model: model, agent: lead, stopped: stopped.contains(lead.id), turn: turns[lead.id],
+                                     isOpen: lead.id == open?.id, usage: target, report: report)
                                 .anchorPreference(key: CardFrames.self, value: .bounds) { ["lead:\(lead.id)": $0] }
                         }
                     }
@@ -499,7 +510,7 @@ private struct Fleet: View {
                                 .frame(maxWidth: .infinity).padding(.vertical, 24)
                         } else {
                             ForEach(kids) { kid in
-                                SubCard(model: model, agent: kid, stopped: stopped.contains(kid.id), turn: turns[kid.id])
+                                SubCard(model: model, agent: kid, stopped: stopped.contains(kid.id), turn: turns[kid.id], report: report)
                                     .anchorPreference(key: CardFrames.self, value: .bounds) { ["sub:\(kid.id)": $0] }
                             }
                         }
@@ -519,11 +530,12 @@ private struct Fleet: View {
             } else {
                 VStack(spacing: 8) {
                     ForEach(leads) { lead in
-                        LeadCard(model: model, agent: lead, stopped: stopped.contains(lead.id), turn: turns[lead.id], isOpen: lead.id == open?.id)
+                        LeadCard(model: model, agent: lead, stopped: stopped.contains(lead.id), turn: turns[lead.id],
+                                 isOpen: lead.id == open?.id, usage: target, report: report)
                         let kids = model.subAgents(of: lead)
                         if lead.id == open?.id, !kids.isEmpty {
                             VStack(spacing: 8) {
-                                ForEach(kids) { SubCard(model: model, agent: $0, stopped: stopped.contains($0.id), turn: turns[$0.id]) }
+                                ForEach(kids) { SubCard(model: model, agent: $0, stopped: stopped.contains($0.id), turn: turns[$0.id], report: report) }
                             }
                             .padding(.leading, 20)
                             .overlay(alignment: .leading) { Rectangle().fill(look.accent).frame(width: 1.5) }
@@ -535,6 +547,24 @@ private struct Fleet: View {
             }
         }
         .dashboardCard(look)
+        .onChange(of: target == nil) { _, unavailable in
+            if unavailable, usage.revision == revision, usage.target != nil { usage.clear() }
+        }
+        .onAppear { usage.refresh(target, in: model) }
+        .onReceive(model.owner?.work?.objectWillChange ?? model.objectWillChange) {
+            // A child's cursor can change without changing any visible labels.
+            usage.refresh(target, in: model)
+        }
+        .onReceive(model.objectWillChange) {
+            if model.needsYou.windowHidden { usage.clear() }
+        }
+        .onReceive(model.$chosenLead) { selection in
+            if let selection, let target, target.request.rootID != selection,
+               model.shownLeads.contains(where: { $0.id == selection }) { usage.clear() }
+        }
+        .onReceive(NotificationCenter.default.publisher(for: NSApplication.didResignActiveNotification)) { _ in usage.setBackground(true) }
+        .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in usage.setBackground(false) }
+        .onDisappear { usage.clear() }
     }
 }
 
@@ -675,7 +705,7 @@ private extension DashboardAgentBody {
 /// Selecting the lead and pressing its Open button are separate keyboard destinations.
 @MainActor
 struct OverviewLeadKeys {
-    enum Focus: Hashable { case card, open }
+    enum Focus: Hashable { case card, open, usage }
 
     let target: DashboardAgentTarget?
     private let model: DashboardModel
@@ -777,6 +807,8 @@ private struct LeadCard: View {
     let stopped: Bool
     let turn: DashboardRunningTurn?
     let isOpen: Bool
+    let usage: OverviewBranchTarget?
+    let report: AgentBranchReport?
     @State private var hovering = false
     @State private var visible = false
     @FocusState private var focus: OverviewLeadKeys.Focus?
@@ -803,6 +835,11 @@ private struct LeadCard: View {
             .padding(.trailing, 8)
             .padding(.bottom, 2)
             .frame(minHeight: DashboardMetrics.footHeight)
+            if let usage, usage.request.rootID == agent.id {
+                OverviewBranchButton(model: model, target: usage, agent: agent)
+                    .focused($focus, equals: .usage)
+                if let report { OverviewBranchAmount(agent: agent, report: report, look: look) }
+            }
         }
         .dashboardCard(look, radius: look.innerRadius, lifted: isOpen || hovering)
         .opacity(isOpen || hovering || focus == .card ? 1 : 0.76)
@@ -874,6 +911,7 @@ private struct SubCard: View {
     let agent: DashboardAgent
     let stopped: Bool
     let turn: DashboardRunningTurn?
+    let report: AgentBranchReport?
     @Environment(OverviewReviews.self) private var reviews
     @State private var reviewVisible = false
 
@@ -919,6 +957,7 @@ private struct SubCard: View {
             .padding(.trailing, 8)
             .padding(.bottom, 2)
             .frame(minHeight: DashboardMetrics.footHeight)
+            if let report { OverviewBranchAmount(agent: agent, report: report, look: look) }
         }
         .dashboardCard(look, radius: look.innerRadius)
         .overlay { DashboardCurveAccent(agent: agent, look: look) }
