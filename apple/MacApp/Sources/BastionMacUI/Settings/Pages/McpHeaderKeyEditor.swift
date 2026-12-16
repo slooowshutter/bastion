@@ -76,11 +76,37 @@ import SwiftUI
         }
         if edit.needsValue {
             guard BNMcpHeaderKey.validValue(value) else { return "Enter the complete header value on one line." }
-            guard value != name, !list.keys.contains(where: { $0.name == value }) else {
+            guard !exposesCredential(in: list) else {
                 return "Use a different public label and header value."
             }
         }
         return nil
+    }
+
+    private func exposesCredential(in list: BNMcpHeaderList) -> Bool {
+        let labels = [name] + list.keys.map(\.name)
+        if labels.contains(value) { return true }
+        func parts(_ text: String) -> (String, String)? {
+            let pair = text.unicodeScalars.split(separator: " ", maxSplits: 1, omittingEmptySubsequences: false)
+            guard pair.count == 2 else { return nil }
+            return (String(pair[0]), String(pair[1].drop(while: { $0 == " " })))
+        }
+        guard let (scheme, key) = parts(BNMcpHeaderKey.foldedName(value)) else { return false }
+        // Only authorization headers allow arbitrary HTTP authentication schemes.
+        switch list.target.headerName.lowercased() {
+        case "authorization", "proxy-authorization":
+            guard !scheme.isEmpty, scheme.allSatisfy({
+                $0.isASCII && ($0.isLetter || $0.isNumber || "!#$%&'*+-.^_`|~".contains($0))
+            }) else { return false }
+        default:
+            guard ["bearer", "basic", "token", "apikey", "api-key", "key"].contains(scheme) else { return false }
+        }
+        return labels.contains { label in
+            let folded = BNMcpHeaderKey.foldedName(label)
+            if folded.utf8.elementsEqual(key.utf8) { return true }
+            guard let (prefix, rest) = parts(folded) else { return false }
+            return prefix == scheme && rest.utf8.elementsEqual(key.utf8)
+        }
     }
 
     func save(_ edit: Form, submit: Submit) {
@@ -101,14 +127,15 @@ import SwiftUI
     }
 
     func move(_ keyID: String, up: Bool, visit: UUID?, submit: Submit) {
-        guard let list, let visit, self.visit == visit, form == nil,
-              let index = list.keys.firstIndex(where: { $0.keyID == keyID }) else { return }
-        let destination = up ? index - 1 : index + 1
-        guard list.keys.indices.contains(destination) else { return }
-        var ids = list.keys.map(\.keyID)
-        ids.swapAt(index, destination)
+        move(keyID, move: up ? .up : .down, visit: visit, submit: submit)
+    }
+
+    func move(_ keyID: String, move: KeyPriorityMove, visit: UUID?, submit: Submit) {
+        guard let list, let visit, self.visit == visit, form == nil, BastionID.isValid(list.revision) else { return }
+        let ids = list.keys.map(\.keyID)
+        guard Set(ids).count == ids.count, let next = move.order(ids, moving: keyID) else { return }
         present(nil)
-        submit(list.revision, .order(.with { $0.keyIds = ids }))
+        submit(list.revision, .order(.with { $0.keyIds = next }))
     }
 }
 
@@ -145,6 +172,11 @@ import SwiftUI
                     Text("\(index + 1)").monospacedDigit().foregroundStyle(.secondary)
                     Text(verbatim: key.name).frame(maxWidth: .infinity, alignment: .leading)
                         .fixedSize(horizontal: false, vertical: true)
+                    if index > 0 {
+                        KeyPriorityFirstButton(name: key.name) {
+                            draft.move(key.keyID, move: .first, visit: visit, submit: submit)
+                        }
+                    }
                     move(key, up: true, visit: visit).disabled(index == 0)
                     move(key, up: false, visit: visit).disabled(index == list.keys.count - 1)
                     Menu {

@@ -16,11 +16,7 @@ struct ToggleVoiceAgentIntent: LiveActivityIntent, AudioPlaybackIntent {
         if #available(iOS 18, *) {
             try await PhoneRoot.toggleVoiceAgentInBackground()
         } else {
-            try await PhoneRoot.toggleVoiceAgent {
-                if UIApplication.shared.applicationState != .active {
-                    try await requestToContinueInForeground()
-                }
-            }
+            let _: Void = try await LegacyVoiceAgentIntent()(donate: false)
         }
         return .result()
     }
@@ -29,8 +25,23 @@ struct ToggleVoiceAgentIntent: LiveActivityIntent, AudioPlaybackIntent {
 @available(iOS 18, *)
 extension ToggleVoiceAgentIntent: AudioRecordingIntent {}
 
+// Xcode puts a conditional foreground conformance in the shortcut metadata
+// on every iOS version. Only the iOS 17 fallback can ask to open the app.
 @available(iOS, introduced: 17, obsoleted: 18)
-extension ToggleVoiceAgentIntent: ForegroundContinuableIntent {}
+private struct LegacyVoiceAgentIntent: ForegroundContinuableIntent {
+    static let title: LocalizedStringResource = "Toggle Voice Agent"
+    static let isDiscoverable = false
+
+    @MainActor
+    func perform() async throws -> IntentResultContainer<Never, Never, Never, Never> {
+        try await PhoneRoot.toggleVoiceAgent {
+            if UIApplication.shared.applicationState != .active {
+                try await requestToContinueInForeground()
+            }
+        }
+        return .result()
+    }
+}
 
 struct BastionShortcuts: AppShortcutsProvider {
     static var appShortcuts: [AppShortcut] {

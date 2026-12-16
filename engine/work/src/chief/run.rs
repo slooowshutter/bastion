@@ -2502,6 +2502,9 @@ for line in sys.stdin:
         let states: Vec<LaneState> = done.lanes.iter().map(pb::PlanLane::state).collect();
         assert_eq!(states, [LaneState::Merged, LaneState::Merged]);
         assert!(done.ended_ms >= done.started_ms && done.ended_ms != 0);
+        // Its driver ended with it.
+        w.until("the driver ended", || lock(&engine.inner.chief.run.driven).is_empty().then_some(()))
+            .await;
         assert_eq!(
             w.plan_lines(&plan),
             ["Plan \"Two things\" ended. Merged: \"the button\", \"the badge\"."]
@@ -2521,9 +2524,6 @@ for line in sys.stdin:
             6,
             "a task, two reviews with their fixes between, a fix after the test, a task: {prompts:?}"
         );
-        // Its driver ended with it.
-        w.until("the driver ended", || lock(&engine.inner.chief.run.driven).is_empty().then_some(()))
-            .await;
         w.c.w.registry.shutdown().await;
     }
 

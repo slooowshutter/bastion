@@ -7,8 +7,11 @@ extension DashboardAgent {
 
 /// The host checks this exact chat against the running turn or failed start while holding its lock.
 struct AgentsAction: Equatable {
-    let host: String
-    let project: String
+    let target: DashboardAgentTarget
+    // Git distinguishes canonically equivalent spellings of a branch name.
+    let branch: Data
+    var host: String { target.shown.hostID }
+    var project: String { target.project.projectID }
     let filter: AgentsProject.ID?
     let projectVisit: UUID
     let connection: ObjectIdentifier
@@ -18,7 +21,6 @@ struct AgentsAction: Equatable {
 
     struct Inbox: Equatable {
         let visit: UUID
-        let target: DashboardAgentTarget
         let placement: UUID
         let home: Bool
         let prompt: ChatQueuedPrompt
@@ -32,6 +34,17 @@ struct AgentsAction: Equatable {
 
     var key: ChatKey { ChatKey(hostID: host, chatID: expected.chatID) }
     var title: String { failure == nil ? "Stop current turn" : "Try again" }
+
+    /// The Dashboard may still be showing an older contribution from Work.
+    @MainActor fileprivate func represented(in model: DashboardModel, by link: AgentsLink) -> Bool {
+        guard let owner = model.owner else { return model.agentTargets.isEmpty }
+        guard let chat = owner.chat, chat === link.chat, model.agentTargets[expected.chatID] == target else { return false }
+        let hosts = owner.work?.hosts() ?? chat.hosts()
+        guard DashboardAgentTarget.targets(hosts, chat: chat, fixture: false)[expected.chatID] == target,
+              let source = hosts.first(where: { $0.chip.id == host }),
+              let space = source.work.workspaces.first(where: { $0.workspaceID == expected.workspaceID }) else { return false }
+        return branch.elementsEqual(space.branch.utf8)
+    }
 
     var request: BNCheckedChatAction {
         var request = BNCheckedChatAction()
@@ -100,21 +113,23 @@ struct AgentsCall {
 extension AgentsLink {
     func action(for agent: DashboardAgent) -> AgentsAction? {
         let shown = Self.shown(agent)
-        guard let chat, agent.parentID == nil, !agent.id.isEmpty, !agent.workspaceID.isEmpty,
-              chat.isReady(agent.hostID), let connection = chat.connection(agent.hostID),
-              let work = chat.workHost(agent.hostID)?.work, !work.isChiefWorkspace(agent.workspaceID),
+        guard let chat, agent.parentID == nil, !agent.isChief else { return nil }
+        let hosts = chat.hosts()
+        // Resolve uniqueness in the original host list, before the dashboard folds duplicate chats.
+        guard let target = DashboardAgentTarget.targets(hosts, chat: chat, fixture: false)[agent.id],
+              target.shown == shown, target.parent.isEmpty, target.project == agent.project?.id,
+              let connection = target.connection,
+              let work = hosts.first(where: { $0.chip.id == agent.hostID })?.work, !work.isChiefWorkspace(agent.workspaceID),
               let workspace = work.workspaces.first(where: { $0.workspaceID == agent.workspaceID }),
-              workspace.state == .ready, chat.movedReason(of: shown) == nil,
-              let project = work.projects.first(where: { $0.projectID == workspace.projectID }), !project.chief,
-              agent.project?.id == AgentsProject.ID(hostID: agent.hostID, projectID: project.projectID),
-              var record = work.chats.first(where: { $0.chatID == agent.id }),
-              record.workspaceID == agent.workspaceID, record.parentChatID.isEmpty,
+              workspace.moveID.isEmpty, workspace.movedMs == 0, workspace.movedToHostID.isEmpty,
+              chat.movedReason(of: shown) == nil, !agent.taskIsCode || agent.task.utf8.elementsEqual(workspace.branch.utf8),
+              var record = work.chats.first(where: { $0.chatID == agent.id }), target.matches(record),
               record.lastSeq > 0, record.pendingApprovals == 0,
               !chat.isBehind(ofChat: agent.id, onHost: agent.hostID) else { return nil }
 
         let held = chat.heldState(ofChat: agent.id, onHost: agent.hostID)
         if let held {
-            guard held.chat.chatID == agent.id, held.chat.workspaceID == agent.workspaceID, held.chat.parentChatID.isEmpty,
+            guard target.matches(held.chat), held.chat.account.utf8.elementsEqual(record.account.utf8),
                   held.sessionState == record.state, held.approvals.isEmpty,
                   held.lastSeq >= record.lastSeq else { return nil }
         }
@@ -131,8 +146,8 @@ extension AgentsLink {
             failure = start
         default: return nil
         }
-        return AgentsAction(host: agent.hostID, project: project.projectID, filter: projectID, projectVisit: projectVisit,
-                            connection: ObjectIdentifier(connection), expected: record, failure: failure)
+        return AgentsAction(target: target, branch: Data(workspace.branch.utf8), filter: projectID, projectVisit: projectVisit,
+                            connection: connection, expected: record, failure: failure)
     }
 
     private func retryableStart(_ state: ChatState, record: BNChat, shown: ShownChat, chat: ChatController) -> AgentsAction.Failure? {
@@ -165,9 +180,10 @@ extension AgentsLink {
               let mac = LiveMachineTarget.resolve(agent.hostID, in: app), !mac.welcome.isEmpty,
               app.dashboardGeneration(agent.hostID) != nil,
               var action = self.action(for: agent), action.failure?.promptID == prompt.id,
-              action.connection == ObjectIdentifier(mac.connection)
+              action.connection == ObjectIdentifier(mac.connection), action.target == target,
+              action.represented(in: model, by: self)
         else { return nil }
-        action.inbox = .init(visit: model.overviewVisit, target: target, placement: board.placement,
+        action.inbox = .init(visit: model.overviewVisit, placement: board.placement,
                              home: board.isInHome, prompt: prompt)
         return action
     }
@@ -186,7 +202,7 @@ extension AgentsLink {
     func feedback(for action: AgentsAction, generation: Int?, in model: DashboardModel) -> AgentsCall? {
         guard let call = call(for: action), generation == call.generation,
               call.visit == AgentsCall.Visit(action, link: self, in: model),
-              model.allowsDashboardAction,
+              model.allowsDashboardAction, action.represented(in: model, by: self),
               let agent = model.state.leads.first(where: { $0.chatKey == action.key })
         else { return nil }
         if action.inbox != nil { return inboxRetry(for: agent, in: model) == action ? call : nil }
@@ -194,16 +210,17 @@ extension AgentsLink {
     }
 
     private func stillShowing(_ action: AgentsAction, in model: DashboardModel) -> Bool {
-        if let inbox = action.inbox {
+        if action.inbox != nil {
             guard self === AgentsLink.of(model), model.allowsDashboardAction, model.inboxStarts[action.key] == action,
                   let board = model.owner?.dashboard, board.presentationWindow != nil, board.canOpenWindow,
                   !board.view.isHiddenOrHasHiddenAncestor, !PageCover.isCovered(board.view),
                   let agent = model.state.leads.first(where: { $0.chatKey == action.key }),
-                  let (_, drawn, live, _) = model.currentAgent(agent, target: inbox.target), drawn == live
+                  let (_, drawn, live, _) = model.currentAgent(agent, target: action.target), drawn == live
             else { return false }
             return inboxRetry(for: live, in: model) == action
         }
         guard arming.onScreen, model.page == .agents, model.allowsDashboardAction,
+              accessCover?.covered != true, action.represented(in: model, by: self),
               let agent = front(in: visible(in: model.state)) else { return false }
         return self.action(for: agent) == action
     }
@@ -255,11 +272,15 @@ struct AgentsActionButton: View {
     @State private var displayed: (target: Target, generation: Int)?
 
     var body: some View {
+        if action.represented(in: model, by: link) { button }
+    }
+
+    private var button: some View {
         let visit = AgentsCall.Visit(action, link: link, in: model)
         let target = Target(action: action, visit: visit, recheck: link.call(for: action)?.recheck)
         let generation = displayed?.target == target ? displayed?.generation : nil
         let enabled = generation != nil && !link.blocks(action)
-        VStack(alignment: .leading, spacing: 6) {
+        return VStack(alignment: .leading, spacing: 6) {
             DashboardSmallButton(title: action.title, look: model.look) {
                 guard let displayed, displayed.target == target,
                       visit == AgentsCall.Visit(action, link: link, in: model) else { return }

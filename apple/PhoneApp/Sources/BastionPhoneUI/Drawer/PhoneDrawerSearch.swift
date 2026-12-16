@@ -8,18 +8,25 @@ struct PhoneDrawerSearch {
     var loadedIdeas = 0
 
     @MainActor static func find(_ query: String, in ideas: IdeasStore) -> Self {
-        let term = query.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !term.isEmpty else { return Self() }
+        guard let terms = PhoneDrawerSearchTerms(query) else { return Self() }
         let now = Date()
         let x = ideas.x
         let all = ideas.all
-        let sections = IdeasScreen.sections(all, pending: Set(ideas.pending.map(\.ideaID)), now: now)
-        let posts = x.olderHost ? [] : x.posts.map { XPostRow.of($0, folders: [], now: now) }
-        let feed = IdeasScreen.feed(sections: sections, posts: posts, filter: .all, folder: nil, morePosts: x.more, query: term)
+        let matches = all.filter { terms.matches([$0.title, $0.body, $0.summary, $0.transcript].joined(separator: " ")) }
+        let sections = IdeasScreen.sections(matches, pending: Set(ideas.pending.map(\.ideaID)), now: now)
+        let loadedPosts = x.olderHost ? [] : x.posts
+        let posts = loadedPosts.compactMap { post -> XPostRow? in
+            let content = post.content
+            guard terms.matches([content.shown, content.authorName, content.username].joined(separator: " ")) else { return nil }
+            return XPostRow.of(post, folders: [], now: now)
+        }
+        // Merge all local matches, including ideas older than the last loaded bookmark.
+        // The note below still reports whether the Mac has another page.
+        let feed = IdeasScreen.feed(sections: sections, posts: posts, filter: .all, folder: nil, morePosts: false)
         let rows = feed.flatMap(\.items).map { PhoneDrawerResult(item: $0, owner: x.hostVersion) }
         var note = IdeasScreen.searchNote(empty: rows.isEmpty, more: x.more, filter: .all, olderHost: x.olderHost)
         let staleIdeas = !ideas.saved.isEmpty && (!ideas.hostReady || ideas.list != .loaded)
-        let stalePosts = !posts.isEmpty && (!ideas.hostReady || x.list != .loaded)
+        let stalePosts = !loadedPosts.isEmpty && (!ideas.hostReady || x.list != .loaded)
         if staleIdeas || stalePosts, let text = note {
             note = "\(text) \(IdeasValues.notUpToDate)."
         }

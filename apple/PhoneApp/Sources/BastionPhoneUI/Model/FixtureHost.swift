@@ -1120,7 +1120,8 @@ actor FixtureWorld {
         ask.note = start.note
         ask.deviceID = FixtureHost.deviceID
         ask.deviceName = "iPhone"
-        ask.createdMs = PhoneIdea.milliseconds(now)
+        // Match workspace and chat creation even when all three share one millisecond.
+        ask.createdMs = Int64(max(0, now.timeIntervalSince1970) * 1000)
         ask.state = "starting"
         asks.insert(ask, at: 0)
         return .success(ask)

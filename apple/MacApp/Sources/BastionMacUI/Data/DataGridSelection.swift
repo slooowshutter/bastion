@@ -19,11 +19,15 @@ final class DataGridKeys: NSView, ObservableObject {
     override var acceptsFirstResponder: Bool { true }
     override func hitTest(_ point: NSPoint) -> NSView? { nil }
 
+    fileprivate static func available(_ view: NSView) -> Bool {
+        guard let window = view.window, !view.isHiddenOrHasHiddenAncestor else { return false }
+        return window.attachedSheet == nil && (window.contentView as? DockRootView)?.hasSheet != true
+            && (window.windowController as? DockWindowController)?.palette.isOpen != true
+    }
+
     private var current: DataModel? {
         guard let model, revision == model.gridID, model.page == .rows, model.browsing,
-              model.object != nil, !model.busy, let window, !isHiddenOrHasHiddenAncestor,
-              window.attachedSheet == nil, (window.contentView as? DockRootView)?.hasSheet != true,
-              (window.windowController as? DockWindowController)?.palette.isOpen != true else { return nil }
+              model.object != nil, !model.busy, Self.available(self) else { return nil }
         return model
     }
 
@@ -95,11 +99,22 @@ final class DataGridKeys: NSView, ObservableObject {
         case .delete, .deleteForward, .backspace, .enter, .carriageReturn: break
         default:
             if event.charactersIgnoringModifiers == " " {
-                if model.cell == nil { move(model, byRows: 0, columns: 0) }
+                if model.cell == nil {
+                    move(model, byRows: 0, columns: 0)
+                } else if inspecting == nil, !event.isARepeat, !event.modifierFlags.contains(.function),
+                          let image = model.inspectedImage {
+                    model.imageControl?.present(true, for: image, from: self)
+                }
                 if model.cell != nil { inspecting?.wrappedValue = true }
             } else if PairOverlayKeys.isEscape(event) {
-                if inspecting?.wrappedValue == true { inspecting?.wrappedValue = false }
-                else { _ = window?.makeFirstResponder(nil) }
+                if inspecting?.wrappedValue == true {
+                    inspecting?.wrappedValue = false
+                } else if inspecting == nil, let image = model.inspectedImage, let control = model.imageControl,
+                          control.isOpen(image) {
+                    control.present(false, for: image, from: self)
+                } else {
+                    _ = window?.makeFirstResponder(nil)
+                }
             } else { return false }
         }
         return true
@@ -130,5 +145,67 @@ struct DataGridResponder: NSViewRepresentable {
         view.model = model
         view.revision = revision
         view.inspecting = inspecting
+    }
+}
+
+/// The grid can only operate the control mounted by this inspector visit.
+@MainActor
+final class DataGridImage: NSView, ObservableObject {
+    struct Selection: Equatable {
+        let cell: DataKeySelection
+        let visit: UUID
+        let source: DataImage.Source
+    }
+
+    private weak var model: DataModel?
+    private var selection: Selection?
+    private var wide = false
+    private var mountID = UUID()
+    @Published private var opened: UUID?
+
+    override func hitTest(_ point: NSPoint) -> NSView? { nil }
+
+    func mount(_ model: DataModel, selection: Selection, wide: Bool) {
+        // SwiftUI can update an outgoing background after mounting its replacement.
+        guard model.inspectedImage == selection else { detach(); return }
+        if self.model !== model || self.selection != selection || self.wide != wide { detach() }
+        self.model = model
+        self.selection = selection
+        self.wide = wide
+        model.imageControl = self
+        setAccessibilityElement(false)
+    }
+
+    func detach() {
+        if model?.imageControl === self { model?.imageControl = nil }
+        model = nil
+        selection = nil
+        mountID = UUID()
+    }
+
+    private func matches(_ image: Selection) -> Bool {
+        guard let model, model.imageControl === self, selection == image else { return false }
+        return model.inspectedImage == image
+    }
+
+    func isOpen(_ image: Selection) -> Bool {
+        opened == mountID && matches(image)
+    }
+
+    func present(_ show: Bool, for image: Selection, from keys: DataGridKeys? = nil) {
+        guard matches(image), let window, DataGridKeys.available(self), !window.isMiniaturized,
+              NSApp.keyWindow == nil || window.isKeyWindow,
+              !window.isVisible || (window.isKeyWindow && NSApp.isActive),
+              NSApp.modalWindow == nil, TourPresenter.current == nil,
+              !bounds.intersection(visibleRect).isEmpty,
+              !PageCover.isCovered(self, in: bounds.intersection(visibleRect)) else { return }
+        if let text = window.firstResponder as? NSTextView, text.isEditable || text.hasMarkedText() { return }
+        if let keys {
+            guard wide, keys.model === model, keys.revision == image.cell.grid, keys.inspecting == nil,
+                  keys.window === window, window.firstResponder === keys, DataGridKeys.available(keys),
+                  !keys.bounds.intersection(keys.visibleRect).isEmpty,
+                  !PageCover.isCovered(keys, in: keys.bounds.intersection(keys.visibleRect)) else { return }
+        }
+        opened = show ? mountID : nil
     }
 }

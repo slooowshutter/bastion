@@ -1,6 +1,16 @@
 import SwiftUI
 
 extension PhoneAgentsFilter {
+    struct StateCounts {
+        var states: [PhoneAgentState: Int] = [:]
+        var lastKnown = false
+
+        func label(_ state: PhoneAgentState?) -> String {
+            let count = state.map { states[$0, default: 0] } ?? states.values.reduce(0, +)
+            return (state?.spoken ?? "All") + " · \(count)" + (lastKnown ? " · Last known" : "")
+        }
+    }
+
     func summary(_ groups: [Group], selected: PhoneHomeOrganizations.Choice?, stale: Bool) -> String {
         if organization != nil && selected == nil { return "Organization unavailable" }
         let name = selected.map { $0.name + " · " + $0.machine } ?? "All projects"
@@ -29,6 +39,7 @@ extension PhoneAgentsFilter {
 struct PhoneAgentFilters: View {
     let home: PhoneHomeValues
     @Binding var filter: PhoneAgentsFilter
+    var counts: PhoneAgentsFilter.StateCounts?
 
     private var owner: PhoneHomeOrganizations.Choice? {
         home.organizations.choices.first { $0.id == filter.organization }
@@ -87,9 +98,9 @@ struct PhoneAgentFilters: View {
     @ViewBuilder private var pickers: some View {
         let projects = filter.repositories(in: home)
         Picker("State", selection: $filter.state) {
-            Text("All").tag(PhoneAgentState?.none)
+            Text(verbatim: counts?.label(nil) ?? "All").tag(PhoneAgentState?.none)
             ForEach(PhoneAgentState.allCases, id: \.self) { state in
-                Text(state.spoken).tag(Optional(state))
+                Text(verbatim: counts?.label(state) ?? state.spoken).tag(Optional(state))
             }
         }
         .accessibilityIdentifier("agents.state")

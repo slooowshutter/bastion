@@ -6,6 +6,7 @@ struct HomeWorkspaceFilter: Hashable {
         case stage = "Stage"
         case project = "Project"
         case machine = "Machine"
+        case agent = "Agent"
     }
 
     enum When: String, CaseIterable {
@@ -69,7 +70,7 @@ extension HomeWorkspace {
 /// and show no matches until the owner clears it.
 struct HomeWorkspaceLayout {
     enum Key: Hashable {
-        case stage(SidebarGroup), machine(String), project(AgentsProject.ID)
+        case stage(SidebarGroup), machine(String), project(AgentsProject.ID), agent(AgentDot)
     }
 
     struct Column: Identifiable {
@@ -113,6 +114,13 @@ struct HomeWorkspaceLayout {
         case .stage:
             let groups = Dictionary(grouping: rows, by: \.statusGroup)
             columns = Self.stages.map { Column(id: .stage($0), title: $0.title, rows: groups[$0] ?? []) }
+        case .agent:
+            let groups = Dictionary(grouping: rows, by: \.mark)
+            // Match the priority of AgentDot.of(workspace:) and the Agent cell's wording.
+            let order: [AgentDot] = [.needsYou, .working, .error, .unread, .idle]
+            columns = order.compactMap { mark in
+                groups[mark].map { Column(id: .agent(mark), title: DashboardAgent.Status(mark).word, rows: $0) }
+            }
         case .machine:
             let groups = Dictionary(grouping: rows, by: \.hostID)
             columns = machines.compactMap { project in

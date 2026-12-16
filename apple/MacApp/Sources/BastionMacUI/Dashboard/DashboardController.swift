@@ -135,6 +135,11 @@ final class DashboardController {
         }
     }
 
+    /// The view may be offscreen when another window adopts the dashboard.
+    func belongs(to owner: DockWindowController) -> Bool {
+        !ownerClosed && self.owner === owner && owner.dashboard === self
+    }
+
     var presentationWindow: NSWindow? {
         guard !ownerClosed, let owner, owner.dashboard === self, let parent = owner.window,
               parent.windowController === owner else { return nil }

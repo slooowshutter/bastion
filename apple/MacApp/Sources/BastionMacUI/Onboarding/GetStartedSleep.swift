@@ -3,7 +3,7 @@ import BastionKit
 
 extension GetStartedController: MachineSleepSource {
     /// The panel may still be open behind a chat, or in a different workspace.
-    private var selectedSleepHost: AppModel.Host? {
+    var selectedMachineHost: AppModel.Host? {
         guard let app, app.getStarted === self, !app.stopping,
               let dock = dock as? DockAppHost, (app.host as? DockAppHost) === dock,
               let window = view.window, dock.window === window, !view.isHiddenOrHasHiddenAncestor,
@@ -26,11 +26,12 @@ extension GetStartedController: MachineSleepSource {
 
     func sleepHost(for row: DashboardMachineSleep) -> AppModel.Host? {
         guard sleepRow === row else { return nil }
-        return selectedSleepHost
+        return selectedMachineHost
     }
 
     func refreshSleep() {
-        let host = selectedSleepHost
+        machineDetails.showDetails(in: self)
+        let host = selectedMachineHost
         if let host, let row = sleepRow, row.matches(host) {
             row.refreshRunning(on: host)
             return

@@ -48,22 +48,6 @@ public struct HabitBoard: View {
             if let snapshot = book.snapshot {
                 let rows = HabitRows(snapshot, projects: projects)
                 header(rows, snapshot)
-                if let notice = book.notice {
-                    HStack(alignment: .firstTextBaseline, spacing: 8) {
-                        Image(systemName: "checkmark.circle").accessibilityHidden(true)
-                        Text(verbatim: notice)
-                            .font(.callout)
-                            .lineLimit(2)
-                            .accessibilityIdentifier("habits.confirmation")
-                        Spacer(minLength: 0)
-                        Button { book.dismissNotice() } label: {
-                            Label("Dismiss confirmation", systemImage: "xmark.circle.fill").labelStyle(.iconOnly)
-                        }
-                        .buttonStyle(.plain)
-                        .accessibilityIdentifier("habits.dismissConfirmation")
-                    }
-                    .foregroundStyle(.secondary)
-                }
                 Divider()
                 if rows.sorted.isEmpty {
                     ContentUnavailableView("No habits yet", systemImage: "repeat",
@@ -218,6 +202,7 @@ public struct HabitBoard: View {
                     }
                     ForEach(rows.sorted) { row in
                         VStack(alignment: .leading, spacing: 12) {
+                            confirmation(for: row.id, revision: snapshot.revision)
                             item(row, snapshot, active: row.id == active)
                             if inline && row.id == active {
                                 detail(row, snapshot).padding(.horizontal, 8)
@@ -228,6 +213,9 @@ public struct HabitBoard: View {
                 }
             }
             .frame(maxWidth: .infinity)
+            .onChange(of: snapshot.revision, initial: true) { _, _ in
+                if let id = book.noticeHabitID { reader.scrollTo(id, anchor: .top) }
+            }
             .onChange(of: selected) { _, id in
                 if let id { reader.scrollTo(id, anchor: .top) }
             }
@@ -242,6 +230,31 @@ public struct HabitBoard: View {
                 return .handled
             }
             #endif
+        }
+    }
+
+    // Scroll the notice with its row so larger text leaves the controls reachable.
+    @ViewBuilder func confirmation(for id: String, revision: String) -> some View {
+        if book.noticeHabitID == id, let notice = book.notice, book.message == nil,
+           book.snapshot?.revision == revision, current() == target {
+            HStack(alignment: .firstTextBaseline, spacing: 8) {
+                Image(systemName: "checkmark.circle").accessibilityHidden(true)
+                Text(verbatim: notice)
+                    .font(.callout)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .accessibilityIdentifier("habits.confirmation")
+                Button {
+                    guard book.snapshot?.revision == revision, current() == target else { return }
+                    book.dismissNotice()
+                } label: {
+                    Label("Dismiss confirmation", systemImage: "xmark.circle.fill").labelStyle(.iconOnly)
+                }
+                .fixedSize()
+                .buttonStyle(.plain)
+                .accessibilityIdentifier("habits.dismissConfirmation")
+            }
+            .foregroundStyle(.secondary)
         }
     }
 

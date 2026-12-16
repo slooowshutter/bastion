@@ -1,4 +1,5 @@
 import Foundation
+import os
 
 // The agent kinds the app knows (`BNAgentKind`, CONTRACTS-5.md 3.1 and 3.2):
 // one row each, so a new kind is one new row. A name the host's registry
@@ -25,6 +26,17 @@ public struct AgentKind: Equatable, Sendable {
 }
 
 public enum AgentKinds {
+    /// A pending Build it request must detect even byte-distinct, canonically equivalent arguments.
+    public static func launchFingerprint(_ agent: BNAgent) -> String? {
+        do {
+            return KeyProofs.fingerprint(try agent.serializedData())
+        } catch {
+            Logger(subsystem: "bastion", category: "agents")
+                .error("Could not encode the reviewed agent: \(String(reflecting: type(of: error)))")
+            return nil
+        }
+    }
+
     /// In the order of the menu of "+": the built-in entries first.
     public static let all: [AgentKind] = [
         AgentKind(

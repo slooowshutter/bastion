@@ -26,6 +26,13 @@ struct DataImage: Sendable {
                 || bytes.starts(with: "data:image/".utf8)
         }
 
+        var completeCell: Bool {
+            guard case .cell(let cell, let column, let expanded) = self else { return false }
+            let limit = expanded ? Limits.dataCellFullMaxBytes : Limits.dataCellMaxBytes
+            return !cell.isNull && !cell.cut && cell.bytes <= limit && cell.bytes == cell.text.utf8.count
+                && !column.name.isEmpty && !DataExport.isPrivate(column) && !ToolCallText.sensitive(column.name)
+        }
+
         func decode() -> DataImage? {
             switch self {
             case .redis(let key):
@@ -33,11 +40,8 @@ struct DataImage: Sendable {
                       key.hasTtlMs, key.ttlMs >= -1,
                       RedisKeyDetail.copyableName(key.request.key) != nil else { return nil }
                 return DataImage.decode(key.value)
-            case .cell(let cell, let column, let expanded):
-                let limit = expanded ? Limits.dataCellFullMaxBytes : Limits.dataCellMaxBytes
-                guard !cell.isNull, !cell.cut, cell.bytes <= limit,
-                      cell.bytes == cell.text.utf8.count, !column.name.isEmpty,
-                      !DataExport.isPrivate(column), !ToolCallText.sensitive(column.name) else { return nil }
+            case .cell(let cell, _, _):
+                guard completeCell else { return nil }
                 return DataImage.decode(Data(cell.text.utf8))
             }
         }
@@ -87,15 +91,17 @@ struct DataImage: Sendable {
 /// Only the selected value gets this control. The original source stays readable.
 struct DataImageButton: View {
     let source: DataImage.Source
+    var presentation: Binding<Bool>?
     @State private var requested: DataImage.Source?
 
     var body: some View {
         if source.candidate {
-            if requested == source {
-                DataImagePreview(source: source) { requested = nil }
+            let open = presentation ?? Binding(get: { requested == source }, set: { requested = $0 ? source : nil })
+            if open.wrappedValue {
+                DataImagePreview(source: source, close: { open.wrappedValue = false }, current: presentation)
                     .onDisappear { requested = nil }
             } else {
-                Button("View as Image", systemImage: "photo") { requested = source }
+                Button("View as Image", systemImage: "photo") { open.wrappedValue = true }
                     .accessibilityIdentifier("data.image.open")
             }
         }
@@ -105,6 +111,7 @@ struct DataImageButton: View {
 struct DataImagePreview: View {
     let source: DataImage.Source
     let close: () -> Void
+    var current: Binding<Bool>?
     @State private var loaded: DataImage?
     @State private var failed = false
     @State private var actual = false
@@ -154,7 +161,7 @@ struct DataImagePreview: View {
             actual = false
             let task = Task.detached(priority: .userInitiated) { [source] in source.decode() }
             let image = await withTaskCancellationHandler { await task.value } onCancel: { task.cancel() }
-            guard !Task.isCancelled else { return }
+            guard !Task.isCancelled, current?.wrappedValue != false else { return }
             loaded = image
             failed = image == nil
         }

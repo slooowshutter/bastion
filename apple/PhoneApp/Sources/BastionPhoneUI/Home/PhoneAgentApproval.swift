@@ -85,16 +85,9 @@ extension EnvironmentValues {
             let model = review.route.notifier.model
             if let chat = model.chat, chat.chatID == card.target.chat.chatID {
                 guard let waiting = chat.state.approvals.first?.request,
-                      Self.same(waiting, card.request) else { return false }
+                      NeedsYouApproval.same(waiting, card.request) else { return false }
             }
             return true
-        }
-
-        // Protobuf String equality alone can equate different UTF-8 byte sequences.
-        private static func same(_ lhs: BNApprovalRequested, _ rhs: BNApprovalRequested) -> Bool {
-            lhs == rhs && lhs.requestID.utf8.elementsEqual(rhs.requestID.utf8)
-                && lhs.inputJson.utf8.elementsEqual(rhs.inputJson.utf8)
-                && lhs.description_p.utf8.elementsEqual(rhs.description_p.utf8)
         }
 
         func read() async -> NeedsYouApproval? {
@@ -110,9 +103,9 @@ extension EnvironmentValues {
         }
 
         func answer(_ action: PhoneNotificationAction, card: NeedsYouApproval) async -> PhoneNotifyAnswerEnd? {
-            guard !submitted, let shown, Self.same(shown, card.request), matches(card) else { return nil }
+            guard !submitted, let shown, NeedsYouApproval.same(shown, card.request), matches(card) else { return nil }
             submitted = true
-            guard let fresh = await read(), Self.same(fresh.request, card.request),
+            guard let fresh = await read(), NeedsYouApproval.same(fresh.request, card.request),
                   fresh.command.utf8.elementsEqual(card.command.utf8),
                   let answer = PhoneNotificationText.answer(for: action, of: card.request) else { return nil }
             let ref = card.target.chat

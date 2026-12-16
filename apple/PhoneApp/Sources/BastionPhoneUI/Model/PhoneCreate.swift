@@ -56,8 +56,13 @@ extension PhoneModel {
         let chats = hosts.first { $0.id == recordID }?.work.chats(ofWorkspace: workspaceID) ?? []
         let selected = choice ?? defaultNewChatModel
         let agent = selected?.agent ?? chats.max { $0.createdMs < $1.createdMs }?.agent ?? ""
+        var effort = ""
+        if choice == nil, let source = newChatEfforts?.source,
+           source.route.recordID.utf8.elementsEqual(recordID.utf8), source.route.workspaceID.utf8.elementsEqual(workspaceID.utf8) {
+            effort = defaultNewChatEffort
+        }
         do {
-            let chat = try await connection.createChat(workspaceID: workspaceID, model: selected?.model ?? "", agent: agent)
+            let chat = try await connection.createChat(workspaceID: workspaceID, model: selected?.model ?? "", effort: effort, agent: agent)
             watchChat(chat.chatID, on: recordID)
         } catch {
             createLog.error("create_chat failed: \(String(describing: error), privacy: .public)")

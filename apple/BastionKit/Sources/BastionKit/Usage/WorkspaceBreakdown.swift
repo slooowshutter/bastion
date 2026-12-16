@@ -2,6 +2,14 @@ import Foundation
 
 /// One workspace report. A chart compares only the amounts the Mac returned.
 public struct WorkspaceBreakdown: Equatable, Sendable {
+    /// Grouped rows lack the duration presence flag provided for individual turns.
+    public static func groupedDuration(_ ms: UInt64, exact: Bool) -> String? {
+        guard ms != 0 else { return nil }
+        if ms < 1_000 { return AgentTurnChartState.duration(ms) }
+        let span = ChatRows.duration(ms)
+        return exact ? "\(span) (\(ms.formatted()) ms)" : span
+    }
+
     public enum Measure: String, CaseIterable, Sendable {
         case cost = "Cost"
         case tokens = "Tokens"
@@ -40,10 +48,11 @@ public struct WorkspaceBreakdown: Equatable, Sendable {
 
     /// The flattened row retains missing buckets but loses their reporting counts.
     public static func partialTokens(_ report: BNUsageReport) -> Bool {
-        report.rows.contains { row in
+        let coverage = UsageRowValue.validatedPriceCoverage(in: report)
+        return report.rows.enumerated().contains { index, row in
             let counts = [row.inputNew, row.cacheRead, row.cacheWrite, row.output, row.reasoning].map(\.reported)
-            let most = max(row.turns, counts.max() ?? 0)
-            return counts.contains { $0 < most }
+            let expected = coverage?[index].rows ?? max(row.turns, counts.max() ?? 0)
+            return counts.contains { $0 != expected }
         }
     }
 

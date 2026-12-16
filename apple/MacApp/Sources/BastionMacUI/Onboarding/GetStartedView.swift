@@ -71,6 +71,7 @@ public final class GetStartedView: NSView {
     private var expand: GSButton?
     private weak var currentAction: GSButton?
     private weak var sleepCard: GetStartedSleepCard?
+    private weak var machineDetailsCard: GetStartedMachineDetails?
     private weak var tailnetCard: GetStartedTailnetCard?
 
     public init() {
@@ -122,6 +123,11 @@ public final class GetStartedView: NSView {
 
     func updateSleep() {
         sleepCard?.show(owner?.sleepRow)
+        needsLayout = true
+    }
+
+    func updateMachineDetails() {
+        machineDetailsCard?.refresh()
         needsLayout = true
     }
 
@@ -378,6 +384,11 @@ public final class GetStartedView: NSView {
                 sleep.show(owner.sleepRow)
                 sleepCard = sleep
                 cards.append(sleep)
+                if machine.isReady {
+                    let details = GetStartedMachineDetails(machine, setup: owner)
+                    machineDetailsCard = details
+                    cards.append(details)
+                }
             }
         }
         let title = GSTitleWithTag(title: GetStartedText.otherTitle, tag: GetStartedText.otherTag)

@@ -24,6 +24,7 @@ extension PhoneRoot {
     /// Card A1803: `xFetch` reads X's addresses (the fixture's own pictures).
     static func ideasParts(
         model: PhoneModel, folder: PhoneFolder, shared: SharedFolder? = SharedFolder.standard(),
+        buildDefaults: UserDefaults = .standard,
         xFetch: @escaping @Sendable (URL) async throws -> Data = XStore.download
     ) -> (IdeasStore, VoiceTalk) {
         #if targetEnvironment(simulator)
@@ -32,7 +33,7 @@ extension PhoneRoot {
         #else
         let host = IdeasHost.firstRecord(of: model)
         #endif
-        let x = XStore(host: host, fetch: xFetch)
+        let x = XStore(host: host, fetch: xFetch, defaults: buildDefaults)
         x.selectHost(model.hosts.first?.id)
         let ideas = IdeasStore(file: PendingIdeasFile(folder: folder), host: host, inbox: shared?.inbox, x: x)
         ideas.takeShared()

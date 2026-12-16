@@ -36,6 +36,7 @@ struct PhoneModelSpendSource: Sendable {
     let current: @MainActor @Sendable () -> Bool
     let query: @Sendable (PhoneUsageRange) async throws -> BNUsageReport
     var compare: (@MainActor @Sendable (Request, ModelSpendChange.Request) async throws -> ModelSpendChange)?
+    var toolCalls: (@MainActor @Sendable (Request) async throws -> UInt64)?
 
     @MainActor static func live(_ model: PhoneModel, recordID: String) -> Self? {
         let identity: @MainActor () -> ID? = {
@@ -58,14 +59,23 @@ struct PhoneModelSpendSource: Sendable {
         }
         guard let owner = link(), owner.epoch != nil, owner.epoch == id.epoch,
               owner.source == id.machine else { return source }
+        let current: @MainActor @Sendable (Request) -> Bool = { visit in
+            !Task.isCancelled && visit.id == id && link() == owner && visit.contains(now: model.hostNow(of: recordID))
+        }
+        source.toolCalls = { visit in
+            let range = visit.range
+            guard visit.period == .today, range.tokensFromMs < range.toMs, current(visit) else { throw CancellationError() }
+            let count = try await connection.spendToolCalls(
+                interval: range.tokensFromMs..<range.toMs, offsetMinutes: range.offsetMinutes,
+                generation: owner.commandGeneration, expectedHostID: owner.source.hostID)
+            guard current(visit) else { throw CancellationError() }
+            return count
+        }
         source.compare = { visit, item in
-            let current: @MainActor () -> Bool = {
-                !Task.isCancelled && link() == owner && visit.contains(now: model.hostNow(of: recordID))
-            }
-            guard current(), visit.id == id, visit.comparison(item.shown) == item else { throw CancellationError() }
+            guard current(visit), visit.comparison(item.shown) == item else { throw CancellationError() }
             let result = try await connection.modelSpendChange(item, generation: owner.commandGeneration,
                                                                expectedHostID: owner.source.hostID)
-            guard current(), result.request == item else { throw CancellationError() }
+            guard current(visit), result.request == item else { throw CancellationError() }
             return result
         }
         return source
@@ -92,6 +102,7 @@ struct PhoneModelSpend: View {
     let source: PhoneModelSpendSource
     let request: PhoneModelSpendSource.Request
     @Binding var expanded: Bool
+    var footer: SpendFooter?
     @State private var response: Result<ModelSpend, PhoneCreateError>?
 
     var body: some View {
@@ -114,7 +125,7 @@ struct PhoneModelSpend: View {
             if expanded {
                 switch response {
                 case .success(let report):
-                    PhoneModelSpendRows(report: report, period: request.period, source: source, visit: request)
+                    PhoneModelSpendRows(report: report, period: request.period, source: source, visit: request, footer: footer)
                 case .failure(let error):
                     Text(verbatim: "Couldn’t load model costs. " + error.message)
                         .phoneFont(H.detailSize).foregroundStyle(C.del)
@@ -140,6 +151,7 @@ struct PhoneModelSpendRows: View {
     let period: PhoneUsagePeriod
     var source: PhoneModelSpendSource?
     var visit: PhoneModelSpendSource.Request?
+    var footer: SpendFooter?
     @Environment(\.timeZone) private var zone
     @Environment(\.scenePhase) private var phase
     @State private var selectedID: String?
@@ -198,6 +210,8 @@ struct PhoneModelSpendRows: View {
             } else if report.total != nil {
                 Text("Includes only prices reported by agents.")
             }
+            // Workspace tokens and tool calls cover all models.
+            if selectedID == nil, let footer { footer.foregroundStyle(C.accent) }
         }
         .phoneFont(H.detailSize)
         .foregroundStyle(C.soft)

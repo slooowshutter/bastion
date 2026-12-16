@@ -142,13 +142,13 @@ struct PhoneHomeValues: Equatable, Sendable {
 struct PhoneHomeActions {
     /// Talk: a talk with the voice agent starts, on the Ideas place that shows it; while one runs, it opens there.
     var talk: @MainActor () -> Void = {}
-    var openNeedsYou: @MainActor () -> Void = {}
+    var openNeedsYou: (@MainActor () -> Void)?
     /// Standalone workspaces. Live Home uses the same checked route as its chat buttons.
     var open: (@MainActor (PhoneDrawerRow) -> Void)?
     var openAgent: @MainActor (PhoneDrawerRow, String?) -> Bool = { _, _ in false }
     var openChief: (@MainActor (PhoneChiefAgents.Target) -> Bool)?
     var current: @MainActor (PhoneHomeNeedsChat) -> Bool = { _ in false }
-    var openMachines: @MainActor () -> Void = {}
+    var openMachines: (@MainActor () -> Void)?
     /// The button of a row of Ready to ship: its Ship sheet.
     var ship: @MainActor (PhoneDrawerRow) -> Void = { _ in }
     var reviewSources: [PhoneDrawerGroups] = []
@@ -182,8 +182,8 @@ struct PhoneHomeScreen: View {
     @State private var selectedAgent: PhoneAgentDetails.Target?
     @Environment(PhoneAgentControls.self) private var controls: PhoneAgentControls?
     @State private var showingActivity = false
-    private enum Library: Identifiable {
-        case memory, habits
+    private enum Library: String, CaseIterable, Identifiable {
+        case memory = "Memory", habits = "Habits", artifacts = "Artifacts"
         var id: Self { self }
     }
     @State private var library: Library?
@@ -195,6 +195,7 @@ struct PhoneHomeScreen: View {
 
     var body: some View {
         let details = controls?.details(in: values) ?? PhoneAgentDetails()
+        let clocks = PhoneModel.HostClock.activityClocks(in: actions.reviewSources) { memoryModel?.turnClock(on: $0) }
         let overview = PhoneHomeOverview(values, details: details, available: controls != nil && approvalSource != nil)
         let failures = PhoneHomeFailedStart.visible(in: values, details: details, controls: controls, available: available)
         VStack(spacing: 0) {
@@ -216,7 +217,7 @@ struct PhoneHomeScreen: View {
                     TimelineView(.everyMinute) { context in
                         // The timeline's minute boundary predates chats updated during this minute.
                         let now = Date()
-                        let cards = values.continuations(at: now)
+                        let cards = values.continuations(at: now, clocks: clocks)
                         let summary = values.summary(includingAgents: values.waiting == nil || overview.active == 0,
                                                      reviewSources: actions.reviewSources)
                         VStack(alignment: .leading, spacing: 0) {
@@ -256,7 +257,7 @@ struct PhoneHomeScreen: View {
                                 .padding(.top, H.sectionTop)
                             }
                             PhoneHomeWorkspaces(
-                                cards: cards, details: details, now: now, shown: shown, open: actions.openAgent,
+                                cards: cards, details: details, now: now, shown: shown, clocks: clocks, open: actions.openAgent,
                                 openWorkspace: { workspace in
                                     guard available, let live = controls?.details(in: values).current(workspace),
                                           actions.openAgent(live.row, nil) else {
@@ -265,6 +266,9 @@ struct PhoneHomeScreen: View {
                                     }
                                 }, interacted: actions.interacted, inspect: { inspect($0, workingOnly: false) })
                         }
+                    }
+                    if available, let machineHealth {
+                        PhoneHomeRunning(machines: values.machines, link: machineHealth.detailsLink)
                     }
                     PhoneHomePipelineCard(pipeline: PhoneHomePipeline(values))
                     if !values.shipping.isEmpty { section("Ready to ship", rows: values.shipping, shipping: true) }
@@ -286,7 +290,7 @@ struct PhoneHomeScreen: View {
                                     .padding(.top, H.sectionTop)
                             }
                             heading(actions.usageSource == nil ? "Recent activity" : "Last 24 hours")
-                            let activity = PhoneActivity(home: values, now: now)
+                            let activity = PhoneActivity(home: values, now: now, clocks: clocks)
                             PhoneActivityCard(activity: activity, toolHosts: hosts) {
                                 actions.interacted()
                                 showingActivity = true
@@ -320,6 +324,7 @@ struct PhoneHomeScreen: View {
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier("screen.home")
         .onChange(of: shown) { if !shown { library = nil } }
+        .onChange(of: phase) { if phase != .active && library == .artifacts { library = nil } }
         .onChange(of: tests != nil) { if tests == nil { leaveTests() } }
         .onDisappear { leaveTests() }
         .sheet(item: $library) { page in
@@ -331,6 +336,10 @@ struct PhoneHomeScreen: View {
                     PhoneHabitSheet(model: memoryModel, machines: values.machines, selectedID: usageMachine?.wrappedValue) {
                         shown && library == .habits
                     }
+                case .artifacts:
+                    PhoneHomeArtifacts(model: memoryModel, machines: values.machines, store: machineHealth) {
+                        shown && library == .artifacts && browser == nil && !showingActivity
+                    }
                 }
             }
         }
@@ -341,12 +350,13 @@ struct PhoneHomeScreen: View {
             // The count opens the list without replacing the inspector remembered by Agents.
             PhoneAgentsScreen(home: values, page: visit.page, selection: visit.workingOnly ? nil : $selectedAgent,
                               open: actions.openAgent, openChief: shown ? actions.openChief : nil,
-                              toolsModel: shown ? memoryModel : nil,
+                              toolsModel: shown ? memoryModel : nil, reviewSources: shown ? actions.reviewSources : [],
+                              clocks: shown ? clocks : [:],
                               filter: PhoneAgentsFilter(state: visit.workingOnly ? .working : nil))
         }
         .sheet(isPresented: $showingActivity) {
             TimelineView(.everyMinute) { _ in
-                PhoneActivityList(activity: PhoneActivity(home: values, now: Date()), open: actions.openAgent)
+                PhoneActivityList(activity: PhoneActivity(home: values, now: Date(), clocks: clocks), open: actions.openAgent)
             }
         }
     }
@@ -385,18 +395,41 @@ struct PhoneHomeScreen: View {
             }
             Spacer()
             ForEach(PhoneAgentsPage.allCases) { page in
-                Button(page.rawValue) {
+                Button {
                     actions.interacted()
                     browser = Browser(page: page)
+                } label: {
+                    Text(page.rawValue)
+                        .font(.subheadline.weight(.medium))
+                        .frame(minHeight: PhoneTheme.Metric.tap)
+                        .padding(.horizontal, 4)
+                        .contentShape(Rectangle())
                 }
-                    .font(.subheadline.weight(.medium))
-                    .frame(minHeight: PhoneTheme.Metric.tap)
-                    .padding(.horizontal, 4)
-                    .accessibilityIdentifier("home." + page.rawValue.lowercased())
+                .accessibilityIdentifier("home." + page.rawValue.lowercased())
             }
             if includingTalk { talkShortcut("home.talk.header") }
             PhoneCommandButton(id: "home.commands")
         }
+    }
+
+    var pageEntries: [PhoneHomePages.Entry] {
+        var entries: [PhoneHomePages.Entry] = []
+        if let open = actions.openNeedsYou {
+            entries.append(.init(id: "needsYou", title: "Needs you", open: open))
+        }
+        for page in PhoneAgentsPage.allCases {
+            entries.append(.init(id: page.rawValue.lowercased(), title: page.rawValue) { browser = Browser(page: page) })
+        }
+        if let open = actions.openMachines {
+            entries.append(.init(id: "machines", title: "Machines", open: open))
+        }
+        entries.append(.init(id: "activity", title: "Activity") { showingActivity = true })
+        if memoryModel != nil {
+            for page in Library.allCases {
+                entries.append(.init(id: page.rawValue.lowercased(), title: page.rawValue) { library = page })
+            }
+        }
+        return entries
     }
 
     @ViewBuilder private var dashboard: some View {
@@ -404,31 +437,41 @@ struct PhoneHomeScreen: View {
             .phoneFont(H.titleSize, .bold)
             .foregroundStyle(C.text)
             .accessibilityAddTraits(.isHeader)
+        let pages = PhoneHomePages(entries: pageEntries, owner: memoryModel.map(ObjectIdentifier.init), available: {
+            available && phase == .active && (testAnswers == nil || showTests())
+        }, interacted: actions.interacted)
+        let heading = ViewThatFits(in: .horizontal) {
+            HStack(spacing: H.gap) { title.fixedSize(); pages.fixedSize() }
+            VStack(alignment: .leading, spacing: 0) { title; pages }
+        }
         if memoryModel != nil {
-            let memory = libraryButton(.memory, "Memory", "book.closed", "home.memory")
-            let habits = libraryButton(.habits, "Habits", "calendar", "home.habits")
+            let memory = libraryButton(.memory, "book.closed", "home.memory")
+            let habits = libraryButton(.habits, "calendar", "home.habits")
+            let artifacts = libraryButton(.artifacts, "square.stack.3d.up", "home.artifacts")
+            let links = HStack(spacing: H.gap) { memory.fixedSize(); habits.fixedSize(); artifacts.fixedSize() }
             ViewThatFits(in: .horizontal) {
-                HStack { title.fixedSize(); Spacer(); memory.fixedSize(); habits.fixedSize() }
-                VStack(alignment: .leading) {
-                    title
+                HStack { title.fixedSize(); pages.fixedSize(); Spacer(); links }
+                VStack(alignment: .leading, spacing: 0) {
+                    heading
                     ViewThatFits(in: .horizontal) {
-                        HStack { memory.fixedSize(); habits.fixedSize() }
-                        VStack(alignment: .leading) { memory; habits }
+                        links
+                        links.labelStyle(.titleOnly)
+                        VStack(alignment: .leading, spacing: 0) { memory; habits; artifacts }
                     }
                 }
             }
         } else {
-            title
+            heading
         }
     }
 
-    private func libraryButton(_ page: Library, _ label: String, _ symbol: String, _ id: String) -> some View {
+    private func libraryButton(_ page: Library, _ symbol: String, _ id: String) -> some View {
         Button {
             guard available else { return }
             actions.interacted()
             library = page
         } label: {
-            Label(label, systemImage: symbol)
+            Label(page.rawValue, systemImage: symbol)
                 .font(.subheadline.weight(.medium))
                 .frame(minHeight: PhoneTheme.Metric.tap)
         }
@@ -439,7 +482,7 @@ struct PhoneHomeScreen: View {
     @ViewBuilder private func waitingChats(clear: Bool) -> some View {
         let visible = available
         if let waiting = values.waiting, waiting.total > 0 {
-            PhoneHomeNeedsHeader(count: waiting.total, counts: waiting.counts, open: actions.openNeedsYou)
+            PhoneHomeNeedsHeader(count: waiting.total, counts: waiting.counts, open: actions.openNeedsYou ?? {})
         } else if clear {
             Text("Nothing waits on you.")
                 .phoneFont(H.summarySize)
@@ -459,7 +502,7 @@ struct PhoneHomeScreen: View {
         }
         if let waiting = values.waiting, !waiting.items.isEmpty || waiting.more > 0 {
             PhoneHomeNeedsList(needs: waiting, expandInPlace: true, interacted: actions.interacted, tests: tests,
-                               open: actions.openNeedsYou)
+                               open: actions.openNeedsYou ?? {})
         }
     }
 
@@ -528,7 +571,7 @@ struct PhoneHomeScreen: View {
     }
 
     private var needs: some View {
-        Button(action: actions.openNeedsYou) {
+        Button(action: actions.openNeedsYou ?? {}) {
             HStack(spacing: H.gap) {
                 Image(systemName: "hand.raised.fill")
                     .phoneFont(18)
@@ -695,7 +738,7 @@ struct PhoneHomeScreen: View {
     private func machines(_ details: PhoneAgentDetails) -> some View {
         VStack(alignment: .leading, spacing: 0) {
             heading("Machines")
-            Button(action: actions.openMachines) {
+            Button(action: actions.openMachines ?? {}) {
                 VStack(spacing: 0) {
                     ForEach(values.machines) { row in
                         HStack(spacing: H.gap) {

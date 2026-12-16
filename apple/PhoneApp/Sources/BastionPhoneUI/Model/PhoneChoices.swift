@@ -1,3 +1,4 @@
+import CryptoKit
 import Foundation
 import BastionKit
 import os
@@ -9,6 +10,13 @@ import os
 // with it.
 
 private let pickLog = Logger(subsystem: "com.marclamy.bastion", category: "pick")
+
+extension NewChatModel {
+    func sameModel(as other: NewChatModel?) -> Bool {
+        guard let other else { return false }
+        return agent.utf8.elementsEqual(other.agent.utf8) && model.utf8.elementsEqual(other.model.utf8)
+    }
+}
 
 /// One entry of a menu: what `update_chat` takes, and its name for the owner.
 struct PhoneChoice: Equatable, Sendable, Identifiable {
@@ -43,7 +51,66 @@ struct PhoneChoices: Equatable, Sendable {
         let account: Data
     }
 
+    /// Entry lists describe all Claude models, but only Codex's own login and default model.
+    /// Other lists describe the exact chat that supplied them (CONTRACTS-5 §11).
+    struct EffortList: Equatable, Sendable {
+        let agent: BNAgent
+        let account: String
+        let chat: Source?
+        let models: Set<Data>
+        let efforts: [String]
+
+        init?(_ list: BNModelList, agent: BNAgent, account: String, chat: Source?) {
+            // An ACP list can describe the session before its requested model took effect.
+            guard agent.kind == .claude || agent.kind == .codex,
+                  !agent.hasModelProvider, !list.efforts.isEmpty, !agent.agentID.isEmpty else { return nil }
+            if let chat {
+                guard chat.agent == Data(agent.agentID.utf8), chat.account == Data(account.utf8) else { return nil }
+            } else if agent.kind != .claude {
+                guard agent.kind == .codex, account == AgentChoices.account(forNewChat: agent, accounts: []) else { return nil }
+            }
+            self.agent = agent
+            self.account = account
+            self.chat = chat
+            let ids = Dictionary(grouping: list.models, by: \.id).values.compactMap { group in
+                group.count == 1 ? Data(group[0].id.utf8) : nil
+            }
+            models = Set(ids)
+            efforts = list.efforts
+        }
+
+        func supports(_ choice: NewChatModel, accounts: [BNAgentAccount]) -> Bool {
+            guard AgentChoices.account(forNewChat: agent, accounts: accounts).utf8.elementsEqual(account.utf8)
+            else { return false }
+            // CreateChat lets the host skip full accounts. A Codex list only proves support for one login.
+            if agent.kind == .codex, accounts.contains(where: {
+                $0.agent == AgentKinds.id(.codex) && !$0.name.utf8.elementsEqual(account.utf8)
+            }) { return false }
+            let model = Data(choice.model.utf8)
+            return choice.agent.utf8.elementsEqual(agent.agentID.utf8)
+                && (model.isEmpty || models.contains(model))
+                && (agent.kind == .claude || model == (chat?.model ?? Data()))
+        }
+
+        /// Bind the preference to the verified pairing, model and login without saving account names.
+        func scope(for choice: NewChatModel, on machine: PhoneToolActivity.Identity) -> String {
+            let scope = [machine.recordID, machine.hostID, choice.agent, choice.model, account]
+                .map { Data($0.utf8).base64EncodedString() }.joined(separator: ".")
+            return Data(SHA256.hash(data: Data(scope.utf8))).base64EncodedString()
+        }
+
+        var options: [AgentChoice] {
+            let safe = efforts.filter { value in
+                !ToolCallText.sensitive(value) && !value.unicodeScalars.contains {
+                    $0.properties.generalCategory == .control || $0.properties.isBidiControl
+                }
+            }
+            return ModelChoices.efforts(safe, current: "")
+        }
+    }
+
     var source: Source?
+    var currentEffortList: EffortList?
     var models: [PhoneChoice] = []
     var efforts: [PhoneChoice] = []
     var newChatModels: [NewChatModel] = []
@@ -83,6 +150,40 @@ struct PhoneChoices: Equatable, Sendable {
 }
 
 extension PhoneModel {
+    func efforts(for choice: NewChatModel, from source: PhoneChoices.Source) -> [AgentChoice] {
+        supportedEfforts(for: choice, from: source)?.options ?? ModelChoices.efforts([], current: "")
+    }
+
+    func supportedEfforts(for choice: NewChatModel, from source: PhoneChoices.Source) -> PhoneChoices.EffortList? {
+        let route = source.route
+        guard let evidence = newChatEfforts, evidence.source == source,
+              chatRecordID == route.recordID, chat?.chatID == route.chatID, !chatCatchingUp,
+              choiceSource(route.chatID, on: route.recordID) == source,
+              let host = hosts.first(where: { $0.id == route.recordID }),
+              host.work.workspaces.count(where: { $0.workspaceID == route.workspaceID }) == 1,
+              let workspace = host.work.workspaces.first(where: { $0.workspaceID == route.workspaceID }),
+              host.work.projects.count(where: { $0.projectID == workspace.projectID }) == 1,
+              let project = host.work.projects.first(where: { $0.projectID == workspace.projectID }), !project.chief,
+              host.work.organizations.count(where: { $0.organizationID == project.organizationID }) == 1,
+              let org = host.work.organizations.first(where: { $0.organizationID == project.organizationID }),
+              let list = evidence.lists.first(where: { $0.supports(choice, accounts: org.accounts) }),
+              host.work.agents.filter({ $0.agentID == choice.agent }) == [list.agent]
+        else { return nil }
+        if let chat = list.chat {
+            guard choiceSource(chat.route.chatID, on: route.recordID) == chat,
+                  host.work.chats.first(where: { $0.chatID == chat.route.chatID })?.capabilities.contains("effort") == true
+            else { return nil }
+        }
+        if list.chat == nil || list.chat == source {
+            guard modelLists.isFresh(host: route.recordID, agent: choice.agent),
+                  let current = modelLists.list(host: route.recordID, agent: choice.agent),
+                  PhoneChoices.EffortList(current, agent: list.agent, account: list.account, chat: list.chat) == list,
+                  current.efforts.elementsEqual(list.efforts, by: { $0.utf8.elementsEqual($1.utf8) })
+            else { return nil }
+        }
+        return list
+    }
+
     func choiceSource(_ chatID: String, on recordID: String) -> PhoneChoices.Source? {
         guard !recordID.isEmpty, !chatID.isEmpty, hosts.count(where: { $0.id == recordID }) == 1,
               let host = hosts.first(where: { $0.id.utf8.elementsEqual(recordID.utf8) }),
@@ -104,6 +205,7 @@ extension PhoneModel {
     /// leave a notice alongside the available choices.
     func choices(ofChat chatID: String, on recordID: String) async throws -> PhoneChoices {
         let source = choiceSource(chatID, on: recordID)
+        if chatRecordID == recordID && chat?.chatID == chatID { newChatEfforts = nil }
         let registry = hosts.first(where: { $0.id == recordID })?.work.agents
         var result: PhoneChoices
         do { result = try await currentChoices(ofChat: chatID, on: recordID) }
@@ -120,6 +222,7 @@ extension PhoneModel {
         let project = host.work.projects.first { $0.projectID == workspace?.projectID }
         let accounts = host.work.organizations.first { $0.organizationID == project?.organizationID }?.accounts ?? []
         var lists: [String: BNModelList] = [:]
+        var effortLists: [PhoneChoices.EffortList] = []
         for agent in host.work.agents {
             do {
                 let account = AgentChoices.account(forNewChat: agent, accounts: accounts)
@@ -127,11 +230,22 @@ extension PhoneModel {
                 // Claude Code's own list, and Codex's before any chat of it. A Codex chat's own list comes
                 // first, as an older engine has no entry lists; an ACP entry lists its models only in a chat.
                 if agent.kind == .claude || (agent.kind == .codex && !agent.hasModelProvider && chat == nil) {
-                    lists[agent.agentID] = try await agentList(agent, on: recordID, connection: connection)
+                    let list = try await agentList(agent, on: recordID, connection: connection)
+                    lists[agent.agentID] = list
+                    if agent.kind == .claude || !chatModelLists.contains("\(recordID)/\(agent.agentID)"),
+                       let options = PhoneChoices.EffortList(list, agent: agent, account: account, chat: nil) {
+                        effortLists.append(options)
+                    }
                     continue
                 }
                 guard let chat else { continue }
-                lists[agent.agentID] = try await connection.listModels(chat.chatID)
+                let asked = choiceSource(chat.chatID, on: recordID)
+                let list = try await connection.listModels(chat.chatID)
+                lists[agent.agentID] = list
+                if let asked, asked.model == Data(chat.model.utf8), chat.capabilities.contains("effort"),
+                   let options = PhoneChoices.EffortList(list, agent: agent, account: account, chat: asked) {
+                    effortLists.append(options)
+                }
             } catch {
                 pickLog.error("new chat models failed: \(String(describing: error), privacy: .public)")
                 result.notices.append("\(AgentKinds.name(of: agent)): \(failure(error, on: recordID).message)")
@@ -141,6 +255,14 @@ extension PhoneModel {
               hosts.first(where: { $0.id == recordID })?.work.agents == host.work.agents
         else { throw PhoneCreateError.notConnected }
         result.source = source
+        // The current chat can be a different model from the first chat of its account.
+        if let current = result.currentEffortList,
+           !effortLists.contains(where: { $0.chat?.agent == source.agent && $0.chat?.model == source.model }) {
+            effortLists.append(current)
+        }
+        if !Task.isCancelled, chatRecordID == recordID, chat?.chatID == chatID {
+            newChatEfforts = (source, effortLists)
+        }
         result.newChatModels = NewChatModel.choices(agents: host.work.agents, lists: lists)
         result.describe(host.work.agents, lists: lists)
         return result
@@ -184,6 +306,7 @@ extension PhoneModel {
         if modelListsAsking[key] == asking { modelListsAsking[key] = nil }
         let list = try result.get()
         modelListsAsked.insert(key)
+        chatModelLists.remove(key)
         modelLists.remember(list, host: recordID, agent: agent.agentID)
         return list
     }
@@ -201,6 +324,7 @@ extension PhoneModel {
         do {
             list = try await connection.listModels(chatID)
             if let source, source == choiceSource(chatID, on: recordID) {
+                chatModelLists.insert("\(recordID)/\(id)")
                 modelLists.remember(list, host: recordID, agent: id)
             }
         } catch {
@@ -213,9 +337,13 @@ extension PhoneModel {
         }
         // As the Mac's pickers: "Default" first, so a chat on the agent's default shows its check.
         let efforts = chat.capabilities.contains("effort") ? ModelChoices.efforts(list.efforts, current: chat.effort) : []
-        return PhoneChoices(
+        var result = PhoneChoices(
             models: PhoneChoice.models(list, current: chat.model),
             efforts: efforts.map { PhoneChoice(id: $0.id, name: $0.name) })
+        if let source, !efforts.isEmpty, let agent = host.work.agents.first(where: { $0.agentID == id }), agent.kind != .claude {
+            result.currentEffortList = .init(list, agent: agent, account: chat.account, chat: source)
+        }
+        return result
     }
 
     /// A pick of a menu: `update_chat` with the model or the effort. Throws a

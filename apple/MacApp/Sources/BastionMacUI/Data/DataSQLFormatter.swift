@@ -38,6 +38,7 @@ struct DataSQLFormatter {
     private let text: [Unicode.Scalar]
     private let sqlite: Bool
     private var cursor = 0
+    private var terminator: Int?
 
     private struct Token {
         let range: Range<Int>
@@ -165,6 +166,11 @@ struct DataSQLFormatter {
         return ""
     }
 
+    private static let excludedFromReads: Set<String> = [
+        ";", "INSERT", "UPDATE", "DELETE", "MERGE", "INTO", "COPY", "LOCK", "SHARE",
+        "SET", "RESET", "EXPLAIN", "EXECUTE", "CALL", "DO", "CREATE", "ALTER", "DROP",
+    ]
+
     // Eligibility for the plan action, not authorization. The host still applies
     // both Postgres lexical modes and the read-only transaction to the query.
     static func explain(_ document: String, selection: NSRange) throws -> DataStatement {
@@ -184,10 +190,8 @@ struct DataSQLFormatter {
         var read = false
         var brackets: [String] = []
         for (index, token) in tokens.enumerated() {
+            guard !excludedFromReads.contains(token.key) else { throw Failure.unsupported }
             switch token.key {
-            case ";", "INSERT", "UPDATE", "DELETE", "MERGE", "INTO", "COPY", "LOCK", "SHARE",
-                 "SET", "RESET", "EXPLAIN", "EXECUTE", "CALL", "DO", "CREATE", "ALTER", "DROP":
-                throw Failure.unsupported
             case "(": brackets.append(")")
             case "[": brackets.append("]")
             case ")", "]": guard brackets.popLast() == token.key else { throw Failure.incomplete }
@@ -226,7 +230,7 @@ struct DataSQLFormatter {
             guard start >= bounds.lowerBound, cursor <= bounds.upperBound else { throw Failure.boundary }
             if let key { tokens.append(Token(range: start..<cursor, key: key)) }
         }
-        if tokens.last?.key == ";" { tokens.removeLast() }
+        if tokens.last?.key == ";" { terminator = tokens.removeLast().range.lowerBound }
         guard !tokens.isEmpty else { throw Failure.selection }
         if raw { return tokens }
         for i in tokens.indices {
@@ -356,6 +360,7 @@ struct DataSQLFormatter {
     struct Advice {
         let correction: DataSQLSuggestion.Edit?
         let choices: DataSQLCompletion.Choices?
+        let signature: DataSQLSignature?
     }
 
     static func advice(
@@ -372,12 +377,73 @@ struct DataSQLFormatter {
         var scanner = Self(text: Array(scalars), sqlite: kind == .sqlite)
         let tokens = try scanner.scan(start..<(start + statement.sql.unicodeScalars.count), raw: true)
         var choices: DataSQLCompletion.Choices?
+        var signature: DataSQLSignature?
         if complete, selection.length == 0, let cursor = Range(selection, in: document)?.lowerBound {
-            choices = scanner.completion(tokens, caret: scalars.distance(from: scalars.startIndex, to: cursor),
+            let caret = scalars.distance(from: scalars.startIndex, to: cursor)
+            choices = scanner.completion(tokens, caret: caret,
                                          location: selection.location, explicit: explicit, index: catalog.completions)
+            if catalog.kind == kind { signature = scanner.signature(tokens, caret: caret) }
         }
         let edit = choices == nil ? scanner.correction(tokens, document: document, selection: selection, catalog: catalog) : nil
-        return Advice(correction: edit, choices: choices)
+        return Advice(correction: edit, choices: choices, signature: signature)
+    }
+
+    // A bare name following a relation can introduce an alias's column list.
+    private static let callPrefixes: Set<String> = [
+        "SELECT", "VALUES", "ALL", "DISTINCT", "FROM", "JOIN", "LATERAL", "ON", "WHERE", "BY", "HAVING",
+        "AND", "OR", "NOT", "WHEN", "THEN", "ELSE", "CASE", "BETWEEN", "LIKE", "ILIKE", "LIMIT", "OFFSET",
+        "(", "[", ",", "=", ">", "<", "+", "-", "*", "/", "%", "^", "|", "&", "~", "#"
+    ]
+
+    private func signature(_ tokens: [Token], caret: Int) -> DataSQLSignature? {
+        guard let first = tokens.first, ["SELECT", "VALUES", "WITH"].contains(first.key),
+              caret <= (terminator ?? text.count) else { return nil }
+        typealias Frame = (close: String, name: String, argument: Int)
+        var stack: [Frame] = []
+        var atCaret: [Frame]?
+        var next = tokens.endIndex
+        var readDepth: Int?
+        for (index, token) in tokens.enumerated() {
+            guard !Self.excludedFromReads.contains(token.key) else { return nil }
+            // Validate the suffix too, but count only commas that the caret has passed.
+            if atCaret == nil, token.range.upperBound > caret {
+                atCaret = stack
+                next = index
+            }
+            switch token.key {
+            case "SELECT", "VALUES":
+                if readDepth == nil { readDepth = stack.count }
+            case "(":
+                let bare = readDepth != nil && index >= 2 && Self.callPrefixes.contains(tokens[index - 2].key)
+                stack.append((")", bare ? tokens[index - 1].key : "", 0))
+            case "[":
+                stack.append(("]", "", 0))
+            case ")", "]":
+                guard stack.popLast()?.close == token.key else { return nil }
+                if let depth = readDepth, stack.count < depth { readDepth = nil }
+            case ",":
+                if !stack.isEmpty { stack[stack.count - 1].argument += 1 }
+            default: break
+            }
+        }
+        let frames = atCaret ?? stack
+        for i in frames.indices.reversed() where !frames[i].name.isEmpty {
+            let frame = frames[i]
+            if let result = DataSQLSignature(frame.name, sqlite: sqlite, argument: frame.argument,
+                                             emptySlot: i == frames.indices.last && emptyArgument(tokens, before: next, caret: caret)) {
+                return result
+            }
+        }
+        return nil
+    }
+
+    // Token gaps can contain comments. Only offer to insert into plain whitespace.
+    private func emptyArgument(_ tokens: [Token], before next: Int, caret: Int) -> Bool {
+        guard next > 0, ["(", ","].contains(tokens[next - 1].key),
+              next == tokens.count || [")", ","].contains(tokens[next].key) else { return false }
+        let start = tokens[next - 1].range.upperBound
+        let end = next == tokens.count ? (terminator ?? text.count) : tokens[next].range.lowerBound
+        return start <= caret && caret <= end && text[start..<end].allSatisfy { $0.isASCII && $0.properties.isWhitespace }
     }
 
     /// One conservative SELECT. The caret must end a bare prefix or be

@@ -13,6 +13,45 @@ extension BNStartBuild {
     }
 }
 
+/// The menus hide duplicate agents and non-Git projects. Check the original rows too.
+struct BuildReview: Equatable, Sendable {
+    private let projects: [BNProject]
+    private let agents: [BNAgent]
+    let machine: PhoneMachineLink.ID?
+
+    init(_ work: WorkState, machine: PhoneMachineLink.ID?) {
+        projects = work.projects
+        agents = work.agents
+        self.machine = machine
+    }
+
+    struct Destination: Equatable, Sendable {
+        let machine: PhoneMachineLink.ID?
+        fileprivate let project, name, organization, origin: Data
+        fileprivate let created: UInt64
+        fileprivate let launch: String?
+    }
+
+    func destination(project id: String, agent: String) -> Destination? {
+        let matches = projects.filter { $0.projectID == id }
+        guard !id.isEmpty, matches.count == 1, let project = matches.first,
+              project.projectID.utf8.elementsEqual(id.utf8), project.kind == .git, !project.chief else { return nil }
+        let launch: String?
+        if agent.isEmpty {
+            guard agents.isEmpty else { return nil }
+            launch = nil
+        } else {
+            let records = agents.filter { $0.agentID == agent }
+            guard records.count == 1, let selected = records.first, selected.agentID.utf8.elementsEqual(agent.utf8) else { return nil }
+            guard let fingerprint = AgentKinds.launchFingerprint(selected) else { return nil }
+            launch = fingerprint
+        }
+        return Destination(machine: machine, project: Data(id.utf8), name: Data(project.name.utf8),
+                           organization: Data(project.organizationID.utf8), origin: Data(project.originURL.utf8),
+                           created: project.createdMs, launch: launch)
+    }
+}
+
 /// A failed ask is immutable. Its new workspace is a separate ask, even
 /// when the first build got far enough to leave files on the host.
 struct AskRetryDraft: Identifiable, Sendable {
@@ -22,8 +61,7 @@ struct AskRetryDraft: Identifiable, Sendable {
     let failed: BNAsk
     let source: BuildItSource
     let choices: BuildItChoices
-    private let projects: [BNProject]
-    private let agents: [BNAgent]
+    private let review: BuildReview
     var id: String { failed.askID }
 
     init?(_ ask: BNAsk, owner: Int, choices: BuildItChoices, version: Int = 0, machine: PhoneMachineLink.ID? = nil,
@@ -32,8 +70,7 @@ struct AskRetryDraft: Identifiable, Sendable {
         self.owner = owner
         self.version = version
         self.machine = machine
-        projects = work.projects
-        agents = work.agents
+        review = BuildReview(work, machine: machine)
         failed = ask
         switch ask.door {
         case "idea":
@@ -53,20 +90,9 @@ struct AskRetryDraft: Identifiable, Sendable {
         self.choices = picked
     }
 
-    // The menu hides duplicate agents and non-git projects. Check the original rows too.
-    func accepts(_ start: BNStartBuild, in work: WorkState) -> Bool {
-        guard BuildItSheet.canStart(choices, project: start.projectID, agent: start.agent) else { return false }
-        let before = projects.filter { $0.projectID == start.projectID }
-        let now = work.projects.filter { $0.projectID == start.projectID }
-        guard before.count == 1, now.count == 1, let project = before.first, let current = now.first,
-              project.createdMs == current.createdMs, project.name.utf8.elementsEqual(current.name.utf8),
-              project.organizationID.utf8.elementsEqual(current.organizationID.utf8),
-              project.originURL.utf8.elementsEqual(current.originURL.utf8) else { return false }
-        if start.agent.isEmpty { return agents.isEmpty && work.agents.isEmpty }
-        let reviewed = agents.filter { $0.agentID == start.agent }
-        let selected = work.agents.filter { $0.agentID == start.agent }
-        guard reviewed.count == 1, selected == reviewed, let agent = reviewed.first, let currentAgent = selected.first else { return false }
-        return agent.name.utf8.elementsEqual(currentAgent.name.utf8)
+    func destination(_ start: BNStartBuild) -> BuildReview.Destination? {
+        guard BuildItSheet.canStart(choices, project: start.projectID, agent: start.agent) else { return nil }
+        return review.destination(project: start.projectID, agent: start.agent)
     }
 }
 

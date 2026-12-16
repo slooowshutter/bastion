@@ -7,6 +7,7 @@ struct DataExplainPlan: Identifiable {
     let id = UUID()
     private(set) var steps: [Step] = []
     private(set) var planning: String?
+    private(set) var planningBuffers: String?
     private(set) var execution: String?
     private(set) var slowest: Int?
     private(set) var longest: Double?
@@ -49,6 +50,7 @@ struct DataExplainPlan: Identifiable {
               result.rows.count <= Limits.dataQueryRowsMax, read(result.rows) else {
             steps = []
             planning = nil
+            planningBuffers = nil
             execution = nil
             fallback = "Plan details unavailable. Showing the original result."
             return
@@ -61,24 +63,59 @@ struct DataExplainPlan: Identifiable {
         }
     }
 
+    /// PostgreSQL omits unused counters. Only advance through the known fields
+    /// so duplicates and out-of-order sections keep the original text view.
+    private static func bufferCounts(_ line: String) -> String? {
+        let prefix = "Buffers: "
+        guard line.hasPrefix(prefix) else { return nil }
+        let counts = String(line.dropFirst(prefix.count))
+        var groups: ArraySlice<Substring> = ["shared", "local", "temp"]
+        for group in counts.components(separatedBy: ", ") {
+            let fields = group.split(separator: " ", omittingEmptySubsequences: false)
+            guard fields.count > 1, let name = fields.first, let index = groups.firstIndex(of: name) else { return nil }
+            groups = groups[(index + 1)...]
+            var keys: ArraySlice<Substring> = name == "temp" ? ["read", "written"] : ["hit", "read", "dirtied", "written"]
+            for field in fields.dropFirst() {
+                let pair = field.split(separator: "=", omittingEmptySubsequences: false)
+                guard pair.count == 2, let key = keys.firstIndex(of: pair[0]),
+                      let value = UInt64(pair[1]), String(value) == pair[1] else { return nil }
+                keys = keys[(key + 1)...]
+            }
+        }
+        return counts
+    }
+
     private mutating func read(_ rows: [BNDataRow]) -> Bool {
         var levels: [(indent: Int, index: Int)] = []
+        var awaitingBuffers = false
         for row in rows {
             guard row.cells.count == 1, let cell = row.cells.first, !cell.isNull, !cell.text.isEmpty,
                   cell.text.utf8.count <= Limits.dataCellMaxBytes, execution == nil else { return false }
             let indent = cell.text.prefix(while: { $0 == " " }).count
             let line = String(cell.text.dropFirst(indent))
+            if awaitingBuffers {
+                guard indent > 0, let counts = Self.bufferCounts(line) else { return false }
+                planningBuffers = counts
+                awaitingBuffers = false
+                continue
+            }
             if let time = line.wholeMatch(of: /(Planning|Execution) Time: ([0-9]+(?:\.[0-9]+)?) ms/) {
                 guard !steps.isEmpty, indent == 0, Double(time.2)?.isFinite == true else { return false }
                 if time.1 == "Planning" {
                     guard planning == nil else { return false }
                     planning = String(time.2)
                 } else {
+                    guard planningBuffers == nil || planning != nil else { return false }
                     execution = String(time.2)
                 }
                 continue
             }
-            guard planning == nil else { return false }
+            guard planning == nil, planningBuffers == nil else { return false }
+            if line.hasPrefix("Planning:") {
+                guard !steps.isEmpty, indent == 0, line == "Planning:" else { return false }
+                awaitingBuffers = true
+                continue
+            }
             if let boundary = line.range(of: "  (cost=", options: .backwards) {
                 guard (steps.isEmpty ? indent == 0 && !line.hasPrefix("->") : indent > 0 && line.hasPrefix("->")),
                       let metric = line[boundary.upperBound...].wholeMatch(of: /[0-9]+\.[0-9]+\.\.[0-9]+\.[0-9]+ rows=([0-9]+) width=[0-9]+\) (.+)/),

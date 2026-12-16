@@ -51,7 +51,9 @@ struct PhoneAgentElapsed: View {
 struct PhoneAgentContext: View {
     let agent: PhoneAgentDetails.Agent
     let model: String?
+    var access: PhoneToolAccess.Source?
     var openProject: (@MainActor () -> Void)?
+    @Environment(\.phoneAgentApproval) private var approvalRoute
 
     var body: some View {
         VStack(alignment: .leading, spacing: PhoneTheme.Workspaces.rowLineGap) {
@@ -64,8 +66,13 @@ struct PhoneAgentContext: View {
             field("State", agent.state).accessibilityIdentifier("inspect.state")
             if let outcome = agent.lastTurn?.outcomeLine {
                 field("Last turn", outcome).accessibilityIdentifier("inspect.lastTurn")
+                if let access, let approvalRoute, let changes = agent.workspaceChanges(access, route: approvalRoute) {
+                    field("Workspace changes", changes).accessibilityIdentifier("inspect.workspaceChanges")
+                }
             }
             if let start = agent.turnStarted {
+                field("Turn started", start.formatted(date: .abbreviated, time: .shortened))
+                    .accessibilityIdentifier("inspect.started")
                 PhoneAgentElapsed(start: start).accessibilityIdentifier("inspect.elapsed")
             }
             Divider()
@@ -120,6 +127,7 @@ struct PhoneAgentDetailView: View {
     let family: PhoneAgentFamily?
     let access: PhoneToolAccess.Source?
     var openProject: (@MainActor () -> Void)?
+    var openProjectTools: (@MainActor () -> Void)?
     let inspect: @MainActor (PhoneAgentDetails.Agent) -> Void
     let open: @MainActor () -> Void
     @Environment(PhoneAgentControls.self) private var controls: PhoneAgentControls?
@@ -146,6 +154,24 @@ struct PhoneAgentDetailView: View {
             if showing == nil || showing != access?.id { information }
         }
         .navigationTitle("Agent details")
+        .toolbar {
+            if let openProject, let openProjectTools, showing == nil {
+                ToolbarItem(placement: .primaryAction) {
+                    Menu {
+                        Button("Open project", action: openProject)
+                        Button(action: openProjectTools) {
+                            Label("Tools on \(agent.machine)", systemImage: "wrench.and.screwdriver")
+                        }
+                        .accessibilityHint("Shows this Mac’s server status without changing access")
+                        .accessibilityIdentifier("inspect.project.tools")
+                    } label: {
+                        Label("Project actions", systemImage: "ellipsis.circle")
+                    }
+                    .accessibilityValue(Text(verbatim: agent.project))
+                    .accessibilityIdentifier("inspect.project.actions")
+                }
+            }
+        }
         #if os(iOS)
         .navigationBarTitleDisplayMode(.inline)
         #endif
@@ -157,7 +183,7 @@ struct PhoneAgentDetailView: View {
         let children = team.filter { $0.target.parent == agent.target.chat }
         return List {
             Section {
-                PhoneAgentContext(agent: agent, model: controls?.modelLabel(agent), openProject: openProject)
+                PhoneAgentContext(agent: agent, model: controls?.modelLabel(agent), access: access, openProject: openProject)
                 if agent.approvals == 1, let approvalRoute, let access,
                    let review = PhoneAgentApproval(approvalRoute, access: access), review.id.agent.target == agent.target {
                     PhoneAgentApprovalButton(review: review)
@@ -192,7 +218,7 @@ struct PhoneAgentDetailView: View {
                 Section { PhoneAgentTurns(source: source).id(source.agent) }
                 if let target = source.recentTarget() {
                     Section {
-                        PhoneAgentRecentCalls(source: source, target: target, showsReply: true)
+                        PhoneAgentRecentCalls(source: source, target: target, inAgentDetails: true)
                             .id(family?.members.map(\.target))
                     }
                 }

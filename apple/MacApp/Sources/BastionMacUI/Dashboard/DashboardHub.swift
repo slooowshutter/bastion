@@ -81,6 +81,8 @@ final class DashboardHub {
         let organization: String
         let created: UInt64
         let visit: UUID
+        let overview: UUID
+        let placement: UUID
     }
 
     struct Server: Identifiable {
@@ -89,6 +91,11 @@ final class DashboardHub {
         let state: BNMcpServerState
         let expired: Bool
         let review: (@MainActor () -> Void)?
+
+        var status: (word: String, tone: DashboardToolsTone) {
+            let label = DashboardToolsWords.state(state)
+            return (expired ? "Login expired" : label.word, label.tone)
+        }
     }
 
     func watchProject(_ id: AgentsProject.ID?, visit: UUID) {
@@ -98,30 +105,45 @@ final class DashboardHub {
     }
 
     private func projectMac() -> ProjectMac? {
-        guard let (key, visit) = project, let owner, owner.page == .overview, owner.layout() == .notion,
-              owner.owner?.chief.isOn != true, owner.titleProject == nil || owner.titleProject == key,
+        guard let (key, visit) = project, let owner, owner.offersProjectTools,
+              let board = owner.owner?.dashboard, owner.titleProject == nil || owner.titleProject == key,
               let target = verified(key.hostID), let work = app?.hosts[key.hostID]?.work,
               AgentsProject.ordered(source?.hosts() ?? []).contains(where: { $0.id == key }),
               let record = work.projects.first(where: { $0.projectID.utf8.elementsEqual(key.projectID.utf8) }),
               !record.chief else { return nil }
-        return ProjectMac(target: target, organization: record.organizationID, created: record.createdMs, visit: visit)
+        return ProjectMac(target: target, organization: record.organizationID, created: record.createdMs,
+                          visit: visit, overview: owner.overviewVisit, placement: board.placement)
+    }
+
+    private var canReviewProjectTools: Bool {
+        guard let owner, !owner.needsYou.windowHidden, !owner.needsYou.cover.covered,
+              let window = owner.owner, !window.root.hasSheet, !window.palette.isOpen, window.window?.attachedSheet == nil,
+              let board = window.dashboard, board.allowsPresentationAction, board.presentationWindow != nil,
+              !board.view.isHiddenOrHasHiddenAncestor else { return false }
+        return true
     }
 
     func report(_ key: AgentsProject.ID, visit: UUID) -> [Server]? {
         guard project?.key == key, let captured, captured.visit == visit, captured == projectMac(),
-              servers == app?.hosts[key.hostID]?.tools.servers else { return nil }
+              servers == app?.hosts[key.hostID]?.tools.servers,
+              servers.allSatisfy({ matching($0, on: key.hostID) == $0 }) else { return nil }
+        return Self.projectServers(servers) { name in
+            guard eligible(name, on: key.hostID) != nil else { return nil }
+            return { [weak self, version] in self?.review(name, key: key, visit: visit, version: version) }
+        }
+    }
+
+    /// The agent detail needs only the public status. Only Projects can supply a recovery route.
+    static func projectServers(_ servers: [BNMcpServer], review: (String) -> (@MainActor () -> Void)? = { _ in nil }) -> [Server]? {
+        var ids = Set<String>(), names = Set<String>()
         var rows: [Server] = []
         for server in servers {
             let name = server.name
             guard BastionID.isValid(server.serverID), McpServerForm.isServerName(name),
-                  matching(server, on: key.hostID) == server else { return nil }
-            var review: (@MainActor () -> Void)?
-            if eligible(name, on: key.hostID) != nil {
-                review = { [weak self, version] in self?.review(name, key: key, visit: visit, version: version) }
-            }
+                  ids.insert(server.serverID).inserted, names.insert(name).inserted else { return nil }
             rows.append(Server(id: server.serverID, name: name, state: server.state,
                                expired: server.state == .needsLogin && server.error == "The login expired. Log in again.",
-                               review: review))
+                               review: review(name)))
         }
         return rows.sorted { $0.name < $1.name }
     }
@@ -162,9 +184,7 @@ final class DashboardHub {
     func reviewAccess(_ item: HomeProjectSummary, visit: UUID) -> (@MainActor () -> Void)? {
         guard let target = access(item, visit: visit), let ref = item.organizationKey else { return nil }
         return { [weak self, version] in
-            guard let self, self.version == version, let app = self.app, let owner = self.owner, owner.allowsDashboardAction,
-                  let window = owner.owner, !owner.needsYou.windowHidden, !owner.needsYou.cover.covered,
-                  !window.root.hasSheet, window.window?.attachedSheet == nil, !window.palette.isOpen,
+            guard let self, self.version == version, let app = self.app, self.canReviewProjectTools,
                   self.access(item, visit: visit) == target else { return }
             app.work.send(OrganizationSettingsAction.choose(ref))
             guard app.work.settingsOrganization == ref, self.settingsApp() === app else { return }
@@ -172,9 +192,24 @@ final class DashboardHub {
         }
     }
 
+    func setupServers(_ item: HomeProjectSummary, visit: UUID) -> (@MainActor () -> Void)? {
+        guard servers.isEmpty, let target = access(item, visit: visit),
+              let owner, let work = NeedsYouWork.of(owner),
+              let window = owner.owner?.dashboard?.presentationWindow else { return nil }
+        return { [weak self, weak owner, weak work, weak window, version] in
+            guard let self, self.version == version, self.canReviewProjectTools,
+                  let owner, self.owner === owner, let work, NeedsYouWork.of(owner) === work,
+                  let board = owner.owner?.dashboard, board.model === owner, board.canOpenWindow,
+                  let window, board.presentationWindow === window,
+                  !board.view.visibleRect.isEmpty, !PageCover.isCovered(board.view, in: board.view.visibleRect),
+                  self.servers.isEmpty, self.access(item, visit: visit) == target,
+                  self.app?.chat.part5.openAgentsPage != nil else { return }
+            self.source?.openServers(item.id.hostID)
+        }
+    }
+
     private func review(_ name: String, key: AgentsProject.ID, visit: UUID, version: UUID) {
-        guard self.version == version, let owner, let source, let captured,
-              !owner.needsYou.windowHidden, !owner.needsYou.cover.covered, owner.owner?.window?.attachedSheet == nil,
+        guard self.version == version, let owner, let source, let captured, canReviewProjectTools,
               report(key, visit: visit) != nil, let server = eligible(name, on: key.hostID) else { return }
         reveal = (captured.target, server)
         source.chosenHost = key.hostID

@@ -111,6 +111,13 @@ struct DataExplainView: View {
                         Spacer()
                         navigation(reader)
                     }
+                    if let buffers = plan.planningBuffers {
+                        Text(verbatim: "Planning buffers · " + buffers)
+                            .foregroundStyle(DataLook.soft)
+                            .monospacedDigit()
+                            .fixedSize(horizontal: false, vertical: true)
+                            .accessibilityIdentifier("data.explain.planningBuffers")
+                    }
                     Text("Step times include child steps. Bars compare time across all loops.")
                         .foregroundStyle(DataLook.soft)
                     list(reader)

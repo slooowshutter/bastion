@@ -140,6 +140,13 @@ struct IdeasFilterRequest: Equatable, Sendable {
     func next(_ filter: IdeasFilter, page: IdeasPage = .ideas) -> IdeasFilterRequest {
         IdeasFilterRequest(count: count + 1, filter: filter, page: page)
     }
+
+    /// A rail shortcut names its page. The drawer keeps the current page
+    /// unless it is taking the owner back from X Bookmarks.
+    func openingIdeas(showingBookmarks: Bool, page: IdeasPage? = nil) -> Self {
+        guard showingBookmarks || page != nil else { return self }
+        return next(.all, page: page ?? .ideas)
+    }
 }
 
 /// What the Ideas tab shows.
@@ -309,6 +316,7 @@ struct IdeasScreen: View {
     @State private var moved = false
     @State private var page: IdeasPage
     @State private var filter: IdeasFilter
+    @Binding private var showingBookmarks: Bool
     @State private var search = ""
     @State private var building: IdeaBuildPresentation?
     @State private var retrying: AskRetryDraft?
@@ -323,7 +331,8 @@ struct IdeasScreen: View {
     @Environment(\.phoneBuildReceipt) private var receipt
     @Environment(\.openURL) private var openURL
 
-    init(values: IdeasValues, actions: IdeasActions = .none, draft: String = "") {
+    init(values: IdeasValues, actions: IdeasActions = .none, draft: String = "", showingBookmarks: Binding<Bool> = .constant(false)) {
+        _showingBookmarks = showingBookmarks
         self.values = values
         self.actions = actions
         _draft = State(initialValue: draft)
@@ -434,6 +443,8 @@ struct IdeasScreen: View {
             retrying = nil
             started = nil
         }
+        // A local selection changes the drawer highlight without issuing a new filter request.
+        .onChange(of: page == .ideas && filter == .x, initial: true) { _, visible in showingBookmarks = visible }
         .onChange(of: filter) { started = nil; clearSwipe() }
         .onChange(of: search) { started = nil; clearSwipe() }
         .onChange(of: building?.id) { if building != nil { started = nil } }

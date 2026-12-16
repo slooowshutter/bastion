@@ -9,6 +9,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     prost_build::Config::new()
         .skip_debug([
             "bastion.v1.SetMcpSecret",
+            "bastion.v1.McpHeaderKey",
             "bastion.v1.McpHeaderValue",
             "bastion.v1.McpHeaderTarget",
             "bastion.v1.SetVaultKey",

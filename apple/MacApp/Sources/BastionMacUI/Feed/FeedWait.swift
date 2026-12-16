@@ -14,11 +14,8 @@ struct FeedWait: Equatable {
     private let turnID: String
     private let proof: String
 
-    init?(target: DashboardAgentTarget, held: ChatState, record: BNChat, visit: UUID, now: Date) {
-        guard target.matches(record), target.matches(held.chat), record.state != .limitWait,
-              held.lastSeq > 0, held.lastSeq >= record.lastSeq, held.lastSeq >= held.chat.lastSeq,
-              held.sessionState == .requiresAction || held.sessionState == .running,
-              let first = held.approvals.first, !first.id.isEmpty, !first.itemID.isEmpty,
+    static func pending(in held: ChatState) -> (first: ChatApproval, entry: ChatEntry, item: BNItem)? {
+        guard let first = held.approvals.first, !first.id.isEmpty, !first.itemID.isEmpty,
               first.id.utf8.elementsEqual(first.request.requestID.utf8),
               held.approvals.count(where: { $0.id == first.id || $0.itemID == first.itemID }) == 1 else { return nil }
 
@@ -44,6 +41,14 @@ struct FeedWait: Equatable {
               case .item(let item) = entry.body, item.itemID.utf8.elementsEqual(first.itemID.utf8),
               item.kind == .toolCall, !item.redacted,
               item.status == .awaitingApproval || item.status == .pending || item.status == .running else { return nil }
+        return (first, entry, item)
+    }
+
+    init?(target: DashboardAgentTarget, held: ChatState, record: BNChat, visit: UUID, now: Date) {
+        guard target.matches(record), target.matches(held.chat), record.state != .limitWait,
+              held.lastSeq > 0, held.lastSeq >= record.lastSeq, held.lastSeq >= held.chat.lastSeq,
+              held.sessionState == .requiresAction || held.sessionState == .running,
+              let (first, entry, item) = Self.pending(in: held) else { return nil }
         word = switch item.toolKind {
         case .read: "Read a file"
         case .edit: "Edit a file"

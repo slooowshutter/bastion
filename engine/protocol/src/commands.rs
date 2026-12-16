@@ -332,6 +332,7 @@ impl Body {
             Body::ReadTurnPreview(_) => v2("read_turn_preview").beside().app_only(),
             Body::ReadRecentTools(_) => v2("read_recent_tools").beside().app_only(),
             Body::ReadChatPreview(_) => v2("read_chat_preview").beside().app_only(),
+            Body::ReadRecentTurns(_) => v2("read_recent_turns").beside().app_only(),
             Body::ReadWorkspaceArtifact(_) => v2("read_workspace_artifact").beside().app_only(),
             Body::ListSavedArtifacts(_) => v2("list_saved_artifacts").beside().app_only(),
             Body::ReadSavedArtifact(_) => v2("read_saved_artifact").beside().app_only(),

@@ -179,7 +179,8 @@ async fn live(setup: &EarsSetup, keys: &Keys, listening: pb::TalkReset, input: T
         Err(error) => {
             tracing::warn!(%error, "the ears of a dictation did not open");
             let line = match error.status {
-                Some(401 | 403) => "Azure Speech refused its key.",
+                Some(401 | 403) if keys.is_single() => "Azure Speech refused its key.",
+                Some(status) if crate::vault::key_refused(status) => crate::voice_local::INPUT_REFUSED,
                 _ => "Azure Speech could not be reached.",
             };
             return End::Refused(EngineError::new(ErrorCode::ToolFailed, line));
@@ -472,6 +473,51 @@ mod tests {
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
     use tokio::net::{TcpListener, TcpStream};
     use tokio::sync::{mpsc, oneshot};
+
+    #[tokio::test]
+    async fn e4358_dictation_reports_exhausted_keys_before_listening() -> Result<(), Box<dyn std::error::Error>> {
+        use crate::voice_providers::requests::e3508::{Reply, pair, serve};
+        use bastion_protocol::ids::new_id;
+
+        let (first, backup) = (new_id(), new_id());
+        let run = async |url: String, keys: Keys| {
+            let setup = EarsSetup {
+                site: SpeechSite {
+                    stt: url.replacen("http:", "ws:", 1),
+                    tts: url,
+                    loopback: true,
+                },
+                key: SpeechKey {
+                    key: first.clone(),
+                    region: String::new(),
+                },
+                languages: vec!["en-US".into()],
+            };
+            let (_mic, mic) = mpsc::channel(bastion_core::limits::TALK_AUDIO_QUEUE);
+            let (_cancel, let_go) = oneshot::channel();
+            let (phone, _events) = talk_channel();
+            match live(&setup, &keys, pb::TalkReset::default(), TalkInput { mic, let_go }, &phone).await {
+                End::Refused(error) if error.code == ErrorCode::ToolFailed => Some(error.message),
+                _ => None,
+            }
+        };
+        let header = "ocp-apim-subscription-key";
+        let pool = async |url| run(url, pair(&first, &backup)).await;
+        for status in [401, 402, 403, 429] {
+            let replies = [
+                (first.as_str(), Reply::Complete(401, "private")),
+                (backup.as_str(), Reply::Complete(status, "private")),
+            ];
+            let message = serve(header, &replies, &pool).await?;
+            assert!(message.as_deref() == Some(crate::voice_local::INPUT_REFUSED));
+        }
+        let lost = [(first.as_str(), Reply::Complete(403, "private")), (backup.as_str(), Reply::Lost)];
+        assert!(serve(header, &lost, &pool).await?.as_deref() == Some("Azure Speech could not be reached."));
+        let single = [(first.as_str(), Reply::Complete(403, "private"))];
+        let message = serve(header, &single, async |url| run(url, Keys::default()).await).await?;
+        assert!(message.as_deref() == Some("Azure Speech refused its key."));
+        Ok(())
+    }
 
     #[tokio::test]
     async fn e3508_batch_dictation_rotates_only_after_a_decisive_refusal() -> Result<(), Box<dyn std::error::Error>> {

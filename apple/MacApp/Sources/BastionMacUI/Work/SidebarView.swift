@@ -42,6 +42,7 @@ enum SidebarID {
     static let footerProject = "sidebar.footerProject"
     static let footerName = "sidebar.footerName"
     static let footerUsage = "sidebar.footerUsage"
+    static let accountUsage = "sidebar.accountUsage"
     /// The items of the menu of New workspace, and of a row's menu.
     static func newWorkspaceItem(_ projectID: String) -> String { "sidebar.newWorkspaceItem.\(projectID)" }
     static let addProjectItem = "sidebar.addProjectItem"
@@ -512,6 +513,19 @@ final class SidebarView: FlippedView {
                 add(label, count: count, project: project)
             }
         }
+        let accounts = DockWorkShell.accountUsage(for: self)
+        if !accounts.isEmpty {
+            menu.addItem(.separator())
+            menu.addItem(withTitle: "Accounts", action: nil, keyEquivalent: "").isEnabled = false
+            let window = UsageSummary.label(of: UsageSummary.session)
+            for title in accounts {
+                let item = menu.addItem(withTitle: title, action: nil, keyEquivalent: "")
+                item.identifier = NSUserInterfaceItemIdentifier(SidebarID.accountUsage)
+                item.isEnabled = false
+                item.toolTip = window
+                item.setAccessibilityLabel("\(title), \(window)")
+            }
+        }
         if onManageProjects != nil {
             menu.addItem(.separator())
             let manage = menu.addItem(withTitle: "Manage projects", action: #selector(manageProjects(_:)), keyEquivalent: "")
@@ -521,6 +535,13 @@ final class SidebarView: FlippedView {
             manage.identifier = NSUserInterfaceItemIdentifier(SidebarID.manageProjects)
         }
         return menu
+    }
+
+    /// Do not move a project action under the pointer when the readings change.
+    func checkAccountMenu() {
+        guard let menu = shownMenu else { return }
+        let displayed = menu.items.filter { $0.identifier?.rawValue == SidebarID.accountUsage }.map(\.title)
+        if !displayed.isEmpty, displayed != DockWorkShell.accountUsage(for: self) { menu.cancelTracking() }
     }
 
     @objc private func manageProjects(_ item: NSMenuItem) {
@@ -566,11 +587,14 @@ final class SidebarView: FlippedView {
         didSet { if workspaceConnection != oldValue { workspaceVisit += 1 } }
     }
     var workspaceTarget: ((String) -> SidebarWorkspaceTarget?)?
+    var addProjectTarget: (() -> SidebarProjectTarget?)?
 
     private final class NewWorkspaceMenu: NSMenu {
         var hostID: String?
+        var organizationID: String?
         var visit = 0
         var targets: [String: SidebarWorkspaceTarget] = [:]
+        var addition: SidebarProjectTarget?
     }
 
     private func offers(_ id: String, visit: Int, target: SidebarWorkspaceTarget?) -> Bool {
@@ -593,6 +617,7 @@ final class SidebarView: FlippedView {
     func newWorkspaceMenu(in group: BNWorkspaceGroup? = nil) -> NSMenu {
         let menu = NewWorkspaceMenu()
         menu.hostID = hostID
+        menu.organizationID = organization?.id
         menu.visit = workspaceVisit
         if let group {
             menu.autoenablesItems = false
@@ -629,6 +654,7 @@ final class SidebarView: FlippedView {
             return menu
         }
         if !menu.items.isEmpty { menu.addItem(.separator()) }
+        menu.addition = addProjectTarget?()
         let add = NSMenuItem(title: "Add a project…", action: #selector(addProject(_:)), keyEquivalent: "")
         add.target = self
         add.representedObject = hostID
@@ -652,7 +678,15 @@ final class SidebarView: FlippedView {
     }
 
     @objc private func addProject(_ item: NSMenuItem) {
-        guard item.representedObject as? String == hostID else { return }
+        guard let menu = item.menu as? NewWorkspaceMenu, menu.visit == workspaceVisit,
+              let hostID, !hostID.isEmpty, menu.hostID == hostID, item.representedObject as? String == hostID,
+              menu.organizationID == organization?.id else { return }
+        if let addProjectTarget {
+            guard menu.addition == addProjectTarget() else {
+                ownerError = "Check the Mac and organization, then open New workspace again."
+                return
+            }
+        }
         onAction?(.addProject)
     }
 

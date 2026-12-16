@@ -667,6 +667,7 @@ struct PhoneLiveRoot: View {
     @State private var buildVisit = UUID()
     /// The filter X Bookmarks and Ideas of the drawer ask the Ideas list for.
     @State private var ideasFilter = IdeasFilterRequest()
+    @State private var showingBookmarks = false
     /// `start()` ran: before it the model has no record yet, and the first
     /// screen of pairing must not flash for a phone that has one.
     @State private var loaded = false
@@ -1023,6 +1024,27 @@ struct PhoneLiveRoot: View {
                 projects: PhoneRoot.dashboardProjects(model.hosts), hosts: model.hosts,
                 attention: PhoneHomeNeedsChat.live(rows, model: model), shippingTargets: shipping)
         }
+        func inspectFailure(_ target: PhoneAgentDetails.Target) {
+            opening.cancel()
+            showing = .needsAgent(target)
+        }
+        func workingWhenEmpty() -> Int? {
+            guard needsListVisible, needs.isEmpty, !needs.stale else { return nil }
+            let home = homeValues()
+            return PhoneHomeOverview(home, details: agentControls.details(in: home), available: true).active
+        }
+        func failedStarts() -> NeedsYouFailedStarts? {
+            guard canReviewAgentFailures, !model.previousStarts.isEmpty || model.watchedRetry() != nil else { return nil }
+            return NeedsYouFailedStarts(home: homeValues(), controls: agentControls, answers: answers,
+                                        available: { canReviewAgentFailures }, inspect: inspectFailure)
+        }
+        func failedTurns() -> NeedsYouFailedTurns? {
+            guard canReviewAgentFailures, rows.contains(where: { $0.chats.contains { $0.failureSetAside == false } })
+            else { return nil }
+            let route = PhoneAgentApproval.Route(notifier: notifier) { canReviewAgentFailures }
+            return NeedsYouFailedTurns(home: homeValues(), controls: agentControls, answers: answers,
+                                       route: route, inspect: inspectFailure)
+        }
         func machineAgents(_ sheet: PhoneRootSheet) -> PhoneMachineAgents {
             let approval = PhoneAgentApproval.Route(notifier: notifier) {
                 loaded && scenePhase == .active && showing == sheet && !drawerOpen
@@ -1163,7 +1185,8 @@ struct PhoneLiveRoot: View {
                 .phoneTab(shown: tab == .chief)
                 NavigationStack(path: $needsPath) {
                     NeedsYouScreen(
-                        values: needs, actions: needsActions(shipping), answers: answers,
+                        values: needs, actions: needsActions(shipping), answers: answers, failedStarts: failedStarts(),
+                        failedTurns: failedTurns(), working: workingWhenEmpty(),
                         approvalSource: tab == .needsYou && loaded && needsPath.isEmpty && !drawerOpen && showing == nil
                             && ideaFlow.sheet == nil && ideaFlow.viewing == nil ? notifier : nil,
                         review: { ref, workspaceID in
@@ -1197,7 +1220,8 @@ struct PhoneLiveRoot: View {
                 NavigationStack(path: $ideaPath) {
                     PhoneIdeasLive(
                         model: model, ideas: ideas, talk: talk, dictation: dictation, flow: ideaFlow, open: { ideaPath.append(.idea($0)) },
-                        openTalk: { ideaPath.append(.talk($0)) }, filterRequest: ideasFilter, openPost: { ideaPath.append(.post($0)) },
+                        openTalk: { ideaPath.append(.talk($0)) }, filterRequest: ideasFilter, showingBookmarks: $showingBookmarks,
+                        openPost: { ideaPath.append(.post($0)) },
                         openAsk: { id in
                             guard tab == .ideas, ideaPath.isEmpty, scenePhase == .active, !drawerOpen, showing == nil,
                                   ideaFlow.sheet == nil, ideaFlow.viewing == nil else { return }
@@ -1423,7 +1447,7 @@ struct PhoneLiveRoot: View {
         switch tab {
         case .chief: place = .chief
         case .needsYou: place = .needsYou
-        case .ideas: place = ideasFilter.filter == .x ? .bookmarks : .ideas
+        case .ideas: place = showingBookmarks ? .bookmarks : .ideas
         case .workspaces:
             if case .chat(let recordID, let workspaceID)? = path.first {
                 place = .workspace(recordID: recordID, workspaceID: workspaceID, chatID: model.chatRecordID == recordID ? model.chat?.chatID : nil)
@@ -1507,9 +1531,7 @@ struct PhoneLiveRoot: View {
                     drawer = .ideasPanel
                     return
                 }
-                ideaPath = []
-                ideasFilter = ideasFilter.next(.all)
-                actions.openIdeas()
+                openIdeas(page: .ideas)
             case .settings:
                 guard let destination = PhoneDrawerValues(groupHosts: [selected.source]).settings(on: model.hosts) else { return }
                 drawerOpen = false
@@ -1564,15 +1586,18 @@ struct PhoneLiveRoot: View {
                     },
                     canTalk: { talk.phase == .idle && !dictation.isRunning },
                     talk: startTalk, back: { pick(.reveal) },
-                    page: { page in
-                        ideasFilter = ideasFilter.next(.all, page: page)
-                        ideaPath = []
-                        actions.openIdeas()
-                    },
+                    page: { openIdeas(page: $0) },
                     open: actions.openResult)
             }
         }
         return rail
+    }
+
+    private func openIdeas(page: IdeasPage? = nil) {
+        ideasFilter = ideasFilter.openingIdeas(showingBookmarks: showingBookmarks, page: page)
+        if page != nil { ideaPath = [] }
+        tab = .ideas
+        drawerOpen = false
     }
 
     private func drawerActions(for contents: PhoneDrawerValues, project: PhoneRailProject? = nil) -> PhoneDrawerActions {
@@ -1591,12 +1616,7 @@ struct PhoneLiveRoot: View {
                 tab = .needsYou
                 drawerOpen = false
             },
-            openIdeas: {
-                // Back from X Bookmarks: the list shows everything again.
-                if ideasFilter.filter == .x { ideasFilter = ideasFilter.next(.all) }
-                tab = .ideas
-                drawerOpen = false
-            },
+            openIdeas: { openIdeas() },
             talk: startTalk,
             openBookmarks: {
                 ideasFilter = ideasFilter.next(.x)
@@ -1708,16 +1728,13 @@ struct PhoneLiveRoot: View {
                     drawerOpen = false
                     showing = .newWorkspace
                 }),
-            replies: { row in
+            replies: { rows in
                 guard loaded, atRoot, scenePhase == .active, !flow.isOpen, contents.place == drawerPlace,
                       drawer == (project.map { DrawerMode.project($0.id) } ?? .menu),
                       showing == nil, ideaFlow.sheet == nil, ideaFlow.viewing == nil, searchStart == nil,
                       archiveUndo.confirmation == nil, archiveUndo.failure == nil, archiveUndo.restoring == nil,
-                      railRestoring == nil, !ideaUnavailable, notifier.opening == nil,
-                      contents.rows.count(where: { $0.id == row.id }) == 1,
-                      let owner = contents.groupHosts.first(where: { $0.recordID == row.recordID }) else { return nil }
-                return PhoneDrawerReply(row, owner: owner, place: contents.place, project: project,
-                                        model: model, controls: agentControls)
+                      railRestoring == nil, !ideaUnavailable, notifier.opening == nil else { return [:] }
+                return PhoneDrawerReply.projected(rows, in: contents, project: project, model: model, controls: agentControls)
             })
     }
 
@@ -1759,6 +1776,12 @@ struct PhoneLiveRoot: View {
 
     private var canConfirmTestAnswer: Bool {
         needsListVisible && testAnswerUncovered
+    }
+
+    private var canReviewAgentFailures: Bool {
+        canConfirmTestAnswer && !opening.pending && !homeStart.busy && !ideaUnavailable
+            && archiveUndo.failure == nil && archiveUndo.restoring == nil && railRestoring == nil
+            && model.answersOnTheirWay.isEmpty && answers.state.sending.isEmpty && answers.state.chiefSending.isEmpty
     }
 
     private var testAnswerUncovered: Bool {
@@ -1970,6 +1993,7 @@ private struct PhoneIdeasLive: View {
     let openTalk: @MainActor @Sendable (String) -> Void
     /// The filter the drawer asks for.
     let filterRequest: IdeasFilterRequest
+    let showingBookmarks: Binding<Bool>
     /// Card A1803: a post's row, and a started ask.
     let openPost: @MainActor @Sendable (String) -> Void
     let openAsk: @MainActor @Sendable (String) -> Void
@@ -1989,7 +2013,8 @@ private struct PhoneIdeasLive: View {
             actions: PhoneRoot.ideasActions(
                 ideas: ideas, talk: talk, open: open, openTalk: openTalk, voice: { [$voiceOpen] in $voiceOpen.wrappedValue = true },
                 compose: { [flow] in flow.compose($0) }, loadPhoto: { [flow] in await flow.pictures.load($0, .thumb) }, openPost: openPost,
-                openAsk: openAsk))
+                openAsk: openAsk),
+            showingBookmarks: showingBookmarks)
             .task { await ideas.refreshAll() }
             .sheet(isPresented: $voiceOpen) {
                 VoiceSheet(values: PhoneRoot.voiceSheetValues(talk: talk, ideas: ideas), actions: PhoneRoot.voiceSheetActions(talk: talk))
@@ -2802,6 +2827,9 @@ extension PhoneRoot {
             },
             defaultModel: { [model] in model.defaultNewChatModel },
             saveDefaultModel: { [model] in model.saveDefaultModel($0) },
+            defaultEffort: { [model] in model.defaultNewChatEffort },
+            effortChoices: { [model] in model.efforts(for: $0, from: $1) },
+            saveDefaultEffort: { [model] in model.saveDefaultEffort($0, for: $1, from: $2) },
             dictation: dictation,
             dictationHost: { [model] in
                 guard let record = recordID ?? model.chatRecordID else { return nil }
@@ -3120,14 +3148,23 @@ extension PhoneRoot {
             let model = try model(for: start, folder: folder, life: life, names: SystemDeviceName())
             let notifier = LocalNotifier(model: model, bundleIdentifier: Bundle.main.bundleIdentifier, makeCenter: systemNotificationCenter)
             notifier.push = pushHandler(model: model, notifier: notifier)
+            let buildDefaults: UserDefaults
             // Card A1803: the fixture host stands in for X's pictures too.
             // FixtureHost exists only in Debug and the Simulator, as above.
             #if DEBUG || targetEnvironment(simulator)
             let xFetch = start == .fixture ? FixtureHost.xPicture : XStore.download
+            if start == .fixture {
+                guard let suite = UserDefaults(suiteName: FixtureHost.defaultsSuite) else { throw PhoneStartError.noFixture }
+                XStore.seedFixtureChoices(in: suite, arguments: UserDefaults.standard.volatileDomain(forName: UserDefaults.argumentDomain))
+                buildDefaults = suite
+            } else {
+                buildDefaults = .standard
+            }
             #else
             let xFetch = XStore.download
+            buildDefaults = .standard
             #endif
-            let (ideas, talk) = ideasParts(model: model, folder: folder, xFetch: xFetch)
+            let (ideas, talk) = ideasParts(model: model, folder: folder, buildDefaults: buildDefaults, xFetch: xFetch)
             // Card A2803: one mic for the app, beside the talk.
             let dictation = Self.dictation(of: talk)
             return .ready(

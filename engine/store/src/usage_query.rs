@@ -681,6 +681,22 @@ fn cut_rows(rows: Vec<pb::UsageRow>) -> pb::UsageReport {
     }
 }
 
+fn add_day_coverage(report: &mut pb::UsageReport, groups: &BTreeMap<Vec<String>, TurnGroup>) {
+    report.day_coverage = groups
+        .values()
+        .take(report.rows.len())
+        .map(|group| pb::UsageDayCoverage {
+            day: group.keys[0].clone(),
+            rows: group.price_rows,
+            reported: group.priced,
+            timed_turns: group.turns.values().filter(|turn| turn.duration.is_some()).count() as u64,
+        })
+        .collect();
+    if report.encoded_len() > USAGE_REPORT_BYTES {
+        report.day_coverage.clear();
+    }
+}
+
 impl Store {
     /// Completed calls across this Mac's retained non-Chief workspaces.
     /// Anchor buckets at the start of the requested history, not at a wall-clock boundary.
@@ -850,6 +866,9 @@ impl Store {
 
         let rows: Vec<pb::UsageRow> = groups.values().map(|group| group.row(group_by)).collect();
         let mut report = cut_rows(rows);
+        if group_by == [pb::UsageKey::Day] {
+            add_day_coverage(&mut report, &groups);
+        }
         if matches!(group_by, [pb::UsageKey::Model | pb::UsageKey::Workspace]) {
             // Coverage is optional and must never displace a returned row.
             report.price_coverage = groups
@@ -2162,5 +2181,108 @@ mod tests {
         assert_eq!(report.rows[0].turns, 1);
         assert!(report.encoded_len() <= USAGE_REPORT_BYTES);
         Ok(())
+    }
+
+    #[test]
+    fn e4350_days_count_filtered_model_prices_and_distinct_timed_turns() -> Result<()> {
+        use pb::UsageKey::{Chat, Day, Model, Tool, Workspace};
+        let store = Store::open_in_memory(T)?;
+        let mut free = turn_row("one", "a", T);
+        free.duration_ms = Some(0);
+        free.cost_reported_usd = Some(0.0);
+        let mut missing = turn_row("one", "a", T);
+        missing.model = "other".into();
+        missing.duration_ms = None;
+        let mut paid = turn_row("two", "a", T);
+        paid.cost_reported_usd = Some(0.5);
+        let mut repeated = turn_row("two", "a", T);
+        repeated.model = "other".into();
+        repeated.duration_ms = Some(500);
+        let mut next = turn_row("one", "b", T + 24 * 60 * MINUTE);
+        next.duration_ms = None;
+        store.insert_usage(&UsageRows {
+            turns: vec![next, missing, free, paid, repeated],
+            tools: vec![tool_row("one", "Read", T)],
+            ..Default::default()
+        })?;
+
+        let mut query = ask(&[Day]);
+        let report = store.usage_query(&query)?;
+        assert!(!report.cut && report.price_coverage.is_empty() && report.workspace_models.is_empty());
+        assert_eq!(report.rows.len(), 2);
+        assert_eq!((report.rows[0].turns, report.rows[0].duration_ms), (2, 1_000));
+        assert_eq!(report.rows[0].cost_reported_usd, 0.5);
+        assert_eq!(report.rows[0].input_new, Some(pb::UsageSum { value: 4, reported: 4 }));
+        let days: Vec<_> = report
+            .day_coverage
+            .iter()
+            .map(|day| (day.day.as_str(), day.rows, day.reported, day.timed_turns))
+            .collect();
+        assert_eq!(days, [("2026-11-12", 4, 2, 2), ("2026-11-13", 1, 0, 0)]);
+
+        query.to_ms = T + 1;
+        query.filter.push(only(Chat, &["one"]));
+        for (model, measured) in [("fable", 1), ("other", 0)] {
+            let mut filtered = query.clone();
+            filtered.filter.push(only(Model, &[model]));
+            let result = store.usage_query(&filtered)?;
+            assert_eq!((result.rows[0].cost_reported_usd, result.rows[0].duration_ms), (0.0, 0));
+            assert_eq!(
+                result.day_coverage,
+                [pb::UsageDayCoverage {
+                    day: result.rows[0].keys[0].clone(),
+                    rows: 1,
+                    reported: measured,
+                    timed_turns: measured,
+                }]
+            );
+        }
+        for keys in [vec![], vec![Day, Day], vec![Day, Model], vec![Model], vec![Workspace]] {
+            assert!(store.usage_query(&ask(&keys))?.day_coverage.is_empty());
+        }
+        let mut tools = ask(&[Day]);
+        tools.filter.push(only(Tool, &["Read"]));
+        let calls = store.usage_query(&tools)?;
+        assert_eq!(calls.rows[0].calls, 1);
+        assert!(calls.day_coverage.is_empty());
+        Ok(())
+    }
+
+    #[test]
+    fn e4350_cut_report_keeps_coverage_for_the_returned_days_only() -> Result<()> {
+        let store = Store::open_in_memory(T)?;
+        let turns = (0..=USAGE_ROWS_MAX)
+            .map(|i| turn_row("source", &i.to_string(), T + i as u64 * 24 * 60 * MINUTE))
+            .collect();
+        store.insert_usage(&UsageRows {
+            turns,
+            ..Default::default()
+        })?;
+        let report = store.usage_query(&ask(&[pb::UsageKey::Day]))?;
+        assert!(report.cut);
+        assert_eq!(report.rows.len(), USAGE_ROWS_MAX);
+        assert_eq!(report.day_coverage.len(), report.rows.len());
+        assert!(report.encoded_len() <= USAGE_REPORT_BYTES);
+        for (row, day) in report.rows.iter().zip(report.day_coverage) {
+            assert_eq!(row.keys[0], day.day);
+            assert_eq!((day.rows, day.reported, day.timed_turns), (1, 0, 1));
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn e4350_omit_all_coverage_when_only_the_rows_fit() {
+        // Real day keys are short. Stretch one to exercise the encoded byte budget.
+        let mut groups = BTreeMap::new();
+        for day in ["2026-11-12".to_string(), "x".repeat(USAGE_REPORT_BYTES / 2)] {
+            let keys = vec![day];
+            groups.insert(keys.clone(), TurnGroup::new(keys));
+        }
+        let rows = groups.values().map(|group| group.row(&[pb::UsageKey::Day])).collect();
+        let mut report = cut_rows(rows);
+        assert!(!report.cut && report.encoded_len() <= USAGE_REPORT_BYTES);
+        let original = report.clone();
+        add_day_coverage(&mut report, &groups);
+        assert_eq!(report, original);
     }
 }

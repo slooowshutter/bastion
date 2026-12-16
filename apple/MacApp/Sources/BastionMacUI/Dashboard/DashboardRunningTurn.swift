@@ -4,6 +4,7 @@ import Foundation
 /// A host reports the beginning of a turn, not how long the model has been computing.
 struct DashboardRunningTurn: Equatable {
     let start: Date
+    let measured: Date
     let elapsed: String
 
     init?(_ chat: BNChat, now: Date, offset: TimeInterval?) {
@@ -12,6 +13,7 @@ struct DashboardRunningTurn: Equatable {
         guard let date = chat.runningTurnStart(hostNow: hostNow),
               let ms = UInt64(exactly: (hostNow.timeIntervalSince1970 * 1000).rounded(.down)),
               ms >= chat.turnStartedMs else { return nil }
+        measured = now
         start = date.addingTimeInterval(-offset)
         elapsed = ChatRows.duration(ms - chat.turnStartedMs)
     }
@@ -26,6 +28,8 @@ struct DashboardRunningTurn: Equatable {
     @MainActor static func readings(_ agents: [DashboardAgent], in model: DashboardModel) -> [String: Self] {
         let active = agents.filter { $0.status == .running }
         guard !active.isEmpty, let app = model.registeredApp(), model.owner?.chat === app.chat else { return [:] }
+        // A short turn can start and finish between the Dashboard's minute ticks.
+        let now = model.clock()
         let targets = DashboardAgentTarget.targets(app.chat.hosts(), chat: app.chat, fixture: false)
         let groups = Dictionary(grouping: active, by: \.hostID)
         var readings: [String: Self] = [:]
@@ -46,7 +50,7 @@ struct DashboardRunningTurn: Equatable {
                     guard target.matches(held.chat), held.sessionState == .running, held.approvals.isEmpty,
                           held.retry == nil, held.lastSeq == chat.lastSeq else { continue }
                 }
-                readings[agent.id] = Self(chat, now: model.now, offset: offset)
+                readings[agent.id] = Self(chat, now: now, offset: offset)
             }
         }
         return readings

@@ -143,17 +143,6 @@ struct NewWorkspaceMessage: View {
         dismiss()
     }
 
-    private func projectLabel(_ target: PhoneWorkspaceProject, in projects: [PhoneWorkspaceProject]) -> String {
-        let project = target.choice
-        let machine = PhoneArchiveActions.live(start.model).machine(project.recordID, named: project.machine.name)
-        let peers = projects.filter { $0.choice.recordID == project.recordID && $0.choice.name == project.name }
-            .sorted { $0.id.projectID < $1.id.projectID }
-        if peers.count > 1, let index = peers.firstIndex(of: target) {
-            return "\(project.name) (\(index + 1)) · \(machine)"
-        }
-        return "\(project.name) · \(machine)"
-    }
-
     private var projectMenu: some View {
         let projects = start.projects
         return Menu {
@@ -163,7 +152,7 @@ struct NewWorkspaceMessage: View {
                     if project != start.target { reviewing = false }
                     start.select(project)
                 } label: {
-                    Text(verbatim: projectLabel(project, in: projects))
+                    Text(verbatim: start.projectLabel(project, in: projects))
                 }
             }
         } label: {
@@ -171,7 +160,7 @@ struct NewWorkspaceMessage: View {
                 if let target = start.target {
                     PhoneProjectBadge(face: target.choice.face, size: N.iconWidth)
                     PhoneDot(color: target.choice.machine.color, size: M.hostDot)
-                    Text(verbatim: projectLabel(target, in: projects))
+                    Text(verbatim: start.projectLabel(target, in: projects))
                 } else {
                     Text(projects.isEmpty ? "No connected projects" : "Choose a project and Mac")
                 }
@@ -221,7 +210,7 @@ struct NewWorkspaceMessage: View {
     }
 
     @ViewBuilder private var progress: some View {
-        if let target = start.target { detail(projectLabel(target, in: start.projects)) }
+        if let target = start.target { detail(start.projectLabel(target, in: start.projects)) }
         if let space = start.workspace, !space.name.isEmpty {
             Text(verbatim: space.label).phoneFont(N.titleSize, .medium)
             if !space.branch.isEmpty { detail(space.branch) }

@@ -234,6 +234,9 @@ struct AgentsCallBlocks: View {
     private var look: DashboardLook { model.look }
 
     var body: some View {
+        if let steps = call.helperSummary {
+            block(steps.title, text: steps.text, id: "helper")
+        }
         block("Input", text: call.input, time: call.when, id: "input")
         block(call.resultTitle, text: call.output, id: "output")
     }

@@ -214,6 +214,7 @@ struct VaultPageFacts: Equatable {
     var inactivePools: [BNVaultPool] = []
     var poolEdit: VaultPoolEdit?
     var poolEnabled = false
+    var checkedOrderListing: Int?
     var poolBusy: String?
     var poolErrors: [String: String] = [:]
     var checkable: Set<String> = []
@@ -564,7 +565,7 @@ final class VaultFeed: ObservableObject {
         let agent = Self.trimmed(draft(Self.voiceAgent))
         let key = Self.trimmed(draft(Self.voiceKey))
         clearVoiceDrafts()
-        if let reason = Self.nameRefusal(value: key, names: [facts.row(id)?.name ?? ""], pool: setup.inactive)
+        if let reason = entryRefusal(value: key, name: facts.row(id)?.name ?? "", pool: setup.inactive)
             ?? Self.refusal(value: key) ?? VaultVoiceSetup.refusal(agent: agent, key: key) {
             rowErrors[id] = reason
             publish()
@@ -687,7 +688,8 @@ final class VaultFeed: ObservableObject {
         let value = Self.trimmed(draft(row))
         guard !value.isEmpty else { return }
         drafts[row] = nil
-        if let refusal = Self.nameRefusal(value: value, names: [shown.name], pool: originals[row]?.pool)
+        if let refusal = entryRefusal(value: value, name: shown.name, pool: originals[row]?.pool,
+                                      speechKey: Self.speechKey(value, owner: shown.name))
             ?? Self.refusal(value: value) {
             rowErrors[row] = refusal
             publish()
@@ -857,6 +859,21 @@ final class VaultFeed: ObservableObject {
         !value.isEmpty && trimmed(name).lowercased() == value.lowercased()
     }
 
+    // Only the legacy Speech entry sends the part after the first colon as a credential.
+    private static func speechKey(_ value: String, owner: String) -> String {
+        guard owner.lowercased() == "azure speech", value.unicodeScalars.allSatisfy(\.isASCII),
+              let match = value.wholeMatch(of: /[a-zA-Z0-9]+:([!-~]+)/) else { return "" }
+        return String(match.1)
+    }
+
+    private func entryRefusal(value: String, name: String, pool: BNVaultPool? = nil, speechKey: String = "") -> String? {
+        guard !value.isEmpty else { return nil }
+        let labels = [name, "Primary"] + facts.keys.map(\.name)
+            + (facts.pools + facts.inactivePools).flatMap { $0.keys.map(\.name) }
+        return Self.nameRefusal(value: value, names: labels, pool: pool)
+            ?? Self.nameRefusal(value: speechKey, names: labels, pool: pool)
+    }
+
     /// Checked writes send the reviewed labels back to the host, even on a value-only replacement.
     static func nameRefusal(value: String, names: [String], pool: BNVaultPool? = nil, inactive: [BNVaultPool] = []) -> String? {
         guard !value.isEmpty else { return nil }
@@ -972,9 +989,12 @@ final class VaultFeed: ObservableObject {
         }
         let name = edit.needsName ? Self.trimmed(draft(Self.poolName)) : edit.name
         let value = edit.needsValue ? Self.trimmed(draft(Self.poolValue)) : ""
-        if edit.needsName && Self.nameMatchesValue(name, value) { drafts[Self.poolName] = nil }
+        let speechKey = Self.speechKey(value, owner: edit.pool.name)
+        if edit.needsName && (Self.nameMatchesValue(name, value) || Self.nameMatchesValue(name, speechKey)) {
+            drafts[Self.poolName] = nil
+        }
         if edit.needsValue { drafts[Self.poolValue] = nil }
-        if let reason = Self.nameRefusal(value: value, names: [name], pool: edit.pool)
+        if let reason = entryRefusal(value: value, name: name, pool: edit.pool, speechKey: speechKey)
             ?? (name.utf8.count > Limits.vaultNameMaxBytes ? "This name is too long." : Self.refusal(value: value)) {
             poolErrors[edit.pool.statusID] = reason
             publish()
@@ -988,14 +1008,19 @@ final class VaultFeed: ObservableObject {
     }
 
     func movePoolKey(_ id: String, up: Bool, in pool: BNVaultPool, hostID: String) {
-        guard requireCurrent(hostID), accepts(pool, hostID: hostID), poolEdit == nil, let index = pool.keys.firstIndex(where: { $0.keyID == id }) else { return }
-        let target = index + (up ? -1 : 1)
-        guard pool.keys.indices.contains(target) else { return }
+        movePoolKey(id, move: up ? .up : .down, in: pool, hostID: hostID)
+    }
+
+    func movePoolKey(_ id: String, move: KeyPriorityMove, in pool: BNVaultPool, hostID: String, listing: Int? = nil) {
+        guard requireCurrent(hostID), accepts(pool, hostID: hostID), poolEdit == nil, let vault else { return }
+        if move == .first {
+            guard showing > 0, vault.checkedOrder, listing == applied else { return }
+        }
+        let ids = pool.keys.map(\.keyID)
+        guard let next = move.order(ids, moving: id) else { return }
         var order = BNVaultKeyOrder()
-        order.previousIds = pool.keys.map(\.keyID)
-        order.keyIds = order.previousIds
-        order.keyIds.swapAt(index, target)
-        guard let vault else { return }
+        order.previousIds = ids
+        order.keyIds = next
         if vault.checkedOrder {
             guard vault.matchesActive(pool), !pool.providerID.isEmpty,
                   pool.providerID == "azure" ? pool.azureResource != nil : pool.endpoint.isEmpty else {
@@ -1092,7 +1117,7 @@ final class VaultFeed: ObservableObject {
         guard !name.isEmpty, !value.isEmpty else { return }
         if Self.nameMatchesValue(name, value) { drafts[Self.newName] = nil }
         drafts[Self.newValue] = nil
-        if let refusal = Self.nameRefusal(value: value, names: [name])
+        if let refusal = entryRefusal(value: value, name: name, speechKey: Self.speechKey(value, owner: name))
             ?? (name.utf8.count > Limits.vaultNameMaxBytes ? "Give the key a name." : Self.refusal(value: value)) {
             addError = refusal
             publish()
@@ -1336,9 +1361,13 @@ final class VaultFeed: ObservableObject {
         let commandName = Self.name(of: command)
         let secret: String
         var agent = ""
+        var owner = ""
         switch command {
-        case .setVaultKey(let set): secret = replacing == nil ? set.value : ""
+        case .setVaultKey(let set):
+            secret = replacing == nil ? set.value : ""
+            owner = set.name
         case .changeVaultPool(let change):
+            if let edit = poolEdit, edit.pool.providerID == change.providerID { owner = edit.pool.name }
             if case .configureElevenlabs(let setup) = change.action {
                 secret = setup.settings.apiKey
                 agent = setup.settings.agentID
@@ -1398,7 +1427,7 @@ final class VaultFeed: ObservableObject {
                     let permission = "Do this from Bastion on a Mac."
                     failed(!replacing.checked && failure.text == permission ? permission : VaultOriginalEdit.review)
                 } else {
-                    let message = Self.redactedFailure(failure.text, value: secret)
+                    let message = Self.redactedFailure(failure.text, value: secret, owner: owner)
                     failed(Self.redactedFailure(message, value: agent))
                 }
                 done(false)
@@ -1408,8 +1437,11 @@ final class VaultFeed: ObservableObject {
     }
 
     /// A refusal must never echo what was just pasted into a secure field.
-    static func redactedFailure(_ text: String, value: String) -> String {
-        value.isEmpty ? text : text.replacingOccurrences(of: value, with: "••••")
+    static func redactedFailure(_ text: String, value: String, owner: String = "") -> String {
+        guard !value.isEmpty else { return text }
+        let message = text.replacingOccurrences(of: value, with: "••••")
+        let key = speechKey(value, owner: owner)
+        return key.isEmpty ? message : message.replacingOccurrences(of: key, with: "••••", options: .caseInsensitive)
     }
 
     /// Sends a command whose answer is the account, as `sendForVault`. A refusal shows under the X row.
@@ -1505,6 +1537,7 @@ final class VaultFeed: ObservableObject {
         facts.poolEnabled = host.isReady && reading == nil && listError == nil && busy.isEmpty && addBusy == nil
             && poolBusy == nil && providers.state(hostID).busy == nil
         facts.poolBusy = poolBusy
+        facts.checkedOrderListing = vault.checkedOrder ? applied : nil
         facts.poolEdit = poolEdit
         facts.poolErrors = poolErrors
         facts.checking = checking

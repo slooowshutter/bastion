@@ -230,8 +230,8 @@ struct FeedDay: View {
     }
 
     @ViewBuilder private func action(_ event: WorkspaceFeed.Event) -> some View {
-        if event.commit, let open = commits?.changes {
-            FeedCommitLink(event: event, open: open)
+        if event.commitChanges(in: commits) != nil {
+            Image(systemName: "arrow.up.right").foregroundStyle(look.accent).accessibilityHidden(true)
         } else if event.turn != nil, let inspection {
             if let open = inspection.display.chatAction(for: event, current: inspection.current) {
                 Button("Open chat", action: open)
@@ -254,6 +254,14 @@ struct FeedDay: View {
     }
 
     @ViewBuilder private func row(_ event: WorkspaceFeed.Event) -> some View {
+        if let open = event.commitChanges(in: commits) {
+            FeedCommitLink(event: event, calendar: calendar, open: open) { contents(event) }
+        } else {
+            contents(event)
+        }
+    }
+
+    @ViewBuilder private func contents(_ event: WorkspaceFeed.Event) -> some View {
         switch layout {
         case .timeline:
             HStack(alignment: .top, spacing: 10) {

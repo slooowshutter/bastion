@@ -215,12 +215,22 @@ final class WorkspaceFeedPanel: NSObject, ObservableObject {
         review = next
     }
 
+    private func currentReview(_ displayed: FeedReview) -> ReviewController? {
+        guard let owner, !owner.palette.isOpen, let app, review == displayed, let target = currentTarget(),
+              app.review.feedReview(for: target.selection, visit: reviewVisit) == displayed else { return nil }
+        return app.review
+    }
+
+    func currentChecks(for displayed: FeedReview) -> [FeedReview.Check]? {
+        guard displayed.hasCheckDetails, let source = currentReview(displayed), let git = source.git else { return nil }
+        return FeedReview.checkRows(git, now: source.now())
+    }
+
     func openReview(_ drawer: DrawerKind, for displayed: FeedReview) {
-        guard let owner, !owner.palette.isOpen, review == displayed, let target = currentTarget(),
-              app?.review.feedReview(for: target.selection, visit: reviewVisit) == displayed else { return }
+        guard let source = currentReview(displayed) else { return }
         switch drawer {
         case .changes where displayed.changes != nil, .checks where displayed.checks != nil:
-            owner.review?.openDrawer(drawer)
+            source.openDrawer(drawer)
         default: break
         }
     }
@@ -397,7 +407,9 @@ private struct WorkspaceFeedView: View {
         Group {
             if let feed = panel.feed {
                 let review = panel.review.map { shown in
-                    FeedReviewLinks(review: shown) { panel.openReview($0, for: shown) }
+                    FeedReviewLinks(review: shown, currentChecks: { panel.currentChecks(for: shown) }) {
+                        panel.openReview($0, for: shown)
+                    }
                 }
                 let branch = commits.current
                 WorkspaceTimeline(feed: figures.includingRecords(in: feed).including(branch?.report),

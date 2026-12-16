@@ -34,6 +34,20 @@ public enum AgentInventoryReply: Sendable {
     case signIn(BNAgentSignIn)
     /// `give_to_every_agent`: the new server of Bastion's own list.
     case server(BNMcpServer)
+
+    /// Match inventory.rs copy_name. Each non-ASCII scalar becomes its own dash.
+    static func copyName(_ source: String) -> String? {
+        var copy = ""
+        for scalar in source.unicodeScalars {
+            guard copy.utf8.count < Limits.mcpServerNameMax else { return nil }
+            switch scalar {
+            case "A"..."Z", "a"..."z", "0"..."9": copy += String(scalar).lowercased()
+            default: copy.append("-")
+            }
+        }
+        guard copy.first?.isLetter == true, copy != "bastion" else { return nil }
+        return copy
+    }
 }
 
 extension AgentInventoryKeys {
@@ -116,11 +130,20 @@ extension Connection {
         command.workspaceID = keys.workspaceID
         command.action = action
         command.redirectPort = UInt32(redirectPort)
-        switch try await result(of: .agentInventoryAction(command)) {
-        case .agentInventory(let inventory): return .inventory(inventory)
-        case .agentSignIn(let signIn): return .signIn(signIn)
-        case .mcpServer(let server): return .server(server)
-        default: throw Self.otherKind
+        let reply = try await result(of: .agentInventoryAction(command))
+        switch action {
+        case .giveToEveryAgent(let name):
+            guard case .mcpServer(let server) = reply, let expected = AgentInventoryReply.copyName(name),
+                  server.name.utf8.elementsEqual(expected.utf8) else {
+                throw CommandError(code: .internal, message: "Bastion could not confirm the copied server. Refresh to check.")
+            }
+            return .server(server)
+        case .signIn:
+            guard case .agentSignIn(let signIn) = reply else { throw Self.otherKind }
+            return .signIn(signIn)
+        default:
+            guard case .agentInventory(let inventory) = reply else { throw Self.otherKind }
+            return .inventory(inventory)
         }
     }
 

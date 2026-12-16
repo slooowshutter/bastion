@@ -212,6 +212,7 @@ struct PhoneHomeUsageMeter: View {
     var scope = Self.homeScope
     var settings: (@MainActor () -> Void)? = nil
     var allowance: PhoneUsageWarning?
+    var countdownLocale: Locale?
 
     var title: String {
         switch limit.id.name {
@@ -229,10 +230,28 @@ struct PhoneHomeUsageMeter: View {
         return expired ? "Awaiting update" : "Not reported"
     }
 
+    func updatingReset(at time: Date?, locale: Locale, zone: TimeZone = .current) -> Self {
+        guard let time, time >= now, let point = limit.point,
+              point.kind == limit.id.kind, point.account.utf8.elementsEqual(limit.id.account.utf8),
+              point.tsMs > 0, point.tsMs >= PhoneUsageRange(.week, now: time, timeZone: zone).limitsFromMs,
+              Date(timeIntervalSince1970: Double(point.tsMs) / 1000) <= time,
+              limit.id.name.utf8.elementsEqual(point.window.utf8), limit.percent == point.usedPercent,
+              limit.reset == Date(timeIntervalSince1970: Double(point.resetsAtMs) / 1000) else { return self }
+        return Self(limit: limit, now: time, prominent: prominent, scope: scope, settings: settings,
+                    allowance: PhoneUsageWarning(limit, now: time), countdownLocale: locale)
+    }
+
     var reset: String {
         guard let date = limit.reset else { return "Reset time not reported" }
         let time = date.formatted(date: .abbreviated, time: .shortened)
-        return expired ? "Reset \(time)" : "Resets \(time)"
+        if expired { return "Reset \(time)" }
+        guard let countdownLocale, allowance != nil else { return "Resets \(time)" }
+        let seconds = date.timeIntervalSince(now)
+        let minutes = Measurement(value: seconds, unit: UnitDuration.seconds).converted(to: .minutes)
+        let remaining = minutes.value < 1 ? "<1 min" : Duration.seconds(seconds).formatted(
+            .units(allowed: [.days, .hours, .minutes], width: .abbreviated, maximumUnitCount: 2,
+                   fractionalPart: .hide(rounded: .down)).locale(countdownLocale))
+        return "Resets \(time) (in \(remaining))"
     }
 
     static func tint(_ percent: Double) -> Color {

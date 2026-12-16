@@ -38,11 +38,13 @@ struct DataAgentFile: Sendable {
         let count = result.rows.count
         var shown = result
         if let selected {
+            guard selected.count <= Limits.dataPageRows else { throw DataAgentError.invalid }
             guard !selected.isEmpty, selected.allSatisfy(result.rows.indices.contains) else { throw DataAgentError.rows }
             shown.rows = selected.map { result.rows[$0] }
+        } else if count > Limits.dataQueryRowsMax {
+            throw DataAgentError.invalid
         }
-        guard !shown.rows.isEmpty, count <= (selected == nil ? Limits.dataQueryRowsMax : Limits.dataPageRows),
-              !shown.hasError, !shown.columns.isEmpty else { throw DataAgentError.invalid }
+        guard !shown.rows.isEmpty, !shown.hasError, !shown.columns.isEmpty else { throw DataAgentError.invalid }
         let export = try DataExport(shown, as: .markdown, forChat: true)
         guard export.text.utf8.count <= Limits.attachmentMaxBytes else { throw DataAgentError.invalid }
         let rows = "\(shown.rows.count) \(shown.rows.count == 1 ? "row" : "rows")"

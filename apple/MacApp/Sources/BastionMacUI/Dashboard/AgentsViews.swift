@@ -50,7 +50,24 @@ struct AgentsHead: View {
 
     @ViewBuilder
     private func counts(_ all: [DashboardAgent], look: DashboardLook) -> some View {
-        Text(all.count == 1 ? "1 agent" : "\(all.count) agents").foregroundStyle(look.muted)
+        let total = all.count == 1 ? "1 agent" : "\(all.count) agents"
+        if model.layout() == .notion, state.leads.contains(where: { !$0.isChief }) {
+            Menu {
+                AgentsFamilyChoices(state: state) { lead, group in
+                    guard model.layout() == .notion,
+                          let current = group.current(lead, in: model.state) else { return }
+                    select(current)
+                }
+            } label: {
+                Text(total).foregroundStyle(look.muted)
+            }
+            .menuStyle(.borderlessButton)
+            .fixedSize()
+            .accessibilityLabel("\(total), show leads by status")
+            .accessibilityIdentifier("agents.families")
+        } else {
+            Text(total).foregroundStyle(look.muted)
+        }
         Text("\(all.filter { $0.status == .running }.count) running").foregroundStyle(look.body)
         let waiting = all.filter { $0.status == .needsYou }
         chip(waiting, word: waiting.count == 1 ? "needs you" : "need you", status: .needsYou, look: look)
@@ -86,6 +103,29 @@ struct AgentsHead: View {
     }
 }
 
+struct AgentsFamilyChoices: View {
+    let state: DashboardState
+    let select: @MainActor (DashboardAgent, AgentsData.FamilyGroup) -> Void
+
+    var body: some View {
+        let groups = Dictionary(grouping: AgentsChief.ordinary(state).leads, by: AgentsData.FamilyGroup.init)
+        ForEach(AgentsData.FamilyGroup.allCases, id: \.self) { group in
+            if let leads = groups[group] {
+                Section("\(group.rawValue) · \(leads.count) \(leads.count == 1 ? "lead" : "leads")") {
+                    ForEach(leads) { lead in
+                        Button {
+                            select(lead, group)
+                        } label: {
+                            Text(verbatim: [lead.name, lead.project?.title].compactMap { $0 }.joined(separator: " · "))
+                        }
+                        .accessibilityIdentifier("agents.family." + lead.id)
+                    }
+                }
+            }
+        }
+    }
+}
+
 // MARK: - The tree
 
 /// Each lead, and under it the agents it started, joined by the line; a lead whose sub-agents none runs is folded
@@ -102,7 +142,9 @@ struct AgentsTree: View {
 
     var body: some View {
         let rows = AgentsData.tree(state, folded: folded)
-        let turns = DashboardRunningTurn.readings(rows.map(\.agent), in: model)
+        let agents = rows.map(\.agent)
+        let turns = DashboardRunningTurn.readings(agents, in: model)
+        let stopped = DashboardLastTurn.stopped(agents, in: model, link: link)
         let report = model.branchUsage.flatMap {
             $0.request.rootID == front && $0.matches(in: model, link: link) ? $0.report : nil
         }
@@ -118,10 +160,10 @@ struct AgentsTree: View {
                         }
                         .frame(width: CGFloat(row.branches.count) * indent)
                     }
-                    AgentsCard(model: model, agent: row.agent, turn: turns[row.id],
+                    AgentsCard(model: model, agent: row.agent, turn: turns[row.id], stopped: stopped.contains(row.id),
                                usage: report?.summary(for: row.id, includingChildren: row.childCount > 0),
                                isFront: row.id == front, children: row.childCount, open: !folded.contains(row.id),
-                               keys: AgentsTreeKeys(row.agent, in: model, link: link),
+                               waitingBelow: row.waitingBelow, keys: AgentsTreeKeys(row.agent, in: model, link: link),
                                select: select) { fold(row.id) }
                 }
             }
@@ -168,10 +210,12 @@ struct AgentsCard: View {
     @ObservedObject var model: DashboardModel
     let agent: DashboardAgent
     let turn: DashboardRunningTurn?
+    let stopped: Bool
     let usage: String?
     let isFront: Bool
     let children: Int
     let open: Bool
+    let waitingBelow: Bool
     let keys: AgentsTreeKeys
     let select: @MainActor (DashboardAgent) -> Void
     let fold: @MainActor () -> Void
@@ -181,6 +225,7 @@ struct AgentsCard: View {
 
     var body: some View {
         let look = model.look
+        let status = stopped ? "Stopped" : agent.status.word
         VStack(alignment: .leading, spacing: 0) {
             HStack(alignment: .top, spacing: 10) {
                 DashboardAgentMark(id: agent.id, look: look)
@@ -189,7 +234,17 @@ struct AgentsCard: View {
                     Text(agent.model).font(look.ui(12)).foregroundStyle(look.muted).lineLimit(1)
                 }
                 .frame(maxWidth: .infinity, alignment: .leading)
-                DashboardBadge(status: agent.status, look: look)
+                if stopped {
+                    Text(verbatim: status)
+                        .font(look.ui(DashboardMetrics.badgeFont)).foregroundStyle(look.body)
+                        .padding(.horizontal, DashboardAgentsMetrics.cardGap)
+                        .frame(height: DashboardMetrics.badgeHeight)
+                        .background(look.wash, in: RoundedRectangle(cornerRadius: look.innerRadius, style: .continuous))
+                        .fixedSize()
+                        .accessibilityHidden(true)
+                } else {
+                    DashboardBadge(status: agent.status, look: look)
+                }
             }
             Text(agent.task)
                 .font(agent.taskIsCode ? look.mono(12) : look.ui(DashboardMetrics.bodyFont))
@@ -232,6 +287,13 @@ struct AgentsCard: View {
                     .accessibilityIdentifier("\(AgentsID.card(agent.id)).fold")
                 }
             }
+            if waitingBelow {
+                Text("A sub-agent needs you")
+                    .font(look.ui(12.5)).foregroundStyle(look.amber)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .padding(.top, DashboardAgentsMetrics.toolGap)
+                    .accessibilityIdentifier("\(AgentsID.card(agent.id)).waitingBelow")
+            }
             if let usage {
                 Text(verbatim: children > 0 ? "Branch · \(usage)" : usage)
                     .font(look.ui(12.5)).monospacedDigit().foregroundStyle(look.body)
@@ -269,7 +331,7 @@ struct AgentsCard: View {
             focus = nil
         }
         .accessibilityElement(children: .contain)
-        .accessibilityLabel(Text(verbatim: "\(agent.name), \(agent.status.word)"))
+        .accessibilityLabel(Text(verbatim: "\(agent.name), \(status)"))
         .accessibilityAddTraits(isFront ? [.isButton, .isSelected] : .isButton)
         .accessibilityAction(.default) { keys.press(visible: visible, select: select) }
         .accessibilityIdentifier(AgentsID.card(agent.id))
@@ -277,6 +339,104 @@ struct AgentsCard: View {
 }
 
 // MARK: - The agent in front
+
+/// A tree flattens every descendant under its root. Only the chat record
+/// identifies who actually started a nested agent.
+struct AgentsDetailFacts {
+    let harness: String
+    let workspace: String
+    let parent: String?
+    let changes: DashboardLastTurn.WorkspaceSource?
+
+    @MainActor init?(_ agent: DashboardAgent, in model: DashboardModel, link: AgentsLink) {
+        guard !agent.isChief, agent.status != .needsYou, !link.showsChief,
+              let access = AgentsAccessTarget(agent, in: model, link: link),
+              let connection = access.displayedConnection(in: model, link: link),
+              let app = model.registeredApp(), !app.stopping, model.owner?.work === app.work, link.chat === app.chat,
+              let machine = app.machineFacts.first(where: { $0.id == agent.hostID }),
+              let host = DashboardMachinesSource.readyHost(machine, in: app), host.state.epoch != nil,
+              host.connection === connection, let project = agent.project, project.machine == machine.name,
+              project.machine != agent.hostID, Self.readable(project.machine), Self.readable(agent.model),
+              AgentsData.agent(agent.id, in: model.state) == agent else { return nil }
+
+        let target = access.identity
+        let work = host.work
+        guard target.projectCreated > 0, target.workspaceCreated >= target.projectCreated,
+              target.chatCreated >= target.workspaceCreated, !work.isChiefWorkspace(agent.workspaceID),
+              let space = work.workspaces.first(where: { $0.workspaceID == agent.workspaceID }),
+              space.createdMs == target.workspaceCreated, space.projectID == project.id.projectID,
+              !space.hasError, space.movedMs == 0, space.moveID.isEmpty, space.movedToHostID.isEmpty,
+              let owner = work.projects.first(where: { $0.projectID == space.projectID }),
+              owner.createdMs == target.projectCreated, owner.name.utf8.elementsEqual(project.name.utf8),
+              let record = work.chats.first(where: { $0.chatID == agent.id }), target.matches(record),
+              record.pendingApprovals == 0, record.state != .requiresAction, record.state != .limitWait,
+              DashboardState.model(of: record, agents: work.agents, lists: app.chat.part5.agentLists,
+                                   hostID: agent.hostID).utf8.elementsEqual(agent.model.utf8),
+              !space.name.isEmpty || !space.title.isEmpty,
+              Self.readable(space.label), space.label != space.workspaceID else { return nil }
+
+        let key = AgentKinds.orClaude(record.agent)
+        let entries = work.agents.filter { $0.agentID == key }
+        guard entries.count <= 1 else { return nil }
+        if let entry = entries.first {
+            guard let registered = AgentKinds.of(entry) else { return nil }
+            harness = registered.name
+        } else {
+            guard let builtIn = AgentKinds.all.first(where: { $0.builtInID == key }) else { return nil }
+            harness = builtIn.name
+        }
+        workspace = space.label
+        if owner.kind == .git, let generation = app.dashboardGeneration(agent.hostID), let epoch = host.state.epoch {
+            changes = .init(branch: space.branch, generation: generation, epoch: epoch)
+        } else {
+            changes = nil
+        }
+        if let id = agent.parentID {
+            guard id != agent.id, let starter = AgentsData.agent(id, in: model.state),
+                  starter.hostID == agent.hostID, starter.workspaceID == agent.workspaceID,
+                  let original = model.destination(for: starter), model.agentDestinations()[id] == original,
+                  original.project == target.project, original.workspaceCreated == target.workspaceCreated,
+                  original.chatCreated >= space.createdMs, original.chatCreated <= record.createdMs,
+                  let chat = work.chats.first(where: { $0.chatID == id }), original.matches(chat),
+                  Self.readable(chat.title), chat.title != id,
+                  agent.task.utf8.elementsEqual("Started by \(chat.title)".utf8) else { return nil }
+            parent = chat.title
+        } else {
+            parent = nil
+        }
+    }
+
+    private static func readable(_ label: String) -> Bool {
+        label.utf8.count <= Limits.titleMaxBytes && !label.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+            && UUID(uuidString: label) == nil && !ToolCallText.sensitive(label)
+            && !label.unicodeScalars.contains {
+                $0.properties.generalCategory == .control || $0.properties.isBidiControl
+            }
+    }
+}
+
+private struct AgentsWorkspaceCounts: View {
+    let model: DashboardModel
+    let link: AgentsLink
+    let agent: DashboardAgent
+    @ObservedObject var work: WorkController
+    // Progress can change while the pinned turn stays the same. Keep its original branch.
+    @State var source: DashboardLastTurn.WorkspaceSource
+
+    var body: some View {
+        if let counts = agent.lastTurn?.workspaceCounts(for: agent, in: model, link: link, work: work, source: source) {
+            let look = model.look
+            let added = Text(verbatim: DiffCount.addedText(counts.added)).foregroundStyle(look.green)
+            let removed = Text(verbatim: DiffCount.removedText(counts.removed)).foregroundStyle(look.red)
+            Text("Current workspace changes  \(added) \(removed)")
+                .font(look.ui(DashboardMetrics.smallFont)).monospacedDigit()
+                .foregroundStyle(look.body)
+                .fixedSize(horizontal: false, vertical: true)
+                .accessibilityLabel(Text(verbatim: "Current workspace changes, \(counts.added) lines added, \(counts.removed) lines removed"))
+                .accessibilityIdentifier("agents.turn.workspaceChanges")
+        }
+    }
+}
 
 /// The agent in front: its request with the buttons of its chat's card, its last tool calls, and "Log" to its chat.
 struct AgentsMonitor: View {
@@ -297,6 +457,8 @@ struct AgentsMonitor: View {
         let look = model.look
         let agent = detail.agent
         let callout = detail.request != nil && model.layout() == .notion
+        let facts = detail.request == nil ? AgentsDetailFacts(agent, in: model, link: link) : nil
+        let turn = detail.request == nil ? DashboardRunningTurn.readings([agent], in: model)[agent.id] : nil
         let result = detail.request == nil ? agent.lastTurn?.line(for: agent, in: model, link: link) : nil
         VStack(alignment: .leading, spacing: 14) {
             HStack(alignment: .top, spacing: 10) {
@@ -312,7 +474,10 @@ struct AgentsMonitor: View {
                     }
                 VStack(alignment: .leading, spacing: 0) {
                     Text(agent.name).font(look.ui(DashboardMetrics.nameFont, .medium)).foregroundStyle(look.strong).lineLimit(1)
-                    Text(callout ? agent.model : role(agent)).font(look.ui(12.5)).foregroundStyle(look.muted).lineLimit(1)
+                    Text(verbatim: callout ? agent.model : role(agent, harness: facts?.harness))
+                        .font(look.ui(12.5)).foregroundStyle(look.muted)
+                        .lineLimit(facts == nil ? 1 : nil)
+                        .accessibilityIdentifier("agents.facts.role")
                     if let project = agent.project {
                         AgentsProjectLink(model: model, link: link, agent: agent, project: project,
                                           callout: callout, viewport: visible)
@@ -324,7 +489,23 @@ struct AgentsMonitor: View {
                     DashboardBadge(status: agent.status, look: look)
                 }
             }
-            if detail.request == nil, let turn = DashboardRunningTurn.readings([agent], in: model)[agent.id] {
+            if let facts {
+                VStack(alignment: .leading, spacing: 4) {
+                    Text(verbatim: "Workspace · \(facts.workspace)")
+                        .accessibilityIdentifier("agents.facts.workspace")
+                    if let parent = facts.parent {
+                        Text(verbatim: "Started by \(parent)")
+                            .accessibilityIdentifier("agents.facts.parent")
+                    }
+                    if let turn, turn.start > .distantPast, turn.start < .distantFuture {
+                        Text(verbatim: "Started at \(model.clock(of: turn.start))")
+                            .accessibilityIdentifier("agents.facts.start")
+                    }
+                }
+                .font(look.ui(DashboardMetrics.smallFont)).foregroundStyle(look.body)
+                .fixedSize(horizontal: false, vertical: true)
+            }
+            if let turn {
                 Text(verbatim: turn.label)
                     .font(look.ui(DashboardMetrics.smallFont)).monospacedDigit()
                     .foregroundStyle(look.body)
@@ -344,6 +525,11 @@ struct AgentsMonitor: View {
                     .foregroundStyle(agent.status == .failed ? look.red : look.body)
                     .fixedSize(horizontal: false, vertical: true)
                     .accessibilityIdentifier("agents.turn.outcome")
+                if let source = facts?.changes, let outcome = agent.lastTurn?.outcome, outcome.status == .completed,
+                   let work = model.owner?.work {
+                    AgentsWorkspaceCounts(model: model, link: link, agent: agent, work: work, source: source)
+                        .id(link.accessVisit).id(outcome.seq)
+                }
             } else if agent.status.needsOwner {
                 Text(agent.ask)
                     .font(look.ui(DashboardMetrics.bodyFont))
@@ -452,9 +638,10 @@ struct AgentsMonitor: View {
     }
 
     /// "Opus 5.5 on Home Mac", as the web's role line.
-    private func role(_ agent: DashboardAgent) -> String {
+    private func role(_ agent: DashboardAgent, harness: String?) -> String {
         let host = agent.project?.machine ?? link.chat?.chip(ofHost: agent.hostID)?.name ?? agent.hostID
         guard !host.isEmpty else { return agent.model }
+        if let harness, harness != agent.model { return "\(agent.model) · \(harness) on \(host)" }
         return "\(agent.model) on \(host)"
     }
 
@@ -755,6 +942,10 @@ struct AgentsTools: View {
                 Text("No verified tool history is loaded.").font(look.ui(12.5)).foregroundStyle(look.muted)
             }
             AgentsToolAccess(model: model, link: link, agent: front)
+            if !model.isFixture, detail.request == nil, front.status != .needsYou,
+               let work = model.registeredApp()?.work, model.owner?.work === work {
+                AgentsProjectTools(model: model, link: link, work: work, agent: front)
+            }
         }
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier(AgentsID.tools)

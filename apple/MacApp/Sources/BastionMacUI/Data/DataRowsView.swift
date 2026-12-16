@@ -395,6 +395,8 @@ private struct DataFilterBar: View {
 
 struct DataCellInspector: View {
     @ObservedObject var model: DataModel
+    var wide = false
+    @State private var presentation: UUID?
 
     var body: some View {
         VStack(spacing: 0) {
@@ -417,6 +419,8 @@ struct DataCellInspector: View {
             }
             details
         }
+        .onAppear { presentation = UUID() }
+        .onDisappear { presentation = nil }
     }
 
     static func position(_ row: Int, rows: BNDataResult, filtered: Bool) -> String {
@@ -444,8 +448,10 @@ struct DataCellInspector: View {
             if let cell = model.cell, let i = model.rowIndex, let j = model.columnIndex,
                let rows = model.rows, rows.rows.indices.contains(i), rows.columns.indices.contains(j) {
                 let row = rows.rows[i]
+                let source = model.filterSource
+                let visit = model.inspectorFieldVisit
                 VStack(alignment: .leading, spacing: 0) {
-                    value(cell, column: rows.columns[j], metadata: model.rowColumns?[j], expanded: row.cells[j].cut)
+                    value(cell, column: rows.columns[j], metadata: model.rowColumns?[j])
                     DataLook.line.frame(height: 1).padding(.horizontal, 16)
                     VStack(alignment: .leading, spacing: 4) {
                         Text(verbatim: title(row, columns: rows.columns, index: i))
@@ -455,8 +461,9 @@ struct DataCellInspector: View {
                     .padding(16)
                     ForEach(rows.columns.indices, id: \.self) { index in
                         if row.cells.indices.contains(index) {
-                            Button { [revision = model.gridID] in
-                                if revision == model.gridID { model.selectCell(row: i, column: index) }
+                            Button { [presentation] in
+                                guard let presentation, presentation == self.presentation, let visit else { return }
+                                model.inspectField(index, from: source, visit: visit)
                             } label: {
                                 HStack(spacing: 8) {
                                     Text(verbatim: rows.columns[index].name).foregroundStyle(DataLook.mute)
@@ -469,7 +476,9 @@ struct DataCellInspector: View {
                                 .contentShape(Rectangle())
                             }
                             .padding(.horizontal, 8)
+                            .disabled(visit == nil || presentation == nil)
                             .accessibilityAddTraits(index == j ? .isSelected : [])
+                            .accessibilityIdentifier("data.cell.field.\(index)")
                         }
                     }
                 }
@@ -494,7 +503,7 @@ struct DataCellInspector: View {
         return "Row \(index + 1)"
     }
 
-    private func value(_ cell: BNDataCell, column: BNDataResultColumn, metadata: BNDataColumn?, expanded: Bool) -> some View {
+    private func value(_ cell: BNDataCell, column: BNDataResultColumn, metadata: BNDataColumn?) -> some View {
         let json = ["json", "jsonb"].contains(column.type.lowercased())
         let type = metadata?.type ?? ""
         let time = DataCellPresentation.time(cell, type: type)
@@ -532,11 +541,9 @@ struct DataCellInspector: View {
             if json, let source = model.documentSource {
                 DataJSONShapeView(model: model, source: source).id(source.visit)
             }
-            if !json, metadata != nil,
-               model.page == .rows, model.rows?.hasError == false,
-               model.currentNavigation(grid: model.gridID, revision: model.structureID) {
-                DataImageButton(source: .cell(cell, column, expanded: expanded))
-                    .id(model.gridID).id(model.structureID).id(model.selectedRows)
+            if let image = model.inspectedImage {
+                DataCellImage(model: model, selection: image, wide: wide)
+                    .id(image.visit).id(image.cell.grid).id(image.cell.revision)
             }
             Group {
                 if cell.isNull {
@@ -559,5 +566,36 @@ struct DataCellInspector: View {
             .background(DataLook.wash, in: RoundedRectangle(cornerRadius: 8))
         }
         .padding(.horizontal, 16).padding(.vertical, 24)
+    }
+}
+
+private struct DataCellImage: View {
+    let model: DataModel
+    let selection: DataGridImage.Selection
+    let wide: Bool
+    @StateObject private var control = DataGridImage()
+
+    var body: some View {
+        let open = Binding(get: { control.isOpen(selection) }, set: { control.present($0, for: selection) })
+        // A background directly on the conditional button is dismantled when
+        // the inline preview takes its place. Keep the responder with this cell.
+        VStack(alignment: .leading, spacing: 0) {
+            DataImageButton(source: selection.source, presentation: open)
+        }
+        .background(Mount(control: control, model: model, selection: selection, wide: wide))
+    }
+
+    private struct Mount: NSViewRepresentable {
+        let control: DataGridImage
+        let model: DataModel
+        let selection: DataGridImage.Selection
+        let wide: Bool
+
+        func makeNSView(context: Context) -> DataGridImage { control }
+        func updateNSView(_ view: DataGridImage, context: Context) {
+            view.mount(model, selection: selection, wide: wide)
+        }
+
+        static func dismantleNSView(_ view: DataGridImage, coordinator: ()) { view.detach() }
     }
 }

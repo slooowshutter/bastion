@@ -179,7 +179,8 @@ impl LocalAgent {
     /// message is `Started`, then the agent says its first line.
     pub(crate) async fn start(setup: LocalSetup, conversation_id: String, ears_keys: Keys, voice_keys: Keys) -> Result<LocalAgent, String> {
         let ears = setup.ears.open(&ears_keys).await.map_err(|error| match error.status {
-            Some(401) => "Azure Speech refused the key: check it in Settings, Vault.".to_string(),
+            Some(401) if ears_keys.is_single() => "Azure Speech refused the key: check it in Settings, Vault.".to_string(),
+            Some(status) if crate::vault::key_refused(status) => INPUT_REFUSED.to_string(),
             _ => format!("the ears did not open: {error}"),
         })?;
         let (brain, server, calls) = Brain::start(&setup).await?;
@@ -1668,6 +1669,41 @@ for line in sys.stdin:
             tools: Vec::new(),
             on_limit,
         }
+    }
+
+    #[tokio::test]
+    async fn e4358_local_talk_reports_exhausted_keys_before_starting_the_brain() -> Result<(), Box<dyn std::error::Error>> {
+        use crate::voice_providers::requests::e3508::{Reply, pair, serve};
+        use bastion_protocol::ids::new_id;
+
+        let (first, backup) = (new_id(), new_id());
+        let run = async |url: String, keys: Keys| {
+            let mut setup = test_setup(PathBuf::new(), std::env::temp_dir().join(new_id()), Vec::new(), None);
+            setup.ears.key.key.clone_from(&first);
+            setup.ears.site = SpeechSite {
+                stt: url.replacen("http:", "ws:", 1),
+                tts: url,
+                loopback: true,
+            };
+            LocalAgent::start(setup, new_id(), keys, Keys::default()).await.err()
+        };
+        let header = "ocp-apim-subscription-key";
+        let pool = async |url| run(url, pair(&first, &backup)).await;
+        for status in [401, 402, 403, 429] {
+            let replies = [
+                (first.as_str(), Reply::Complete(429, "private")),
+                (backup.as_str(), Reply::Complete(status, "private")),
+            ];
+            let message = serve(header, &replies, &pool).await?;
+            assert!(message.as_deref() == Some(INPUT_REFUSED));
+        }
+        let lost = [(first.as_str(), Reply::Lost)];
+        let message = serve(header, &lost, &pool).await?.ok_or("expected a connection error")?;
+        assert!(message.starts_with("the ears did not open: ") && !message.contains(&first) && !message.contains(&backup));
+        let single = [(first.as_str(), Reply::Complete(401, "private"))];
+        let message = serve(header, &single, async |url| run(url, Keys::default()).await).await?;
+        assert!(message.as_deref() == Some("Azure Speech refused the key: check it in Settings, Vault."));
+        Ok(())
     }
 
     fn spawn_core_no_ears(

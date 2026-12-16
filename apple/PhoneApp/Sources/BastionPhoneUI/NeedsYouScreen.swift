@@ -283,6 +283,11 @@ struct NeedsYouValues: Equatable, Sendable {
     /// on you · 3 more things can wait".
     var summary: String { summaryParts.map(\.text).joined(separator: " · ") }
 
+    func workingLine(_ active: Int?) -> String? {
+        guard isEmpty, !stale, let active, active > 0 else { return nil }
+        return active == 1 ? "1 agent is still working." : "\(active) agents are still working."
+    }
+
     /// The parts of `summary`, in order: Chief's items, the agents stopped,
     /// and what can wait.
     var summaryParts: [NeedsYouSummaryPart] {
@@ -476,12 +481,13 @@ final class NeedsYouAnswers {
         let report: @MainActor (String) -> Void
     }
 
-    private(set) var visiting = false
+    private(set) var listVisit: UUID?
+    var visiting: Bool { listVisit != nil }
     private var submission: TestSubmission?
     var chiefSubmission: NeedsYouChiefReceipt?
 
     func testVisit(_ visible: Bool) {
-        visiting = visible
+        listVisit = visible ? UUID() : nil
         submission = nil
         chiefSubmission = nil
     }
@@ -500,6 +506,11 @@ final class NeedsYouAnswers {
 
     func dismissHomeTestReceipt(_ visit: UUID) {
         if submission?.homeVisit == visit { submission = nil }
+    }
+
+    func listSubmission(for key: NeedsYouAnswerKey) -> UUID? {
+        guard visiting, let submission, submission.homeVisit == nil, submission.key == key else { return nil }
+        return submission.id
     }
 
     func confirmedTest(in model: PhoneModel, homeVisit: UUID? = nil) -> UUID? {
@@ -668,6 +679,9 @@ struct NeedsYouScreen: View {
     var values: NeedsYouValues
     var actions = NeedsYouActions.none
     var answers: NeedsYouAnswers?
+    var failedStarts: NeedsYouFailedStarts?
+    var failedTurns: NeedsYouFailedTurns?
+    var working: Int?
     var approvalSource: LocalNotifier?
     var review: NeedsYouSteps.Review?
     var inspector: NeedsYouSteps.Inspector?
@@ -679,16 +693,37 @@ struct NeedsYouScreen: View {
     @State private var moved = false
     @State private var noting: NeedsYouNoting?
     @State private var filter = NeedsYouFilter()
+    @State private var retryVisit = UUID()
+    @State private var nextTest: NeedsYouNextTest?
     @Environment(\.phoneChief) private var phoneChief
 
     private static let space = "needs-you.list"
 
     var body: some View {
-        let matches = filter.apply(to: values)
+        ScrollViewReader { reader in content(reader) }
+    }
+
+    private func answer(_ test: NeedsYouTest, _ choice: BNTestAnswer, note: String = "", visible: [NeedsYouTest]) {
+        actions.answer(test, choice, note)
+        nextTest = answers.flatMap { NeedsYouNextTest(after: test, visible: visible, filter: filter, answers: $0) }
+    }
+
+    private func nextState(_ tests: [NeedsYouTest]) -> NeedsYouNextTest.State {
+        guard let nextTest, let answers, let model = approvalSource?.model, phase == .active,
+              response == nil else { return .cancel }
+        guard noting == nil else { return .waiting }
+        return nextTest.state(visible: tests, filter: filter, answers: answers, model: model)
+    }
+
+    private func content(_ reader: ScrollViewProxy) -> some View {
+        let starts = phase == .active && noting == nil ? failedStarts?.starts ?? [] : []
+        let turns = phase == .active && noting == nil ? failedTurns?.items ?? [] : []
+        let matches = filter.apply(to: values, failedStarts: starts, failedTurns: turns)
+        let state = nextState(matches.visible.tests)
         let source = phase == .active && noting == nil ? approvalSource : nil
         let stopped = source.flatMap { review == nil ? nil : NeedsYouSteps.current(in: $0.model) }
-        VStack(spacing: 0) {
-            NeedsYouHead(values: values, shipping: matches.visible.shippingCount)
+        return VStack(spacing: 0) {
+            NeedsYouHead(values: values, shipping: matches.visible.shippingCount, starts: starts.count, turns: turns.count)
                 .overlay(alignment: .bottom) { PhoneHairline().opacity(moved ? 1 : 0) }
             if let answers, response == nil, let model = source?.model, let id = answers.confirmedTest(in: model) {
                 NeedsYouResponse.testAnswer(answers, id: id)
@@ -712,9 +747,9 @@ struct NeedsYouScreen: View {
                             }
                         }
                         .padding(PhoneTheme.Metric.side)
-                    } else if values.isEmpty {
-                        NothingWaits()
-                    } else if matches.visible.isEmpty {
+                    } else if values.isEmpty && starts.isEmpty && turns.isEmpty {
+                        NothingWaits(working: values.workingLine(working))
+                    } else if matches.isEmpty {
                         Text("No items match these filters.")
                             .phoneFont(N.emptyTitleSize, .semibold)
                             .foregroundStyle(C.text)
@@ -722,7 +757,8 @@ struct NeedsYouScreen: View {
                             .padding(.top, N.emptyTop)
                             .accessibilityIdentifier("needsYou.filteredEmpty")
                     }
-                    groups(matches.visible)
+                    groups(matches.visible, starts: matches.failedStarts, turns: matches.failedTurns,
+                           reveal: state == .reveal ? nextTest : nil, reader: reader)
                     if let source {
                         NeedsYouDoneToday(model: source.model, filter: filter)
                     }
@@ -738,15 +774,27 @@ struct NeedsYouScreen: View {
             }
             .contentMargins(.bottom, W.listBottom, for: .scrollContent)
             .coordinateSpace(name: Self.space)
-            .onPreferenceChange(ListOffsetKey.self) { moved = $0 < -PhoneTheme.Metric.moved }
-            if !values.isEmpty || filter.isActive {
+            .onPreferenceChange(ListOffsetKey.self) {
+                moved = $0 < -PhoneTheme.Metric.moved
+                if state == .waiting { nextTest = nil }
+            }
+            if !values.isEmpty || !starts.isEmpty || !turns.isEmpty || filter.isActive {
                 NeedsYouFilterBar(filter: $filter, matches: matches)
             }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .background(C.bg.ignoresSafeArea())
+        // Touch down precedes the answer button's release. A later touch belongs to the owner.
+        .simultaneousGesture(DragGesture(minimumDistance: 0).onChanged { _ in
+            if nextTest != nil { nextTest = nil }
+        })
+        .onChange(of: state) { _, state in if state == .cancel { nextTest = nil } }
+        .onChange(of: filter) { retryVisit = UUID(); nextTest = nil }
+        .onDisappear { retryVisit = UUID(); nextTest = nil }
         .onChange(of: noting?.id) { _, item in
+            retryVisit = UUID()
             if item != nil {
+                nextTest = nil
                 answers?.dismissTestReceipt()
                 answers?.dismissChiefReceipt()
             }
@@ -759,7 +807,7 @@ struct NeedsYouScreen: View {
             case .test(let test):
                 NeedsYouNoteSheet(words: .doesNotWork(test), available: {
                     phase == .active && (actions.permitsAnswer?(test) ?? test.canAnswer)
-                }) { note in actions.answer(test, .doesNotWork, note) }
+                }) { note in answer(test, .doesNotWork, note: note, visible: matches.visible.tests) }
             case .chief(let chief, let choiceID):
                 NeedsYouNoteSheet(words: NeedsYouChiefWords.note(chief, choiceID: choiceID)) { note in
                     actions.answerChief(chief, choiceID, note)
@@ -770,8 +818,9 @@ struct NeedsYouScreen: View {
         .accessibilityIdentifier("screen.needsYou")
     }
 
-    @ViewBuilder private func groups(_ values: NeedsYouValues) -> some View {
-        let heads = [!values.asks.isEmpty, !values.tests.isEmpty, !values.setups.isEmpty]
+    @ViewBuilder private func groups(_ values: NeedsYouValues, starts: [PhoneHomeFailedStart], turns: [NeedsYouFailedTurns.Item],
+                                     reveal: NeedsYouNextTest?, reader: ScrollViewProxy) -> some View {
+        let heads = [!values.asks.isEmpty, !values.tests.isEmpty, !values.setups.isEmpty, !starts.isEmpty, !turns.isEmpty]
         let chief = !values.chief.isEmpty
         if chief {
             NeedsYouChiefHead(count: values.chief.count)
@@ -812,20 +861,56 @@ struct NeedsYouScreen: View {
                 .phoneCardRow(first: place == 0, last: place == values.asks.count - 1, inset: W.rowDot + W.rowDotGap)
             }
         }
+        if let failedStarts, !starts.isEmpty {
+            WorkspaceGroupHead(title: "Couldn’t start", count: starts.count, first: !chief && !heads[0])
+            PhoneHomeFailedStarts(starts: starts, controls: failedStarts.controls, presented: { [retryVisit, filter] start in
+                phase == .active && noting == nil && self.retryVisit == retryVisit && self.filter == filter
+                    && failedStarts.current(start)
+            }, inspect: failedStarts.open)
+            .id(retryVisit)
+            .padding(.horizontal, PhoneTheme.Metric.side)
+        }
+        if let failedTurns, !turns.isEmpty {
+            WorkspaceGroupHead(title: "Failed turns", count: turns.count, first: !chief && !heads[0] && starts.isEmpty)
+            ForEach(Array(turns.enumerated()), id: \.element.id) { index, item in
+                Button { [retryVisit, filter] in
+                    guard phase == .active, noting == nil, self.retryVisit == retryVisit, self.filter == filter else { return }
+                    failedTurns.open(item)
+                } label: { NeedsYouFailedTurnRow(item: item) }
+                .buttonStyle(PhoneCardRowStyle(first: index == 0, last: index == turns.count - 1))
+                .accessibilityHint("Opens the agent to review this failure")
+                .accessibilityIdentifier("needsYou.failedTurn.\(item.agent.id.recordID).\(item.agent.id.chatID)")
+            }
+        }
+        let firstWork = !chief && !heads[0] && starts.isEmpty && turns.isEmpty
         if heads[1] {
-            WorkspaceGroupHead(title: "To test", count: values.tests.count, first: !chief && !heads[0])
+            WorkspaceGroupHead(title: "To test", count: values.tests.count, first: firstWork)
             VStack(spacing: N.cardGap) {
                 ForEach(values.tests) { test in
                     TestCard(
                         test: test, project: values.projects[PhoneGitKey(recordID: test.recordID, workspaceID: test.workspaceID)],
-                        openWorkspace: opener(test), answer: { actions.answer(test, $0, "") }, note: { noting = .test(test) }
+                        openWorkspace: opener(test), answer: { answer(test, $0, visible: values.tests) }, note: { noting = .test(test) }
                     )
+                    .id(test.key)
+                    .background {
+                        if let reveal, reveal.key == test.key {
+                            Color.clear.onGeometryChange(for: Bool.self) { geometry in
+                                NeedsYouNextTest.titleOutside(geometry.bounds(of: .scrollView))
+                            } action: { outside in
+                                guard nextTest?.submission == reveal.submission else { return }
+                                defer { nextTest = nil }
+                                if outside, nextState(values.tests) == .reveal {
+                                    reader.scrollTo(test.key, anchor: .top)
+                                }
+                            }
+                        }
+                    }
                     .transition(.opacity.combined(with: .move(edge: .leading)))
                 }
             }
         }
         if heads[2] {
-            WorkspaceGroupHead(title: "To do", count: values.setups.count, first: !chief && !heads[0] && !heads[1])
+            WorkspaceGroupHead(title: "To do", count: values.setups.count, first: firstWork && !heads[1])
             ForEach(Array(values.setups.enumerated()), id: \.element.id) { place, setup in
                 Button { actions.openSetup(setup) } label: { SetupRow(setup: setup, manyMachines: values.manyMachines) }
                     .buttonStyle(PhoneCardRowStyle(first: place == 0, last: place == values.setups.count - 1, inset: W.rowDot + W.rowDotGap))
@@ -901,9 +986,11 @@ extension NeedsYouScreen {
 
 // MARK: Head
 
-private struct NeedsYouHead: View {
+struct NeedsYouHead: View {
     var values: NeedsYouValues
     let shipping: Int
+    let starts: Int
+    let turns: Int
 
     @Environment(\.dynamicTypeSize) private var setting
 
@@ -931,7 +1018,7 @@ private struct NeedsYouHead: View {
                 summary
                     .phoneFont(W.orgMetaSize)
                     .accessibilityElement(children: .ignore)
-                    .accessibilityLabel(values.stale ? values.summary + " · " + NeedsYouValues.notUpToDate : values.summary)
+                    .accessibilityLabel(spokenSummary)
                     .accessibilityIdentifier("needsYou.summary")
                 if shipping > 0 {
                     Text("\(shipping) ready to ship")
@@ -946,6 +1033,24 @@ private struct NeedsYouHead: View {
         }
         .padding(.horizontal, PhoneTheme.Metric.side)
         .frame(minHeight: W.headHeight)
+    }
+
+    // Failure rows are separate from the waiting badge, but the list is not empty.
+    var summaryParts: [NeedsYouSummaryPart] {
+        guard values.isEmpty, starts > 0 || turns > 0 else { return values.summaryParts }
+        var parts = [NeedsYouSummaryPart]()
+        if starts > 0 {
+            parts.append(.init(text: starts == 1 ? "1 failed start" : "\(starts) failed starts", tone: .quiet))
+        }
+        if turns > 0 {
+            parts.append(.init(text: turns == 1 ? "1 failed turn" : "\(turns) failed turns", tone: .quiet))
+        }
+        return parts
+    }
+
+    var spokenSummary: String {
+        let text = summaryParts.map(\.text).joined(separator: " · ")
+        return values.stale ? text + " · " + NeedsYouValues.notUpToDate : text
     }
 
     /// Chief's items in the accent, the agents stopped in orange, what can
@@ -970,7 +1075,8 @@ private struct NeedsYouHead: View {
     /// The parts, never empty: "Not up to date" goes after the last part of
     /// what can wait, or alone.
     private var parts: [Text] {
-        var texts = values.summaryParts.map { part in
+        let parts = summaryParts
+        var texts = parts.map { part in
             switch part.tone {
             case .chief: Text(part.text).foregroundColor(C.accent)
             case .stopped: Text(part.text).foregroundColor(C.orange)
@@ -979,7 +1085,7 @@ private struct NeedsYouHead: View {
         }
         guard values.stale else { return texts }
         let away = Text(NeedsYouValues.notUpToDate).foregroundColor(C.amber)
-        if let last = values.summaryParts.last, last.tone == .quiet, texts.count > 1 {
+        if let last = parts.last, last.tone == .quiet, texts.count > 1 {
             texts[texts.count - 1] = texts[texts.count - 1] + Text(" · ").foregroundColor(C.faint) + away
         } else {
             texts.append(away)
@@ -1377,6 +1483,8 @@ private struct LaterButton: View {
 // MARK: Nothing waits
 
 private struct NothingWaits: View {
+    let working: String?
+
     static let kinds: [(symbol: String, text: String)] = [
         ("questionmark.bubble", "A question or a result from Chief, or a lane of one of its plans to test."),
         ("hand.raised", "An agent that asks for your answer, or waits for a usage limit."),
@@ -1389,9 +1497,14 @@ private struct NothingWaits: View {
     var body: some View {
         let box = N.emptyBox * PhoneTheme.factor(setting)
         VStack(alignment: .leading, spacing: 0) {
-            Text("Nothing waits on you")
+            Label("Nothing waits on you", systemImage: "checkmark.circle")
                 .phoneFont(N.emptyTitleSize, .semibold)
                 .foregroundStyle(C.text)
+            if let working {
+                Text(verbatim: working)
+                    .phoneFont(W.detailSize)
+                    .foregroundStyle(C.mute)
+            }
             Text("What your agents need from you shows here, from every Mac:")
                 .phoneFont(W.detailSize)
                 .foregroundStyle(C.mute)

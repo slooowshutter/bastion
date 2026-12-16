@@ -52,6 +52,8 @@ struct NeedsYouProjectMenu: View {
                     } icon: {
                         PhoneProjectBadge(face: project.face, size: N.headIcon)
                     }
+                    .accessibilityHidden(false)
+                    .accessibilityLabel(Text(verbatim: project.label))
                     .tag(Optional(project.id))
                 }
             }
