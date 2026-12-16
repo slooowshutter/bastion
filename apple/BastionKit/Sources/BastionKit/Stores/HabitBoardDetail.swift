@@ -29,8 +29,15 @@ struct HabitBoardDetail: View {
                 report(latest)
                 ForEach(row.habit.history.indices.dropFirst(), id: \.self) { index in
                     let run = row.habit.history[index]
-                    DisclosureGroup(HabitRow.date(run.ranMs)) { report(run) }
+                    DisclosureGroup {
+                        report(run)
+                    } label: {
+                        Text(verbatim: Self.summary(run))
+                            .fixedSize(horizontal: false, vertical: true)
+                    }
                 }
+                // Runs have no ID and can share timestamps. Indices are stable only within one history.
+                .id(historyID)
             } else {
                 Text("No reports yet.").foregroundStyle(.secondary)
             }
@@ -49,6 +56,22 @@ struct HabitBoardDetail: View {
         }
         .frame(maxWidth: .infinity, alignment: .leading)
         .fixedSize(horizontal: false, vertical: true)
+    }
+
+    struct HistoryID: Hashable {
+        let habitID: String
+        let createdMs: UInt64
+        let runs: [BNHabitRun]
+    }
+
+    var historyID: HistoryID {
+        HistoryID(habitID: row.id, createdMs: row.habit.createdMs, runs: row.habit.history)
+    }
+
+    static func summary(_ run: BNHabitRun) -> String {
+        let origin = run.manual ? "Manual report" : "Weekly report"
+        let unit = run.calls == 1 ? "tool call" : "tool calls"
+        return "\(origin) · \(HabitRow.date(run.ranMs)) · \(run.calls.formatted()) \(unit)"
     }
 
     @ViewBuilder private var actions: some View {
