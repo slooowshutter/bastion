@@ -3,12 +3,14 @@ import BastionKit
 
 @MainActor
 final class DockTitleAction: HoverControl {
-    enum Kind { case settings, reset, terminal, tools }
+    enum Kind: String { case settings, reset, sidebar, terminal, tools }
 
     fileprivate struct PanelTarget: Equatable {
-        let host: String
-        let workspace: String
-        let created: UInt64
+        let window: ObjectIdentifier
+        let home: Bool
+        let host: String?
+        let workspace: String?
+        let created: UInt64?
         let panel: String
         let view: ObjectIdentifier
         let group: DockGroup
@@ -30,8 +32,8 @@ final class DockTitleAction: HoverControl {
             identifier = NSUserInterfaceItemIdentifier(kind == .settings ? "dock.settings" : "dock.resetLayout")
             setAccessibilityLabel(kind == .settings ? "Settings" : "Reset the layout")
             toolTip = kind == .settings ? "Settings (⌘,)" : "Reset the layout"
-        case .terminal, .tools:
-            identifier = NSUserInterfaceItemIdentifier(kind == .terminal ? "dock.terminal" : "dock.tools")
+        case .sidebar, .terminal, .tools:
+            identifier = NSUserInterfaceItemIdentifier("dock.\(kind.rawValue)")
             focusRingType = .exterior
         }
         isHidden = true
@@ -58,10 +60,14 @@ final class DockTitleAction: HoverControl {
             onPress = nil
             return
         }
-        let name = kind == .terminal ? "terminal" : "tools"
-        let label = "\(next.visible ? "Hide" : "Show") the \(name)"
+        let name = kind == .sidebar ? "Sidebar" : "the \(kind.rawValue)"
+        let label = "\(next.visible ? "Hide" : "Show") \(name)"
         setAccessibilityLabel(label)
-        toolTip = kind == .terminal ? "\(label) group" : "\(label) group (⌥⌘B)"
+        if kind == .sidebar {
+            toolTip = "\(label) (⌘B)"
+        } else {
+            toolTip = kind == .terminal ? "\(label) group" : "\(label) group (⌥⌘B)"
+        }
         setAccessibilityHelp(toolTip)
         onPress = { [weak self] in _ = self?.toggle(next) }
     }
@@ -108,6 +114,7 @@ final class DockTitleAction: HoverControl {
         switch kind {
         case .settings: PaletteGlyph.settings.draw(in: bounds, size: DockMetrics.branchGlyph, color: color)
         case .reset: GSGlyph.refresh.draw(in: bounds, size: DockMetrics.branchGlyph, color: color)
+        case .sidebar: StatusBarLook.drawSymbol("sidebar.left", in: bounds, color: color)
         case .terminal: StatusBarLook.drawSymbol("terminal", in: bounds, color: color)
         case .tools: StatusBarLook.drawSymbol("sidebar.right", in: bounds, color: color)
         }
@@ -131,13 +138,30 @@ extension DockWindowController {
     }
 
     fileprivate func panelTarget(for button: DockTitleAction, in selection: WorkSelection?) -> DockTitleAction.PanelTarget? {
-        guard let selection, dock.model.groups.count > 1,
-              button === root.toolsButton || button === root.terminalButton else { return nil }
-        let id = button === root.toolsButton ? toolsPanel : terminalPanel
-        guard let id, let panel = dock.panel(id), let group = dock.model.group(holding: id) else { return nil }
+        let id: String?
+        var selected = selection
+        if button === root.sidebarButton {
+            // The Sidebar remains beside Home, even before a workspace has been selected.
+            guard AppearanceSettings.current.layout == .notion, !root.settingsButton.isHidden,
+                  root.chiefHost == nil, root.isHome == home.isOn, let work, work.chiefWorkspace == nil,
+                  let workShell, dock.panel(DockWorkShell.panelID)?.view === workShell.view else { return nil }
+            if root.isHome {
+                guard HomeStage.sidebarGroup(in: dock) != nil else { return nil }
+                selected = work.selected
+            } else if selection == nil {
+                guard !root.isBranch, work.selected == nil else { return nil }
+            }
+            id = DockWorkShell.panelID
+        } else {
+            guard selection != nil, button === root.toolsButton || button === root.terminalButton else { return nil }
+            id = button === root.toolsButton ? toolsPanel : terminalPanel
+        }
+        guard let window, let id, let panel = dock.panel(id), dock.model.groups.count > 1,
+              let group = dock.model.group(holding: id) else { return nil }
         let visible = dock.placement.rect(of: group.id) != nil
         guard !visible || dock.placement.groups.count > 1 else { return nil }
-        return .init(host: selection.hostID, workspace: selection.workspace.workspaceID, created: selection.workspace.createdMs,
+        return .init(window: ObjectIdentifier(window), home: root.isHome, host: selected?.hostID ?? work?.currentHostID,
+                     workspace: selected?.workspace.workspaceID, created: selected?.workspace.createdMs,
                      panel: id, view: ObjectIdentifier(panel.view), group: group, maximized: dock.model.maximized, visible: visible)
     }
 
@@ -148,6 +172,9 @@ extension DockWindowController {
         root.toolsButton.placePanel(panelTarget(for: root.toolsButton, in: selection), after: left, before: right)
         root.terminalButton.placePanel(panelTarget(for: root.terminalButton, in: selection), after: left,
                                        before: root.toolsButton.isHidden ? right : root.toolsButton.frame.minX)
+        let existing = [root.terminalButton, root.toolsButton, root.resetButton, root.settingsButton]
+        root.sidebarButton.placePanel(panelTarget(for: root.sidebarButton, in: selection), after: left,
+                                      before: existing.first { !$0.isHidden }?.frame.minX ?? right)
     }
 
     func installTitleActions(style: StyleModel) {

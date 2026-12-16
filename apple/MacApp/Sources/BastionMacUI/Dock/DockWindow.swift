@@ -54,6 +54,7 @@ final class DockRootView: NSView {
     let commandCenter: DockCommandCenter
     let settingsButton: DockTitleAction
     let resetButton: DockTitleAction
+    let sidebarButton: DockTitleAction
     let terminalButton: DockTitleAction
     let toolsButton: DockTitleAction
     /// Part 22, card A2206 (CONTRACTS-22.md 6.2 rule 4). While Home is on, the
@@ -125,6 +126,7 @@ final class DockRootView: NSView {
         commandCenter = DockCommandCenter(style: style)
         settingsButton = DockTitleAction(.settings, style: style)
         resetButton = DockTitleAction(.reset, style: style)
+        sidebarButton = DockTitleAction(.sidebar, style: style)
         terminalButton = DockTitleAction(.terminal, style: style)
         toolsButton = DockTitleAction(.tools, style: style)
         super.init(frame: .zero)
@@ -137,6 +139,7 @@ final class DockRootView: NSView {
         addSubview(commandCenter, positioned: .above, relativeTo: dock)
         addSubview(settingsButton, positioned: .above, relativeTo: dock)
         addSubview(resetButton, positioned: .above, relativeTo: dock)
+        addSubview(sidebarButton, positioned: .above, relativeTo: dock)
         addSubview(terminalButton, positioned: .above, relativeTo: dock)
         addSubview(toolsButton, positioned: .above, relativeTo: dock)
         NotificationCenter.default.addObserver(self, selector: #selector(styleChanged(_:)), name: StyleModel.didChange, object: style)
@@ -161,6 +164,7 @@ final class DockRootView: NSView {
         commandCenter.linkHighlight?.update(accent: style.tokens.accent)
         settingsButton.needsDisplay = true
         resetButton.needsDisplay = true
+        sidebarButton.needsDisplay = true
         terminalButton.needsDisplay = true
         toolsButton.needsDisplay = true
         needsLayout = true
@@ -461,7 +465,7 @@ final class DockRootView: NSView {
 
     /// The leftmost visible control takes priority over all workspace labels.
     var titleTextEnd: CGFloat {
-        let buttons: [NSView] = [commandCenter, terminalButton, toolsButton]
+        let buttons: [NSView] = [commandCenter, sidebarButton, terminalButton, toolsButton]
         let right = buttons.first { !$0.isHidden }?.frame.minX ?? controlsStart
         return max(DockMetrics.titleLead, right - DockMetrics.titleSpacing)
     }
