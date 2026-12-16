@@ -605,6 +605,8 @@ public enum Limits {
     public static let vaultNameMaxBytes = 64
     /// `value` of any key of the Vault, in UTF-8 bytes (`VAULT_VALUE_MAX_BYTES`).
     public static let vaultValueMaxBytes = 8_192
+    /// Shorter Vault values hide every Unicode scalar (`VAULT_MASK_MIN_CHARS`).
+    public static let vaultMaskMinChars = 16
     /// Keys of the owner's in the Vault, the built-in rows not counted (`VAULT_KEYS_MAX`).
     public static let vaultKeysMax = 100
     /// The loopback port of the Mac app during a sign-in to X (`X_LOGIN_PORT`).

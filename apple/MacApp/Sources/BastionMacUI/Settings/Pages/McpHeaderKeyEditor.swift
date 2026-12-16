@@ -180,6 +180,9 @@ import SwiftUI
                     move(key, up: true, visit: visit).disabled(index == 0)
                     move(key, up: false, visit: visit).disabled(index == list.keys.count - 1)
                     Menu {
+                        KeyPriorityLastButton(name: key.name, index: index, count: list.keys.count) {
+                            draft.move(key.keyID, move: .last, visit: visit, submit: submit)
+                        }
                         Button("Rename…") { draft.begin(.rename, keyID: key.keyID, visit: visit) }
                         Button("Replace…") { draft.begin(.replace, keyID: key.keyID, visit: visit) }
                         Button("Remove…", role: .destructive) { draft.begin(.remove, keyID: key.keyID, visit: visit) }

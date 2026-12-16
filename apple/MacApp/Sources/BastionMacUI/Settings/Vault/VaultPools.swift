@@ -68,7 +68,7 @@ extension BNVaultPool {
 }
 
 enum KeyPriorityMove {
-    case up, down, first
+    case up, down, first, last
 
     func order(_ ids: [String], moving id: String) -> [String]? {
         guard let from = ids.firstIndex(of: id) else { return nil }
@@ -76,6 +76,7 @@ enum KeyPriorityMove {
         case .up: from - 1
         case .down: from + 1
         case .first: 0
+        case .last: ids.count - 1
         }
         guard from != to, ids.indices.contains(to) else { return nil }
         var ordered = ids
@@ -98,6 +99,20 @@ struct KeyPriorityFirstButton: View {
         .buttonStyle(.plain)
         .help("Move to first")
         .accessibilityLabel(Text(verbatim: "Move \(name) to first"))
+    }
+}
+
+struct KeyPriorityLastButton: View {
+    let name: String
+    let index: Int
+    let count: Int
+    let action: () -> Void
+
+    var body: some View {
+        if index < count - 1 {
+            Button("Move to last", action: action)
+                .accessibilityLabel(Text(verbatim: "Move \(name) to last"))
+        }
     }
 }
 
@@ -233,6 +248,13 @@ struct VaultPools: View {
                 moveButton(key, in: pool, up: true, enabled: index > 0)
                 moveButton(key, in: pool, up: false, enabled: index < pool.keys.count - 1)
                 Menu {
+                    if let listing = facts.checkedOrderListing {
+                        KeyPriorityLastButton(name: key.name, index: index, count: pool.keys.count) {
+                            feed.during(visit) {
+                                feed.movePoolKey(key.keyID, move: .last, in: pool, hostID: hostID, listing: listing)
+                            }
+                        }
+                    }
                     Button("Rename…") { feed.during(visit) { feed.editPool(.rename, keyID: key.keyID, in: pool, hostID: hostID) } }
                     if key.keyID != "primary" {
                         Button("Replace…") { feed.during(visit) { feed.editPool(.replace, keyID: key.keyID, in: pool, hostID: hostID) } }
