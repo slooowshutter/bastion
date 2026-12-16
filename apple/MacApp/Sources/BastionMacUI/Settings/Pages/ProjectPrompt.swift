@@ -13,8 +13,13 @@ struct ProjectPromptSource: Equatable {
 
     @MainActor init?(_ ref: ProjectSettingsRef, in model: SettingsModel) {
         guard model.page == .projects, model.query.isEmpty, !model.confirmingRestore,
-              let app = model.app, app.work.settingsProject == ref,
-              app.pairing.protocolVersion(ofHost: ref.hostID) == Limits.protocolVersion,
+              let app = model.app, app.work.settingsProject == ref else { return nil }
+        self.init(ref, app: app)
+    }
+
+    /// The dock can check for this section without changing the Settings picker.
+    @MainActor init?(_ ref: ProjectSettingsRef, app: AppModel) {
+        guard app.pairing.protocolVersion(ofHost: ref.hostID) == Limits.protocolVersion,
               let scope = ProjectPreferenceScope(ref, app: app), scope.machine.record.deviceID != "cli",
               BastionID.isValid(scope.machine.welcome),
               app.hosts.values.count(where: { $0.welcomeHostID == scope.machine.welcome }) == 1,

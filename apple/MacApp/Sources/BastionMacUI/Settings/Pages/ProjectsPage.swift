@@ -129,6 +129,12 @@ struct ProjectsSource: Sendable {
     }
 }
 
+/// Additional destinations in the Projects page, separate from the repository form.
+enum ProjectPageField: String {
+    case run = "project.run", check = "project.check", preview = "project.preview"
+    case model = "project.model", effort = "project.effort", prompt = "project.prompt"
+}
+
 /// One row of the Projects page: the web's settings with `project: true`, in its order and words, then the
 /// sheet's two that the web lacks.
 enum ProjectsRow: String, CaseIterable, Identifiable, Sendable {
@@ -448,19 +454,23 @@ private struct ProjectsBody: View {
                         if let run = ProjectRunSetting(scope, app: app) {
                             ProjectRunSection(model: model, setting: run, defaults: defaults)
                                 .id(run.identity)
+                                .settingsRow(ProjectPageField.run.rawValue, model: model)
                         }
                         if let check = ProjectRunSetting(scope, app: app, check: true) {
                             ProjectRunSection(model: model, setting: check, defaults: defaults)
                                 .id(check.identity)
+                                .settingsRow(ProjectPageField.check.rawValue, model: model)
                         }
                         ProjectPreviewSection(model: model, scope: scope, defaults: defaults)
                             .id(scope.key)
+                            .settingsRow(ProjectPageField.preview.rawValue, model: model)
                     }
                     ProjectChatSection(settings: model, store: app.chat.chatSettings, ref: ref)
                         .id(ref)
                     if let source = ProjectPromptSource(ref, in: model) {
                         ProjectPromptSection(model: model, work: work, source: source)
                             .id(ref)
+                            .settingsRow(ProjectPageField.prompt.rawValue, model: model)
                     }
                 }
             }

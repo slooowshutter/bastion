@@ -42,7 +42,46 @@ struct DockProjectLink {
     }
 }
 
-private enum DockProjectAction: Equatable { case settings, field(ProjectsRow), agents, files, environment }
+private enum DockProjectAction: Equatable { case settings, field(String), agents, files, environment }
+
+/// A Settings destination must still exist on the original pairing when clicked.
+/// Retain the identities, never the saved settings or command text.
+private struct DockProjectDestinations: Equatable {
+    let registration: ObjectIdentifier
+    let scopeKey: String
+    let epoch: UInt32
+    let generation: Int
+    let target: ProjectPromptTarget
+    let kind: BNProjectKind
+    let fields: [ProjectPageField]
+
+    @MainActor init?(_ report: DockProjectReport?, work: WorkController?, chat: ChatController?, app: AppModel?) {
+        guard let report, !report.broken, let app, app.work === work, app.chat === chat,
+              let selected = work?.selected, let project = selected.project, let chat,
+              BastionID.isValid(selected.workspace.workspaceID), selected.workspace.createdMs > 0,
+              selected.workspace.archivedMs == 0, selected.workspace.moveID.isEmpty,
+              selected.workspace.movedMs == 0, selected.workspace.movedToHostID.isEmpty,
+              let scope = ProjectPreferenceScope(report.ref, app: app),
+              ObjectIdentifier(scope.machine.connection) == report.connection,
+              app.hosts.values.count(where: { $0.welcomeHostID == scope.machine.welcome }) == 1,
+              let target = ProjectPromptTarget(project: project, organization: scope.organization)
+        else { return nil }
+        registration = ObjectIdentifier(app)
+        scopeKey = scope.key
+        epoch = scope.epoch
+        generation = scope.generation
+        self.target = target
+        kind = project.kind
+        var shown: [ProjectPageField] = []
+        if chat.defaults != nil {
+            if ProjectRunSetting(scope, app: app) != nil { shown += [.run, .check] }
+            shown.append(.preview)
+        }
+        shown += [.model, .effort]
+        if ProjectPromptSource(report.ref, app: app) != nil { shown.append(.prompt) }
+        fields = shown
+    }
+}
 
 /// Retain only what this panel can show and the identity needed to check an action.
 private struct DockProjectReport: Equatable {
@@ -155,6 +194,7 @@ private struct DockProjectReport: Equatable {
     private weak var work: WorkController?
     private weak var chat: ChatController?
     private var report: DockProjectReport?
+    private var destinations: DockProjectDestinations?
     var registeredApp: () -> AppModel? = { SettingsWindowController.app }
     var openField: (String) -> Void = { SettingsWindowController.open(page: .projects, row: $0) }
     private var tokens = Theme.style
@@ -170,7 +210,8 @@ private struct DockProjectReport: Equatable {
 
     func refresh(work: WorkController?, chat: ChatController?, style: StyleModel) {
         let next = DockProjectReport.read(work: work, chat: chat)
-        let changed = self.work !== work || self.chat !== chat || report != next
+        let fields = DockProjectDestinations(next, work: work, chat: chat, app: registeredApp())
+        let changed = self.work !== work || self.chat !== chat || report != next || destinations != fields
         guard changed || tokens != style.tokens else { return }
         if changed {
             visit = UUID()
@@ -179,6 +220,7 @@ private struct DockProjectReport: Equatable {
         self.work = work
         self.chat = chat
         report = next
+        destinations = fields
         tokens = style.tokens
         host.rootView = page()
     }
@@ -221,7 +263,8 @@ private struct DockProjectReport: Equatable {
     }
 
     private func page() -> DockProjectPage {
-        DockProjectPage(report: report, section: section, tokens: tokens, highlight: highlight, choose: { [weak self, visit] next in
+        DockProjectPage(report: report, fields: destinations?.fields ?? [], section: section,
+                        tokens: tokens, highlight: highlight, choose: { [weak self, visit] next in
             guard let self, self.visit == visit else { return }
             self.choose(next)
         }, open: { [weak self, visit] action in
@@ -245,14 +288,28 @@ private struct DockProjectReport: Equatable {
             work.send(ProjectSettingsAction.choose(hostID: ref.hostID, projectID: ref.projectID))
             guard work.settingsProject == ref, report == DockProjectReport.read(work: work, chat: chat) else { return }
             work.openSettings(.projects)
-        case .field(let row):
-            guard report.shows(row), let app = registeredApp(), app.work === work, app.chat === chat,
+        case .field(let id):
+            guard let app = registeredApp(), app.work === work, app.chat === chat,
                   let target = LiveMachineTarget.resolve(ref.hostID, in: app),
                   ObjectIdentifier(target.connection) == report.connection else { return }
-            work.send(ProjectSettingsAction.choose(hostID: ref.hostID, projectID: ref.projectID))
-            guard work.settingsProject == ref, registeredApp() === app,
-                  report == DockProjectReport.read(work: work, chat: chat) else { return }
-            openField(row.id)
+            let source = ProjectsSource.of(app)
+            let originalVisit = visit
+            @MainActor func available() -> Bool {
+                guard originalVisit == visit, registeredApp() === app,
+                      report == DockProjectReport.read(work: work, chat: chat) else { return false }
+                if let row = ProjectsRow.allCases.first(where: { $0.id == id }) { return report.shows(row) }
+                guard let field = ProjectPageField(rawValue: id), let destinations,
+                      destinations.fields.contains(field) else { return false }
+                return destinations == DockProjectDestinations(report, work: work, chat: chat, app: app)
+            }
+            guard available() else { return }
+            guard !source.hasPendingEdits else {
+                app.notice("Finish editing in Projects before opening this setting.")
+                return
+            }
+            source.choose(ref)
+            guard work.settingsProject == ref, available(), !source.hasPendingEdits else { return }
+            openField(id)
         case .agents:
             guard section == .agent, report.agentsAvailable else { return }
             chat.openAgentsSheet(onHost: ref.hostID)
@@ -271,6 +328,7 @@ private struct DockProjectReport: Equatable {
 
 private struct DockProjectPage: View {
     let report: DockProjectReport?
+    let fields: [ProjectPageField]
     let section: DockProjectSection
     let tokens: StyleTokens
     let highlight: (row: ProjectsRow?, ring: ShowLinkRing)?
@@ -313,30 +371,52 @@ private struct DockProjectPage: View {
     }
 
     private func header(_ report: DockProjectReport) -> some View {
-        VStack(alignment: .leading, spacing: ProjectsMetrics.tabGap) {
+        let mark = Image(nsImage: ProjectIconRender.image(of: report.face, side: SettingsMetrics.titleRow))
+            .accessibilityHidden(true)
+        let name = Text(verbatim: report.project).font(tokens.ui(SettingsMetrics.pageTitleFont, .semibold)).lineLimit(1)
+        let machine = Text(verbatim: report.machine).font(tokens.ui(SettingsMetrics.noteFont))
+            .foregroundStyle(Color(tokens.soft)).lineLimit(1)
+        let count = Text(verbatim: DashboardToolsWords.count(report.workspaceCount, "workspace"))
+            .font(tokens.ui(SettingsMetrics.noteFont)).foregroundStyle(Color(tokens.soft))
+        let settings = Button("All settings") { open(.settings) }
+            .controlSize(.small)
+            .help("Open this project in Settings")
+        return ViewThatFits(in: .horizontal) {
             HStack(spacing: SettingsMetrics.titleSpacing) {
-                Image(nsImage: ProjectIconRender.image(of: report.face, side: SettingsMetrics.titleRow))
-                    .accessibilityHidden(true)
-                VStack(alignment: .leading, spacing: 0) {
-                    Text(verbatim: report.project).font(tokens.ui(SettingsMetrics.pageTitleFont, .semibold)).lineLimit(1)
-                    Text(verbatim: report.machine).font(tokens.ui(SettingsMetrics.noteFont)).foregroundStyle(Color(tokens.soft)).lineLimit(1)
-                    if report.folder != "Hidden" && report.folder != "None" {
-                        Text(verbatim: report.folder)
-                            .font(tokens.ui(SettingsMetrics.noteFont)).foregroundStyle(Color(tokens.soft))
-                            .lineLimit(1).truncationMode(.middle)
-                            .accessibilityLabel(Text(verbatim: "Project folder, " + report.folder))
-                            .accessibilityIdentifier("dock.project.folder")
-                    }
-                }
+                mark
+                name
+                machine
+                folder(report)
                 Spacer(minLength: 0)
+                count
+                settings
             }
-            DashboardFlow(spacing: SettingsMetrics.titleSpacing, lineSpacing: ProjectsMetrics.tabGap) {
-                Text(verbatim: DashboardToolsWords.count(report.workspaceCount, "workspace"))
-                    .font(tokens.ui(SettingsMetrics.noteFont)).foregroundStyle(Color(tokens.soft))
-                Button("All settings") { open(.settings) }
-                    .controlSize(.small)
-                    .help("Open this project in Settings")
+            VStack(alignment: .leading, spacing: ProjectsMetrics.tabGap) {
+                HStack(spacing: SettingsMetrics.titleSpacing) {
+                    mark
+                    VStack(alignment: .leading, spacing: 0) {
+                        name
+                        machine
+                        folder(report)
+                    }
+                    Spacer(minLength: 0)
+                }
+                DashboardFlow(spacing: SettingsMetrics.titleSpacing, lineSpacing: ProjectsMetrics.tabGap) {
+                    count
+                    settings
+                }
             }
+        }
+    }
+
+    @ViewBuilder private func folder(_ report: DockProjectReport) -> some View {
+        if report.folder != "Hidden" && report.folder != "None" && !report.folder.contains("/") && !report.folder.contains("\\") {
+            Text(verbatim: report.folder)
+                .font(tokens.mono(SettingsMetrics.noteFont)).foregroundStyle(Color(tokens.soft))
+                .lineLimit(1).truncationMode(.middle)
+                .accessibilityLabel(Text(verbatim: "Project folder, " + report.folder))
+                .accessibilityIdentifier("dock.project.folder")
+                .help(report.folder + " · Shared settings use bastion.json. Run, Check, Preview and new chat defaults stay on this Mac.")
         }
     }
 
@@ -394,8 +474,14 @@ private struct DockProjectPage: View {
                 if report.setup { row(.approveSetup, report.approved ? "On" : "Off") }
                 row(.rebuildable, DashboardToolsWords.count(report.rebuildableCount, "folder"))
                 note("View or edit the setup command in All settings.")
+                jump(.run, "Run command")
+                jump(.check, "Check command")
+                jump(.preview, "Preview path")
             }
         case .agent:
+            jump(.model, "Model")
+            jump(.effort, "Effort")
+            jump(.prompt, "Project prompt")
             Text("Built-in agents used in this project").font(tokens.ui(SettingsMetrics.labelFont, .medium))
             if report.agents.isEmpty {
                 note("No built-in agents appear in active workspace chats.")
@@ -427,19 +513,17 @@ private struct DockProjectPage: View {
         }
     }
 
-    private func row(_ item: ProjectsRow, _ detail: String) -> some View {
-        Button { open(.field(item)) } label: {
-            HStack(spacing: SettingsMetrics.titleSpacing) {
-                row(item.label, detail)
-                Image(systemName: "chevron.right").foregroundStyle(Color(tokens.soft)).accessibilityHidden(true)
-            }
-            .contentShape(Rectangle())
+    @ViewBuilder private func jump(_ field: ProjectPageField, _ title: String) -> some View {
+        if fields.contains(field) {
+            let place = field == .prompt ? "Project’s Mac" : "This Mac"
+            button(field.rawValue, title, place)
+                .help(field == .prompt ? "Edit the project prompt on the project’s Mac." : "Edit " + title + " on this Mac.")
         }
-        .buttonStyle(.plain)
+    }
+
+    private func row(_ item: ProjectsRow, _ detail: String) -> some View {
+        button(item.id, item.label, detail)
         .disabled(report?.shows(item) != true)
-        .accessibilityLabel(Text(verbatim: item.label + ", " + detail))
-        .accessibilityHint("Open this row in Project settings")
-        .accessibilityIdentifier("dock.project.field." + item.id)
         .help(item.description(machine: report?.machine ?? "this Mac"))
         .background {
             if let highlight, highlight.row == item {
@@ -447,6 +531,20 @@ private struct DockProjectPage: View {
             }
         }
         .id(item)
+    }
+
+    private func button(_ id: String, _ title: String, _ detail: String) -> some View {
+        Button { open(.field(id)) } label: {
+            HStack(spacing: SettingsMetrics.titleSpacing) {
+                row(title, detail)
+                Image(systemName: "chevron.right").foregroundStyle(Color(tokens.soft)).accessibilityHidden(true)
+            }
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel(Text(verbatim: title + ", " + detail))
+        .accessibilityHint("Open this row in Project settings")
+        .accessibilityIdentifier("dock.project.field." + id)
     }
 
     private func row(_ title: String, _ detail: String) -> some View {
