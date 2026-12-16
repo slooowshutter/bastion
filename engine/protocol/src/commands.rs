@@ -337,6 +337,7 @@ impl Body {
             Body::ReadChatPreview(_) => v2("read_chat_preview").beside().app_only(),
             Body::ReadRecentTurns(_) => v2("read_recent_turns").beside().app_only(),
             Body::ReadProjectMerges(_) => v2("read_project_merges").beside().app_only(),
+            Body::ReadChiefAnswers(_) => v2("read_chief_answers").beside().app_only(),
             Body::RunWorkspaceCommand(_) => v2("run_workspace_command").stored().approver(),
             Body::CheckWorkspaceCommand(_) => v2("check_workspace_command").stored().beside().approver(),
             Body::ReadProjectPrompt(_) => v2("read_project_prompt").approver(),

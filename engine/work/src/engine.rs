@@ -1321,6 +1321,7 @@ impl Engine {
                 .await
                 .map(Outcome::RecentTurns),
             Body::ReadProjectMerges(target) => self.read_project_merges(target).await.map(Outcome::ProjectMerges),
+            Body::ReadChiefAnswers(target) => self.read_chief_answers(target).await.map(Outcome::ChiefAnswers),
             Body::ReadChatPreview(target) => self
                 .store_blocking(move |engine| engine.read_chat_preview(target))
                 .await
@@ -2195,6 +2196,7 @@ impl Engine {
                 | Body::ReadRecentTools(_)
                 | Body::ReadRecentTurns(_)
                 | Body::ReadProjectMerges(_)
+                | Body::ReadChiefAnswers(_)
                 | Body::ReadProjectPrompt(_)
                 | Body::ReadClaudeNewChatMode(_)
                 | Body::ReopenCurrentTest(_)

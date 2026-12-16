@@ -780,6 +780,7 @@ message Command {
     CheckWorkspaceCommand check_workspace_command = 395;
     // E4533. Only a recent confirmed answer can return to Open.
     AnswerCurrentTest reopen_current_test = 396;
+    ReadChiefAnswers read_chief_answers = 397;
   }
 }
 
@@ -983,6 +984,7 @@ message CommandResult {
     ProjectMerges project_merges = 243;
     ProjectPrompt project_prompt = 244;
     ClaudeNewChatMode claude_new_chat_mode = 245;
+    ChiefAnswers chief_answers = 246;
   }
 }
 
@@ -6340,6 +6342,33 @@ message ChiefItem {
   // TEST: the plan and the lane.
   string plan_id = 15;
   string lane_id = 16;
+}
+
+// CONTRACTS-chief-answers.md. Private, bounded read without question text or notes.
+message ReadChiefAnswers {
+  uint64 from_ms = 1;
+  uint64 to_ms = 2;
+}
+
+enum ChiefReceiptOutcome {
+  CHIEF_RECEIPT_OUTCOME_UNSPECIFIED = 0;
+  CHIEF_RECEIPT_OUTCOME_QUESTION_ANSWERED = 1;
+  CHIEF_RECEIPT_OUTCOME_LOOKS_RIGHT = 2;
+  CHIEF_RECEIPT_OUTCOME_SOMETHING_WRONG = 3;
+  CHIEF_RECEIPT_OUTCOME_WORKS = 4;
+  CHIEF_RECEIPT_OUTCOME_DOES_NOT_WORK = 5;
+}
+
+message ChiefReceipt {
+  string item_id = 1;
+  uint64 answered_ms = 2;
+  ChiefReceiptOutcome outcome = 3;
+}
+
+message ChiefAnswers {
+  ReadChiefAnswers target = 1;
+  repeated ChiefReceipt receipts = 2;
+  bool cut = 3;
 }
 
 // App only. Answers `chief_item`.

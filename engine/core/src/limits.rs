@@ -1706,6 +1706,10 @@ pub const CHIEF_READ_TURNS_MAX: usize = 50;
 
 /// The most items of Chief that wait for the owner (section 7 rule 4).
 pub const CHIEF_ITEMS_OPEN_MAX: usize = 100;
+/// Newest persisted answers in a manual check (CONTRACTS-chief-answers).
+pub const CHIEF_ANSWERS_MAX: usize = CHIEF_ITEMS_OPEN_MAX;
+/// One local day including the autumn clock change.
+pub const CHIEF_ANSWER_WINDOW: Duration = Duration::from_secs(25 * 3_600);
 
 /// The most drafts that wait for the owner's Send (5.2 step 8).
 pub const CHIEF_DRAFTS_MAX: usize = 50;

@@ -605,6 +605,10 @@ public enum Limits {
     public static let testLaterFor: TimeInterval = 43_200
     /// A recent test answer can be reopened for this many seconds (TEST_REOPEN_FOR).
     public static let testReopenFor: TimeInterval = 604_800
+    /// Newest Chief answers in a manual check (CHIEF_ANSWERS_MAX).
+    public static let chiefAnswersMax = 100
+    /// One local calendar day including the autumn clock change (CHIEF_ANSWER_WINDOW).
+    public static let chiefAnswerWindow: TimeInterval = 25 * 3_600
 
     // Fix wave, brief "kit" (25 Nov 2026).
 
