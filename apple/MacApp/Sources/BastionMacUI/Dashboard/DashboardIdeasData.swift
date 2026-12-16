@@ -654,8 +654,11 @@ final class DashboardIdeas: ObservableObject {
         readsAll()
     }
 
+    private(set) var postFilterVisit = UUID()
+
     /// Every older post is read while words are searched, or the list is oldest first, in a list that shows posts.
     private func readsAll() {
+        postFilterVisit = UUID()
         x?.readsAll = kind != .ideas && (oldestFirst || !Self.folded(query).isEmpty)
     }
 

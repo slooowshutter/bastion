@@ -433,6 +433,30 @@ struct DashboardXFront: View {
                         .help("Open this post on x.com")
                     DashboardBuildItButton(look: look) { building = asks.draft(for: .post(row)) }
                 }
+                if let choice = DashboardXSourceChoice(row, in: ideas) {
+                    Menu {
+                        ForEach(choice.copies, id: \.id) { copy in
+                            Button {
+                                guard building == nil, opened == nil else { return }
+                                choice.pick(copy.id, in: ideas)
+                            } label: {
+                                if copy.id == choice.current.id {
+                                    Label(copy.name, systemImage: "checkmark")
+                                } else {
+                                    Text(verbatim: copy.name)
+                                }
+                            }
+                        }
+                    } label: {
+                        Label("Saved on \(choice.current.name)", systemImage: "desktopcomputer")
+                            .lineLimit(1).truncationMode(.middle)
+                    }
+                    .fixedSize(horizontal: false, vertical: true)
+                    .font(look.ui(12.5)).foregroundStyle(look.soft)
+                    .padding(.top, 12)
+                    .help("View a copy already saved on this Mac. Use Build it separately to start work.")
+                    .accessibilityIdentifier("ideas.post.savedOn")
+                }
                 if x.naming == row.id {
                     DashboardXNewCategory(x: x, key: row.id, look: look).padding(.top, 12)
                 }
