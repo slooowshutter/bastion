@@ -259,6 +259,15 @@ fn selected<'a>(vault: &'a VaultFile, provider: &str, endpoint: &str) -> Option<
     vault.pools.iter().find(|p| p.provider_id == provider && p.endpoint == endpoint)
 }
 
+// A built-in original lives outside vault.json. A custom pool belongs to exactly one row in it.
+fn valid_scope(vault: &VaultFile, provider: &str, endpoint: &str) -> bool {
+    let owners = vault.keys.iter().filter(|key| key.key_id == provider).count();
+    match provider_name(provider, endpoint) {
+        Some(_) => owners == 0,
+        None => owners == 1 && bastion_protocol::ids::is_valid_id(provider),
+    }
+}
+
 /// A CLI may supply the initial ElevenLabs agent only before any credentials exist.
 pub(crate) fn has_voice_backups(_guard: &MutexGuard<'_, ()>, paths: &Paths) -> Result<bool, EngineError> {
     Ok(has_backups(&read(paths)?, ELEVENLABS))
@@ -565,9 +574,6 @@ fn saved_key(paths: &Paths, expected: &pb::VaultPool, id: &str) -> Result<(Secre
     let mut vault = parsed(paths)
         .map_err(|_| EngineError::invalid("Could not read the Vault."))?
         .ok_or_else(|| EngineError::invalid("The Vault file is damaged."))?;
-    if vault.keys.iter().any(|key| key.key_id == provider) {
-        return Err(selection_changed());
-    }
     // Reject an unusable pool before protecting labels, then compare the protected listing.
     runtime_pool(&vault, provider, endpoint)?;
     let current = Primaries::read(paths, &mut vault);
@@ -689,15 +695,12 @@ fn change_observed(
             Some(i) => vault.pools.remove(i),
             None => Pool::new(update.provider_id, update.endpoint),
         };
-        if checked_order || adding {
-            let owners = vault.keys.iter().filter(|key| key.key_id == pool.provider_id).count();
-            let valid_scope = match provider_name(&pool.provider_id, &pool.endpoint) {
-                Some(_) => owners == 0,
-                None => owners == 1 && bastion_protocol::ids::is_valid_id(&pool.provider_id),
-            };
-            if !valid_scope || !pool.complete_order() || selected(&vault, &pool.provider_id, &pool.endpoint).is_some() {
-                return Err(selection_changed());
-            }
+        if (checked_order || adding)
+            && (!valid_scope(&vault, &pool.provider_id, &pool.endpoint)
+                || !pool.complete_order()
+                || selected(&vault, &pool.provider_id, &pool.endpoint).is_some())
+        {
+            return Err(selection_changed());
         }
         // A new alternative has no previous record of its own. Its probe
         // must still belong to the same original and ordered list.
@@ -909,7 +912,8 @@ fn runtime_pool<'a>(vault: &'a VaultFile, provider: &str, endpoint: &str) -> Res
     let mut matching = vault.pools.iter().filter(|p| p.provider_id == provider && p.endpoint == endpoint);
     let pool = matching.next();
     // The order also contains the original. Bound both arrays before building the ID sets.
-    if matching.next().is_some()
+    if !valid_scope(vault, provider, endpoint)
+        || matching.next().is_some()
         || pool.is_some_and(|p| p.backups.len() > VAULT_KEYS_MAX || p.order.len() > VAULT_KEYS_MAX + 1 || !p.complete_order())
     {
         return Err(selection_changed());
@@ -928,10 +932,14 @@ pub(crate) fn legacy_speech_keys(paths: &Paths, region: &str, primary: &str) -> 
     if !voice::is_token(primary) {
         return Err(EngineError::invalid("Use region:key for the original Azure Speech key."));
     }
-    let owner = vault
-        .keys
-        .iter()
-        .find(|k| speech_owner(k) && k.value.expose().split_once(':') == Some((region, primary)))
+    // The legacy lookup is by name alone, even if the other row names a different region.
+    let mut owners = vault.keys.iter().filter(|key| speech_owner(key));
+    let owner = owners.next();
+    if owners.next().is_some() {
+        return Err(selection_changed());
+    }
+    let owner = owner
+        .filter(|key| speech_parts(key.value.expose()) == Some((region, primary)))
         .ok_or_else(|| EngineError::invalid("The Azure Speech key changed. Start again."))?;
     if owner.value.expose().len() > VAULT_VALUE_MAX_BYTES {
         return Err(selection_changed());
@@ -1298,6 +1306,96 @@ mod e3152_tests {
     }
 
     const RESOURCE: &str = "https://first.example.com";
+
+    #[test]
+    fn e4627_legacy_speech_needs_one_name_and_one_owner_id() -> Result<(), Box<dyn std::error::Error>> {
+        let folder = tempfile::tempdir()?;
+        let paths = Paths::new(folder.path());
+        let id = new_id();
+        let original = new_id();
+        let backup = new_id();
+        let name = voice_providers::LEGACY_AZURE_KEY;
+        let value = format!("area1:{original}");
+        let mut active = pool(&id, "");
+        active.backups[0].value = Secret::new(format!("area1:{backup}"));
+        active.backups[1].value = Secret::new(format!("area2:{}", new_id()));
+        let mut vault = VaultFile {
+            keys: vec![stored(&id, &name.to_ascii_lowercase(), &value)],
+            pools: vec![active],
+        };
+        let load = || legacy_speech_keys(&paths, "area1", &original);
+        for extra in [
+            stored(&new_id(), name, &format!("area2:{}", new_id())),
+            stored(&new_id(), name, &value),
+            stored(&id, "Other", &new_id()),
+        ] {
+            vault.keys.push(extra);
+            for _ in 0..2 {
+                write(&paths, &vault)?;
+                let before = std::fs::read(paths.vault_file())?;
+                assert!(load() == Err(selection_changed()));
+                assert!(std::fs::read(paths.vault_file())? == before);
+                vault.keys.reverse();
+            }
+            vault.keys.truncate(1);
+        }
+        // Damage in an unrelated row cannot take this owner off line.
+        vault.keys.push(stored(OPENROUTER_ID, "Other", &new_id()));
+        write(&paths, &vault)?;
+        let keys = load()?;
+        assert!(keys.len() == 2 && keys[0].expose() == backup && keys[1].expose() == original);
+        assert!(legacy_speech_keys(&paths, "area2", &original).is_err());
+        assert!(legacy_speech_keys(&paths, "area1", &backup).is_err());
+        vault.pools.clear();
+        for bad in [String::new(), PRIMARY.into(), id.replace("-4", "-1")] {
+            vault.keys[0].key_id = bad;
+            write(&paths, &vault)?;
+            assert!(load() == Err(selection_changed()));
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn e4627_only_the_colliding_builtin_rejects_its_priority_list() -> Result<(), Box<dyn std::error::Error>> {
+        let folder = tempfile::tempdir()?;
+        let paths = Paths::new(folder.path());
+        let original = new_id();
+        let providers = serde_json::json!({
+            "azure": {"endpoint": RESOURCE, "key": original, "region": "test", "set_ms": 1},
+            "openrouter": {"key": original, "set_ms": 1}
+        });
+        voice::write_state_file(&paths, &paths.voice_providers_file(), &serde_json::to_vec(&providers)?)?;
+        let voice = serde_json::json!({"api_key": original, "agent_id": new_id()});
+        voice::write_state_file(&paths, &paths.voice_file(), &serde_json::to_vec(&voice)?)?;
+        let services = [(AZURE, RESOURCE), (OPENROUTER_ID, ""), (ELEVENLABS, "")];
+        for (collision, target) in services {
+            let mut vault = VaultFile {
+                keys: vec![stored(collision, "Other", &new_id())],
+                pools: vec![],
+            };
+            write(&paths, &vault)?;
+            assert!(ordered_keys(&paths, collision, target, &original) == Err(selection_changed()));
+            vault.pools = services.map(|(provider, endpoint)| pool(provider, endpoint)).into();
+            write(&paths, &vault)?;
+            let before = std::fs::read(paths.vault_file())?;
+            for active in &vault.pools {
+                let keys = ordered_keys(&paths, &active.provider_id, &active.endpoint, &original);
+                if active.provider_id == collision {
+                    assert!(keys == Err(selection_changed()));
+                } else {
+                    let keys = keys?;
+                    assert!(
+                        keys.len() == 3
+                            && keys[0] == active.backups[1].value
+                            && keys[1] == active.backups[0].value
+                            && keys[2].expose() == original
+                    );
+                }
+            }
+            assert!(std::fs::read(paths.vault_file())? == before);
+        }
+        Ok(())
+    }
 
     #[test]
     fn e4479_legacy_speech_uses_each_exact_token_at_its_first_priority() -> Result<(), Box<dyn std::error::Error>> {
