@@ -184,6 +184,7 @@ public final class WorkController: ObservableObject {
     private var bar: WorkspaceBarView?
     private var moveBarView: MoveBarView?
     private var panel: WorkPanelView?
+    private var warningPreference: UsageWarning?
     private var groupByOwner = false
     private var savingGroups: Set<String> = []
     @Published private(set) var creatingFromHome: AgentsProject.ID?
@@ -379,6 +380,13 @@ public final class WorkController: ObservableObject {
         shell.setBar(bar, height: WorkspaceBarView.height)
     }
 
+    func usageWarning(in defaults: UserDefaults) -> UsageWarning {
+        if let warningPreference, warningPreference.defaults === defaults { return warningPreference }
+        let warning = UsageWarning(defaults: defaults) { [weak self] in self?.panel?.refreshUsageWarning() }
+        warningPreference = warning
+        return warning
+    }
+
     private func renderPanel() {
         guard isListOpen else {
             panel = nil
@@ -487,6 +495,7 @@ public final class WorkController: ObservableObject {
         let hostID = currentHostID ?? ""
         view.showArchived(archivedRows(hostID)) { [weak self] action in self?.archivedAction(action, hostID) }
         shell.setPanel(view, width: WorkMetric.panelWidth)
+        view.refreshUsageWarning()
     }
 
     private func renderSheet() {
@@ -2234,6 +2243,7 @@ public final class WorkController: ObservableObject {
 final class WorkPanelView: FlippedView {
     let list = WorkspaceListView(sections: [], selectedWorkspaceID: nil)
     let sidebar = SidebarView()
+    let usageNote = shellLabel("", font: Theme.Font.ui(Theme.List.footerNameSize), color: Theme.Color.soft)
     var pinSource: WorkState?
     /// The layout the panel draws now.
     private(set) var layoutShown = AppearanceSettings.current.layout
@@ -2280,6 +2290,9 @@ final class WorkPanelView: FlippedView {
         footer.isHidden = true
         addSubview(footer)
         addSubview(sidebar)
+        usageNote.isHidden = true
+        usageNote.identifier = NSUserInterfaceItemIdentifier("work.usageWarning")
+        addSubview(usageNote)
         showLayout()
         NotificationCenter.default.addObserver(self, selector: #selector(layoutChanged(_:)), name: AppearanceSettings.layoutDidChange, object: nil)
     }
@@ -2305,6 +2318,7 @@ final class WorkPanelView: FlippedView {
         let notion = layoutShown == .notion
         sidebar.isHidden = !notion
         sidebar.needsLayout = true
+        refreshUsageWarning()
         needsLayout = true
     }
 
@@ -2392,6 +2406,8 @@ final class WorkPanelView: FlippedView {
         makeChips()
         footer.applyColors()
         sidebar.applyColors()
+        usageNote.textColor = Theme.Color.soft
+        usageNote.font = Theme.Font.ui(Theme.List.footerNameSize)
         needsLayout = true
     }
 
@@ -2411,6 +2427,11 @@ final class WorkPanelView: FlippedView {
                 x += chipWidth + Theme.List.machineGap
             }
             top = Theme.List.machineTop + Theme.List.machineHeight
+        }
+        if !usageNote.isHidden {
+            let left = inset + Theme.List.rowPaddingX
+            usageNote.frame = NSRect(x: left, y: top, width: max(0, width - 2 * left), height: fittedSize(usageNote).height)
+            top = usageNote.frame.maxY
         }
         chipLine.isHidden = true
         edgeLine.frame = NSRect(x: bounds.width - 1, y: 0, width: 1, height: bounds.height)

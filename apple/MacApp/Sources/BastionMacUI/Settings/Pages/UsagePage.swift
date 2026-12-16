@@ -9,14 +9,18 @@ import SwiftUI
 //
 // Card A949: the web's "Limits" (`section: "usage"`): "Switch accounts at the limit", for the organization of the
 // selected workspace, which writes what the Account page's "Change account at a limit" writes (`AccountLimitRows`,
-// in `AccountPage.swift`). "Warn me at" is left out: the app has no warning at a share of a window.
+// in `AccountPage.swift`). A4537's warning is a local choice, independent of the organization's policy.
 
 extension SettingsPage {
     static let usage = SettingsPage(
         id: .usage, label: "Usage", glyph: .gauge, category: "Usage",
-        rows: { model in UsagePageRows.all + (model.app == nil ? [] : [AccountLimitRows.searchRow]) },
+        rows: { model in
+            UsagePageRows.all + (model.app == nil ? [] : [AccountLimitRows.searchRow])
+                + (model.app?.chat.defaults == nil ? [] : [UsageWarning.row])
+        },
         view: { model in AnyView(UsagePageView(model: model)) },
-        results: { model, found in AnyView(UsagePageView(model: model, found: Set(found.map(\.id)))) })
+        results: { model, found in AnyView(UsagePageView(model: model, found: Set(found.map(\.id)))) },
+        store: { UsageWarning.of($0.app) })
 }
 
 /// The rows of the page that the window's search and the command bar find ("Usage: This week").
@@ -242,6 +246,9 @@ private struct UsagePageBody: View {
                     }
                 }
                 AccountLimitRows(model: model)
+                if let warning = UsageWarning.of(model.app) {
+                    UsageWarningRow(model: model, warning: warning)
+                }
                 shares(tokens)
                 VStack(alignment: .leading, spacing: 0) {
                     SettingsHeading(title: "History", tokens: tokens) { EmptyView() }
@@ -294,6 +301,9 @@ private struct UsagePageBody: View {
         VStack(alignment: .leading, spacing: 0) {
             if found.contains(AccountLimitRows.searchRow.id) {
                 AccountLimitRows(model: model, heading: false)
+            }
+            if found.contains(UsageWarning.row.id), let warning = UsageWarning.of(model.app) {
+                UsageWarningRow(model: model, warning: warning)
             }
             ForEach(UsagePageRows.all.filter { found.contains($0.id) }, id: \.id) { row in
                 switch row.id {

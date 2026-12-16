@@ -108,6 +108,7 @@ final class SidebarView: FlippedView {
             createdGroupID = nil
             creatingGroupID = nil
             invalidate()
+            (superview as? WorkPanelView)?.refreshUsageWarning()
             onProjectChange?()
             if projectID == nil { syncAgents(explicit: false) }
             if let model = (window?.windowController as? DockWindowController)?.dashboard?.model, model.page == .overview {
