@@ -296,6 +296,7 @@ final class VaultFeed: ObservableObject {
     private var sawCheckedProviderEdits = false
     private var sawCheckedOrder = false
     private var sawCheckedOriginalEdits = false
+    private var checkedPoolEndpoints: [String: Set<String>] = [:]
     private var originals: [String: VaultOriginalEdit] = [:]
     // Secure field callbacks also expire on a change of editor or listing.
     private var originalVisit = -1
@@ -457,6 +458,7 @@ final class VaultFeed: ObservableObject {
         sawCheckedProviderEdits = false
         sawCheckedOrder = false
         sawCheckedOriginalEdits = false
+        checkedPoolEndpoints = [:]
         clearOriginals()
         listError = nil
         reading = nil
@@ -1054,6 +1056,12 @@ final class VaultFeed: ObservableObject {
     }
 
     private func changePool(_ action: BNChangeVaultPool.OneOf_Action, pool: BNVaultPool, hostID: String) {
+        if !pool.checkedEdits, checkedPoolEndpoints[pool.providerID]?.contains(pool.endpoint) == true {
+            clearPoolEdit()
+            poolErrors[pool.statusID] = "This host can no longer verify key edits. Refresh the Vault."
+            publish()
+            return
+        }
         var command = BNChangeVaultPool()
         command.providerID = pool.providerID
         command.endpoint = pool.endpoint
@@ -1078,14 +1086,26 @@ final class VaultFeed: ObservableObject {
         case .order, .checkedOrder, .removeID: changesRouting = true
         default: changesRouting = false
         }
-        let refreshOnFailure: Bool
+        var refreshOnFailure: Bool
         switch command.action {
         case .checked, .order, .checkedOrder: refreshOnFailure = true
         default: refreshOnFailure = false
         }
         poolBusy = pool.statusID
         poolErrors[pool.statusID] = nil
-        sendForVault(.changeVaultPool(command), to: hostID) { [weak self] failure in
+        sendForVault(.changeVaultPool(command), to: hostID, validating: { [weak self] result in
+            guard let self else { return false }
+            guard changesRouting else { return true }
+            if case .removeID = action { return true }
+            guard case .vault(let reply) = result, self.acceptsPoolChange(action, in: pool, reply: reply) else {
+                // A malformed acknowledgement cannot authorize another read or a retry.
+                refreshOnFailure = false
+                self.refreshAfterPool = false
+                self.clearPoolEdit()
+                return false
+            }
+            return true
+        }) { [weak self] failure in
             self?.poolErrors[pool.statusID] = failure
         } done: { [weak self] taken in
             guard let self else { return }
@@ -1102,6 +1122,69 @@ final class VaultFeed: ObservableObject {
             }
         }
         publish()
+    }
+
+    private func acceptsPoolChange(_ action: BNChangeVaultPool.OneOf_Action, in pool: BNVaultPool, reply: BNVault) -> Bool {
+        guard let vault, vault.matchesActive(pool), reply.unknownFields.data.isEmpty,
+              let updated = reply.pools.first(where: { $0.providerID == pool.providerID }),
+              !pool.checkedEdits || updated.checkedEdits else { return false }
+        var expected = pool
+        expected.checkedEdits = updated.checkedEdits
+        func ordered(_ order: BNVaultKeyOrder) -> Bool {
+            expected.keys = order.keyIds.compactMap { id in pool.keys.first { $0.keyID == id } }
+            return expected.keys.count == pool.keys.count && reply.matchesActive(expected)
+        }
+        switch action {
+        case .checkedOrder(let checked): return reply.checkedOrder && ordered(checked.order)
+        case .order(let order): return ordered(order)
+        case .save(let save) where !save.value.isEmpty:
+            let adding = save.keyID.isEmpty
+            let index = adding ? pool.keys.count : pool.keys.firstIndex(where: { $0.keyID == save.keyID })
+            guard let index, updated.keys.indices.contains(index) else { return false }
+            let key = updated.keys[index]
+            if updated.checkedEdits {
+                let previous = adding ? 0 : pool.keys[index].setMs
+                guard BastionID.isValid(key.keyID), key.setMs > 0, key.setMs > previous,
+                      !reply.keys.contains(where: { $0.keyID == key.keyID }),
+                      (reply.pools + reply.inactivePools).flatMap(\.keys).count(where: { $0.keyID == key.keyID }) == 1
+                else { return false }
+            }
+            guard !key.builtin, key.keyID != "primary", key.unknownFields.data.isEmpty, key.setMs >= 0,
+                  key.name.utf8.elementsEqual(save.name.utf8),
+                  key.masked.utf8.elementsEqual(Self.expectedMask(save.value).utf8)
+                    || (!updated.checkedEdits && key.masked == "••••"),
+                  Self.safeBackupReply(reply, previous: vault, value: save.value, owner: pool.name)
+            else { return false }
+            if adding {
+                guard !pool.keys.contains(where: { $0.name.lowercased() == key.name.lowercased() }),
+                      key.use.isEmpty || key.use.utf8.elementsEqual(pool.name.utf8) else { return false }
+                expected.keys.append(key)
+            } else {
+                expected.keys[index].masked = key.masked
+                expected.keys[index].setMs = key.setMs
+            }
+            return reply.matchesActive(expected)
+        default: return false
+        }
+    }
+
+    private static func safeBackupReply(_ reply: BNVault, previous: BNVault, value: String, owner: String) -> Bool {
+        func fields(_ vault: BNVault) -> [String] {
+            let lists = vault.pools + vault.inactivePools
+            let keys = vault.keys + lists.flatMap(\.keys)
+            return lists.flatMap { [$0.providerID, $0.endpoint, $0.name] }
+                + keys.flatMap { [$0.keyID, $0.name, $0.use, $0.masked] }
+        }
+        let rows = reply.keys + (reply.pools + reply.inactivePools).flatMap(\.keys)
+        guard rows.allSatisfy({ $0.masked.isEmpty || VaultKeyCheck.masked($0.masked) }) else { return false }
+        // Existing words and newly generated UUIDs can contain a short key by coincidence.
+        let known = Set(fields(previous))
+        let secrets = [value, speechKey(value, owner: owner)].filter { !$0.isEmpty }
+        return fields(reply).allSatisfy { field in
+            guard !secrets.contains(where: { nameMatchesValue(field, $0) }) else { return false }
+            return known.contains(field) || BastionID.isValid(field)
+                || !secrets.contains { field.range(of: $0, options: .caseInsensitive) != nil }
+        }
     }
 
     // MARK: Add a key
@@ -1415,6 +1498,7 @@ final class VaultFeed: ObservableObject {
     /// whether the host took the command.
     private func sendForVault(
         _ command: BNCommand.OneOf_Body, to hostID: String, replacing: VaultOriginalEdit? = nil,
+        validating: @escaping @MainActor (BNCommandResult.OneOf_Result) -> Bool = { _ in true },
         failed: @escaping @MainActor (String) -> Void,
         done: @escaping @MainActor (Bool) -> Void = { _ in }
     ) {
@@ -1459,6 +1543,12 @@ final class VaultFeed: ObservableObject {
                 self.publish()
                 return
             }
+            if case .success(let result) = answer, !validating(result) {
+                failed("This Mac didn’t confirm the change. Refresh the Vault.")
+                done(false)
+                self.publish()
+                return
+            }
             switch answer {
             case .success(.vault(let vault)):
                 var confirmed: BNVaultKey?
@@ -1484,6 +1574,9 @@ final class VaultFeed: ObservableObject {
                 }
                 self.applied = number
                 self.vault = vault
+                for pool in vault.pools + vault.inactivePools where pool.checkedEdits {
+                    self.checkedPoolEndpoints[pool.providerID, default: []].insert(pool.endpoint)
+                }
                 if !vault.pools.isEmpty { self.sawActivePools = true }
                 if let original = self.legacyVoiceSetup,
                    !vault.keys.contains(original) || !vault.pools.isEmpty || !vault.inactivePools.isEmpty ||
