@@ -28,6 +28,9 @@ struct AgentWiring {
     /// The last list of each agent on each host, from a chat's list or the
     /// entry's own (`list_models { agent_id }`): names without a request.
     var agentLists = ModelLists()
+    // The shared list names models across reconnects. Project defaults also need its live source.
+    var projectLists: [String: [String: ProjectModelSource]] = [:]
+    var projectListVisit: [String: UUID] = [:]
     /// The entries whose own list is on its way, as "<host>/<agent>".
     var askingAgents: Set<String> = []
     /// The entries whose own list a shown chat asked for on the connection
@@ -145,6 +148,7 @@ extension ChatController {
     /// The host connected again: its lists still name the models, with no
     /// blink, until a shown chat's new request replaces them.
     public func reconnected(_ hostID: String) {
+        invalidateProjectModels(hostID)
         part5.agentLists.markStale(host: hostID)
         part5.listsAsked = part5.listsAsked.filter { !$0.hasPrefix("\(hostID)/") }
     }
@@ -155,18 +159,20 @@ extension ChatController {
     func askAgentModels(_ agent: BNAgent, onHost hostID: String) {
         let key = "\(hostID)/\(agent.agentID)"
         guard let connection = connection(hostID), part5.askingAgents.insert(key).inserted else { return }
+        let source = ProjectModelSource(self, hostID, agent: agent)
         let list = enqueue(on: connection, ofHost: hostID) { try await $0.listModels(agentID: agent.agentID) }
         Task {
             defer { self.part5.askingAgents.remove(key) }
             do {
-                self.part5.agentLists.remember(try await list.value, host: hostID, agent: agent.agentID)
+                let result = try await list.value
+                self.rememberModels(result, host: hostID, agent: agent.agentID, source: source)
             } catch {
                 if Task.isCancelled || error is CancellationError { return }
                 guard let fallback = ModelChoices.entryList(after: error, kind: agent.kind) else {
                     modelsLogger.error("list_models of \(agent.agentID, privacy: .public): \(Self.text(of: error), privacy: .public)")
                     return
                 }
-                self.part5.agentLists.remember(fallback, host: hostID, agent: agent.agentID)
+                self.rememberModels(fallback, host: hostID, agent: agent.agentID, source: nil)
             }
             self.render()
         }
@@ -275,7 +281,8 @@ extension ChatController {
     /// The fixture mode gives the list of an agent entry of a host, as
     /// `list_models { agent_id }` would.
     func setModelList(_ list: BNModelList, ofAgent agentID: String, onHost hostID: String) {
-        part5.agentLists.remember(list, host: hostID, agent: agentID)
+        let source = ProjectModelSource(self, hostID, agent: agentEntry(agentID, onHost: hostID))
+        rememberModels(list, host: hostID, agent: agentID, source: source)
     }
 
     // MARK: - The agent of a new chat (18.1)
@@ -696,6 +703,7 @@ extension ChatController {
             }
             guard terminal.listed else { continue }
             part5.logins[terminalID] = nil
+            if terminal.isLogin { invalidateProjectModels(hostID) }
             checkAgent(terminal.agentID, account: terminal.account, onHost: hostID) { [weak self] status in
                 guard let self, let chatID = terminal.chatID, terminal.isLogin || status.found else { return }
                 self.retry(chatID, onHost: hostID)
@@ -754,12 +762,13 @@ extension ChatController {
             part5.modelLists[chat.chatID] = (borrowed(last, by: record, onHost: chat.hostID).map { .loaded($0) } ?? .failed("no connection to this host"), model)
             return
         }
+        let source = ProjectModelSource(self, chat.hostID, agent: agent, chatID: chat.chatID)
         let list = enqueue(on: connection, ofHost: chat.hostID) { try await $0.listModels(chat.chatID) }
         Task {
             let state: ModelPickerState
             do {
                 let models = try await list.value
-                self.part5.agentLists.remember(models, host: chat.hostID, agent: agent.agentID)
+                self.rememberModels(models, host: chat.hostID, agent: agent.agentID, source: source?.model == model ? source : nil)
                 state = .loaded(models)
             } catch {
                 if let fallback = ModelChoices.list(after: error, kind: agent.kind) {

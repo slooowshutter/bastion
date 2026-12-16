@@ -410,6 +410,10 @@ private struct ProjectsBody: View {
                         .id(ref)
                 }
                 ProjectsRowList(model: model, content: content, source: source, rows: ProjectsRow.allCases, headings: true, dirty: $dirty)
+                if let app = model.app, app.work === work, let ref = content.ref {
+                    ProjectChatSection(settings: model, store: app.chat.chatSettings, ref: ref)
+                        .id(ref)
+                }
             }
         }
         // A refused value and an error of the host are of a visit: a new one starts from the host's values. (Not

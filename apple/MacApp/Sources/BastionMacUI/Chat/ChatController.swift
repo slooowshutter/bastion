@@ -37,6 +37,8 @@ public final class ChatController {
     public var connection: @MainActor (String) -> Connection? = { _ in nil }
     /// True when the connection to a host is ready: the owner can write.
     var isReady: @MainActor (String) -> Bool = { _ in true }
+    /// A ready connection can still be waiting for its first list of chats.
+    var hasHostSnapshot: @MainActor (String) -> Bool = { _ in true }
     /// Called after a change that the shell model shows (a dot, the tabs):
     /// the owner draws the shell again and calls `render`.
     var changed: @MainActor () -> Void = {}
@@ -51,6 +53,7 @@ public final class ChatController {
     /// Card A951. The values of the Settings' Chat page that a new chat
     /// starts with ("Model", "Effort"). A test gives a store of its own.
     var chatSettings: ChatSettings = .shared
+    var projectDefaultsApp: @MainActor () -> AppModel? = { SettingsWindowController.app }
 
     /// True while the owner looks at the window. A test sets its own.
     public var windowIsKey: @MainActor () -> Bool = { false }
@@ -127,11 +130,11 @@ public final class ChatController {
     private var drafts: [String: String] = [:]
     private var unsavedDrafts: Set<String> = []
     private var draftSaver: Task<Void, Never>?
-    private var seen: [String: UInt64] = [:]
+    private var seen: [ChatKey: UInt64] = [:]
     /// Fix wave "mac", item 3. The seen positions not written yet, and when
     /// each chat's was written last: a streamed answer moves it at each event.
-    private var unsavedSeen: Set<String> = []
-    private var seenWritten: [String: ContinuousClock.Instant] = [:]
+    private var unsavedSeen: Set<ChatKey> = []
+    private var seenWritten: [ChatKey: ContinuousClock.Instant] = [:]
     private var seenSaver: Task<Void, Never>?
     /// Fix wave "mac", item 2. While one event of a chat's stream is handled,
     /// the chats of each workspace, by "host/workspace": a streamed delta
@@ -356,10 +359,12 @@ public final class ChatController {
 
     /// The state of a chat that this app holds: of a chat with a pane
     /// from its stream, or a sample of the fixture mode.
-    private func state(of chatID: String) -> ChatState? {
-        if let sample = sampleState(chatID) { return sample }
+    private func state(of chatID: String, onHost hostID: String) -> ChatState? {
+        let slot = slots[chatID]
+        if let slot, slot.chat.hostID != hostID { return nil }
+        if let sample = sampleState(chatID), slot != nil || soleOwner(of: chatID) == hostID { return sample }
         // Before the first reset of its stream the state says nothing.
-        if let state = slots[chatID]?.model?.state, !state.chat.chatID.isEmpty { return state }
+        if let state = slot?.model?.state, state.chat.chatID == chatID { return state }
         return nil
     }
 
@@ -381,13 +386,39 @@ public final class ChatController {
 
     private static func selectedKey(_ workspaceID: String) -> String { "bastion.chat.selected.\(workspaceID)" }
     private static func seenKey(_ chatID: String) -> String { "bastion.chat.seen.\(chatID)" }
+    private static func seenHostsKey(_ chatID: String) -> String { "bastion.chat.seenByHost.\(chatID)" }
     private static func draftKey(_ chatID: String) -> String { "bastion.chat.draft.\(chatID)" }
 
-    private func seenSeq(_ chatID: String) -> UInt64 {
-        if let known = seen[chatID] { return known }
-        let stored = UInt64(max(0, defaults?.integer(forKey: Self.seenKey(chatID)) ?? 0))
-        seen[chatID] = stored
-        return stored
+    private var listingsKnown: Bool {
+        let hosts = currentHosts()
+        return hosts.count == 1 || (!hosts.isEmpty && hosts.allSatisfy { isReady($0.chip.id) && hasHostSnapshot($0.chip.id) })
+    }
+
+    private func soleOwner(of chatID: String, matching record: BNChat? = nil, excluding removed: String? = nil) -> String? {
+        var owner: String?
+        for host in currentHosts() where host.chip.id != removed {
+            for chat in host.work.chats where chat.chatID == chatID && (record == nil || record == chat) {
+                guard owner == nil, !host.chip.id.isEmpty else { return nil }
+                owner = host.chip.id
+            }
+        }
+        return owner
+    }
+
+    private func seenSeq(_ key: ChatKey) -> UInt64 {
+        if let known = seen[key] { return known }
+        let scoped = Self.seenHostsKey(key.chatID)
+        var positions = defaults?.dictionary(forKey: scoped)
+        if positions == nil, let legacy = defaults?.integer(forKey: Self.seenKey(key.chatID)), legacy > 0 {
+            // A second Mac may list the same ID. Retry after its snapshot instead of caching a guess.
+            guard listingsKnown else { return 0 }
+            // Claim the old integer once. An empty record quarantines an ambiguous read even after a host leaves.
+            positions = soleOwner(of: key.chatID).map { [$0: legacy] } ?? [:]
+            defaults?.set(positions, forKey: scoped)
+        }
+        let value = UInt64(max(0, positions?[key.hostID] as? Int ?? 0))
+        seen[key] = value
+        return value
     }
 
     /// The chats on the screen while the window is key: the owner saw
@@ -398,14 +429,14 @@ public final class ChatController {
     }
 
     private func markSeen(_ chat: ShownChat) {
-        let newest = max(record(of: chat)?.lastSeq ?? 0, state(of: chat.chatID)?.lastSeq ?? 0)
-        advanceSeen(chat.chatID, through: newest)
+        let newest = max(record(of: chat)?.lastSeq ?? 0, state(of: chat.chatID, onHost: chat.hostID)?.lastSeq ?? 0)
+        advanceSeen(ChatKey(hostID: chat.hostID, chatID: chat.chatID), through: newest)
     }
 
-    private func advanceSeen(_ id: String, through newest: UInt64) {
-        guard newest > seenSeq(id) else { return }
-        seen[id] = newest
-        storeSeen(id)
+    private func advanceSeen(_ key: ChatKey, through newest: UInt64) {
+        guard newest > seenSeq(key) else { return }
+        seen[key] = newest
+        storeSeen(key)
     }
 
     struct UnreadPosition: Equatable {
@@ -428,9 +459,9 @@ public final class ChatController {
         for chat in work.chats where chat.workspaceID == workspace {
             let id = chat.chatID
             guard !id.isEmpty, !Self.waitsOnOwner(chat),
-                  AgentDot.of(chat: chat, seenSeq: seenSeq(id),
+                  AgentDot.of(chat: chat, seenSeq: seenSeq(ChatKey(hostID: host, chatID: id)),
                               lastTurnFailed: chat.hasLastTurn && chat.lastTurn.status == .failed) == .unread,
-                  dot(of: chat) == .unread, !isBehind(ofChat: id, onHost: host) else { continue }
+                  dot(of: chat, onHost: host) == .unread, !isBehind(ofChat: id, onHost: host) else { continue }
             if let held = heldState(ofChat: id, onHost: host) {
                 guard held.chat.chatID == id, held.chat.workspaceID == workspace, held.chat.createdMs == chat.createdMs,
                       held.approvals.isEmpty, held.lastSeq == chat.lastSeq, held.sessionState == chat.state
@@ -439,7 +470,7 @@ public final class ChatController {
             positions.append(UnreadPosition(chat: id, created: chat.createdMs, sequence: chat.lastSeq))
         }
         guard !positions.isEmpty else { return [] }
-        // The Mac stores seen positions by chat ID alone. A collision would clear another dot too.
+        // The bulk command still requires an unambiguous list of offered chats.
         var ids = Set(positions.map(\.chat))
         guard ids.count == positions.count else { return [] }
         let unread = ids
@@ -453,20 +484,20 @@ public final class ChatController {
 
     func markWorkspaceRead(_ selected: WorkSelection, positions: [UnreadPosition]) {
         guard !positions.isEmpty, unreadPositions(in: selected) == positions else { return }
-        for position in positions { advanceSeen(position.chat, through: position.sequence) }
+        for position in positions { advanceSeen(ChatKey(hostID: selected.hostID, chatID: position.chat), through: position.sequence) }
         changed()
     }
 
     /// Writes the seen position of a chat at once when it was not written in
     /// the last `saveInterval`, else with the others at the end of it.
-    private func storeSeen(_ chatID: String) {
+    private func storeSeen(_ key: ChatKey) {
         let now = ContinuousClock.now
-        guard let last = seenWritten[chatID], now - last < Self.saveInterval else {
-            unsavedSeen.insert(chatID)
-            saveSeen()
+        guard let last = seenWritten[key], now - last < Self.saveInterval else {
+            unsavedSeen.remove(key)
+            writeSeen(key, at: now)
             return
         }
-        unsavedSeen.insert(chatID)
+        unsavedSeen.insert(key)
         guard seenSaver == nil else { return }
         seenSaver = Task { [weak self] in
             try? await Task.sleep(for: Self.saveInterval)
@@ -481,12 +512,47 @@ public final class ChatController {
         seenSaver?.cancel()
         seenSaver = nil
         let now = ContinuousClock.now
-        for chatID in unsavedSeen {
-            guard let value = seen[chatID] else { continue }
-            defaults?.set(Int(clamping: value), forKey: Self.seenKey(chatID))
-            seenWritten[chatID] = now
-        }
+        for key in unsavedSeen { writeSeen(key, at: now) }
         unsavedSeen = []
+    }
+
+    private func writeSeen(_ key: ChatKey, at now: ContinuousClock.Instant) {
+        guard let value = seen[key], let defaults else { return }
+        let scoped = Self.seenHostsKey(key.chatID)
+        var positions = defaults.dictionary(forKey: scoped) ?? [:]
+        positions[key.hostID] = Int(clamping: value)
+        defaults.set(positions, forKey: scoped)
+        if listingsKnown, soleOwner(of: key.chatID) == key.hostID {
+            defaults.set(Int(clamping: value), forKey: Self.seenKey(key.chatID))
+        }
+        seenWritten[key] = now
+    }
+
+    /// A move can finish before its destination rows arrive. Never provision a cursor for an unknown chat.
+    func moveReadPositions(in workspaceID: String, from source: String, to target: String) {
+        let hosts = currentHosts()
+        guard source != target, !source.isEmpty, !target.isEmpty, !workspaceID.isEmpty,
+              isReady(source), isReady(target), hasHostSnapshot(source), hasHostSnapshot(target),
+              hosts.count(where: { $0.chip.id == source || $0.chip.id == target }) == 2,
+              let from = hosts.first(where: { $0.chip.id == source })?.work,
+              let to = hosts.first(where: { $0.chip.id == target })?.work else { return }
+        let sources = from.workspaces.filter { $0.workspaceID == workspaceID }
+        let destinations = to.workspaces.filter { $0.workspaceID == workspaceID }
+        guard sources.count == 1, let original = sources.first, original.createdMs > 0,
+              destinations.count == 1, let destination = destinations.first, destination.createdMs == original.createdMs,
+              original.workspaceID.utf8.elementsEqual(workspaceID.utf8), destination.workspaceID.utf8.elementsEqual(workspaceID.utf8)
+        else { return }
+        for chat in from.chats where chat.workspaceID == workspaceID && !chat.chatID.isEmpty {
+            let copies = to.chats.filter { $0.chatID == chat.chatID }
+            guard from.chats.count(where: { $0.chatID == chat.chatID }) == 1, chat.createdMs > 0,
+                  copies.count == 1, let copy = copies.first, copy.createdMs == chat.createdMs,
+                  copy.chatID.utf8.elementsEqual(chat.chatID.utf8), chat.workspaceID.utf8.elementsEqual(workspaceID.utf8),
+                  copy.workspaceID.utf8.elementsEqual(workspaceID.utf8)
+            else { continue }
+            let position = seenSeq(ChatKey(hostID: source, chatID: chat.chatID))
+            guard position > 0 else { continue }
+            advanceSeen(ChatKey(hostID: target, chatID: chat.chatID), through: min(position, copy.lastSeq))
+        }
     }
 
     /// How often a draft and a seen position are written at most, for each chat.
@@ -500,9 +566,16 @@ public final class ChatController {
     /// state is newer than the record of the host list, and it knows if the
     /// last turn failed.
     public func dot(of chat: BNChat) -> AgentDot {
+        guard let owner = soleOwner(of: chat.chatID, matching: chat) else {
+            return AgentDot.of(chat: chat, seenSeq: 0, lastTurnFailed: false)
+        }
+        return dot(of: chat, onHost: owner)
+    }
+
+    func dot(of chat: BNChat, onHost hostID: String) -> AgentDot {
         var chat = chat
         var failed = false
-        if let state = state(of: chat.chatID) {
+        if let state = state(of: chat.chatID, onHost: hostID) {
             chat.state = state.sessionState
             chat.lastSeq = max(chat.lastSeq, state.lastSeq)
             chat.pendingApprovals = UInt32(clamping: state.approvals.count)
@@ -513,12 +586,12 @@ public final class ChatController {
                 break
             }
         }
-        return AgentDot.of(chat: chat, seenSeq: seenSeq(chat.chatID), lastTurnFailed: failed)
+        return AgentDot.of(chat: chat, seenSeq: seenSeq(ChatKey(hostID: hostID, chatID: chat.chatID)), lastTurnFailed: failed)
     }
 
     /// The dot of a workspace: of all its chats.
     public func dot(ofWorkspace workspaceID: String, onHost hostID: String) -> AgentDot {
-        AgentDot.of(workspace: chats(ofWorkspace: workspaceID, onHost: hostID).map { dot(of: $0) })
+        AgentDot.of(workspace: chats(ofWorkspace: workspaceID, onHost: hostID).map { dot(of: $0, onHost: hostID) })
     }
 
     /// Every chat in the order of the rail, with its dot: the hosts in
@@ -533,10 +606,10 @@ public final class ChatController {
             for row in rows {
                 for chat in chats(ofWorkspace: row.id, onHost: host.chip.id) {
                     // The tool of the oldest approval: known for the chats on the screen.
-                    let tool = slots[chat.chatID] != nil ? (state(of: chat.chatID)?.approvals.first?.request.toolName ?? "") : ""
+                    let tool = slots[chat.chatID] != nil ? (state(of: chat.chatID, onHost: host.chip.id)?.approvals.first?.request.toolName ?? "") : ""
                     out.append(
                         ChatDotInfo(
-                            id: chat.chatID, workspaceID: row.id, workspaceName: row.name, chatTitle: chat.title, dot: dot(of: chat),
+                            id: chat.chatID, workspaceID: row.id, workspaceName: row.name, chatTitle: chat.title, dot: dot(of: chat, onHost: host.chip.id),
                             approvalTool: tool))
                 }
             }
@@ -582,7 +655,9 @@ public final class ChatController {
             shell.setHeaderCenter(nil, width: 0)
         } else {
             // A nested chat sits right after its parent (CONTRACTS-4.md 11.6).
-            let tabs = NestedRuns.ordered(chats).map { ChatTab(id: $0.chat.chatID, title: $0.chat.title, dot: dot(of: $0.chat), depth: $0.depth, orphan: $0.orphan) }
+            let tabs = NestedRuns.ordered(chats).map {
+                ChatTab(id: $0.chat.chatID, title: $0.chat.title, dot: dot(of: $0.chat, onHost: selection.hostID), depth: $0.depth, orphan: $0.orphan)
+            }
             if header.tabs.tabs != tabs { header.tabs.tabs = tabs }
             if header.tabs.selectedID != shown?.chatID { header.tabs.selectedID = shown?.chatID }
             // Card A42: the arrow of the agent menu, for a host with a registry.
@@ -1057,7 +1132,12 @@ public final class ChatController {
     public func receive(_ message: BNHostMessage, from hostID: String) {
         forgetKeys(message, from: hostID)
         // An entry added, edited or removed: its list is asked again.
-        if let agent = part5.agentLists.apply(message, host: hostID) { part5.listsAsked.remove("\(hostID)/\(agent)") }
+        if let agent = part5.agentLists.apply(message, host: hostID) {
+            part5.listsAsked.remove("\(hostID)/\(agent)")
+            invalidateProjectModels(hostID)
+        } else if case .hostEvent(let event)? = message.body, case .organizationUpserted? = event.event {
+            invalidateProjectModels(hostID)
+        }
         for slot in slots.values where slot.chat.hostID == hostID {
             guard let model = slot.model else { continue }
             let before = model.state
@@ -1074,10 +1154,8 @@ public final class ChatController {
     /// loses only its selected chat: "Restore" brings its chats back, and
     /// they must not all show as unread, nor lose a draft.
     ///
-    /// A move keeps the IDs of a workspace and of its chats, and "Remove the
-    /// old copy" removes them from the source host: an ID that another host
-    /// still lists keeps its keys (its unread marks, its selected chat, a
-    /// draft that is not sent yet).
+    /// Removing an old copy clears that host's position. A draft and selection
+    /// still belong to the shared ID until the last copy is gone.
     private func forgetKeys(_ message: BNHostMessage, from hostID: String) {
         guard case .hostEvent(let hostEvent)? = message.body else { return }
         // The hosts now, not the copy of a pass: the event is applied.
@@ -1085,11 +1163,13 @@ public final class ChatController {
         func elsewhere(chat id: String) -> Bool { others.contains { $0.work.chats.contains { $0.chatID == id } } }
         switch hostEvent.event {
         case .chatRemoved(let removed)?:
-            if !elsewhere(chat: removed.id) { forgetChat(removed.id) }
+            forgetChat(removed.id, onHost: hostID, elsewhere: elsewhere(chat: removed.id))
         case .workspaceRemoved(let removed)?:
             if !others.contains(where: { $0.work.workspaces.contains { $0.workspaceID == removed.id } }) { forgetSelected(ofWorkspace: removed.id) }
             // The host keeps the chats of a removed workspace in its list until it removes each.
-            for chat in chats(ofWorkspace: removed.id, onHost: hostID) where !elsewhere(chat: chat.chatID) { forgetChat(chat.chatID) }
+            for chat in chats(ofWorkspace: removed.id, onHost: hostID) {
+                forgetChat(chat.chatID, onHost: hostID, elsewhere: elsewhere(chat: chat.chatID))
+            }
         case .workspaceUpserted(let workspace)? where workspace.state == .archived:
             forgetSelected(ofWorkspace: workspace.workspaceID)
         default:
@@ -1097,10 +1177,27 @@ public final class ChatController {
         }
     }
 
-    private func forgetChat(_ chatID: String) {
-        seen[chatID] = nil
-        unsavedSeen.remove(chatID)
-        seenWritten[chatID] = nil
+    private func forgetChat(_ chatID: String, onHost hostID: String, elsewhere: Bool) {
+        let key = ChatKey(hostID: hostID, chatID: chatID)
+        seen[key] = nil
+        unsavedSeen.remove(key)
+        seenWritten[key] = nil
+        let scoped = Self.seenHostsKey(chatID)
+        var positions = defaults?.dictionary(forKey: scoped) ?? [:]
+        let removed = positions.removeValue(forKey: hostID)
+        if !positions.isEmpty || (elsewhere && (defaults?.integer(forKey: Self.seenKey(chatID)) ?? 0) > 0) {
+            defaults?.set(positions, forKey: scoped)
+        } else {
+            defaults?.removeObject(forKey: scoped)
+        }
+        if elsewhere {
+            if listingsKnown, let remaining = soleOwner(of: chatID, excluding: hostID), let value = positions[remaining] as? Int {
+                defaults?.set(value, forKey: Self.seenKey(chatID))
+            } else if removed != nil {
+                defaults?.removeObject(forKey: Self.seenKey(chatID))
+            }
+            return
+        }
         drafts[chatID] = nil
         unsavedDrafts.remove(chatID)
         defaults?.removeObject(forKey: Self.seenKey(chatID))
@@ -1124,7 +1221,7 @@ public final class ChatController {
     private func shellKey(_ slot: ChatPaneSlot) -> ShellKey {
         let record = self.record(of: slot.chat)
         return ShellKey(
-            dot: record.map { dot(of: $0) } ?? .idle, retrying: record.map { isRetrying($0, onHost: slot.chat.hostID) } ?? false)
+            dot: record.map { dot(of: $0, onHost: slot.chat.hostID) } ?? .idle, retrying: record.map { isRetrying($0, onHost: slot.chat.hostID) } ?? false)
     }
 
     /// The state of a chat with a pane changed. Its pane is drawn again.
@@ -1189,11 +1286,14 @@ public final class ChatController {
             fail("No chat was made", "no connection to this host")
             return nil
         }
-        let agentID = agentForNewChat(inWorkspace: workspaceID, onHost: hostID, chosen: agent ?? chatSettings.newChatAgent)
+        let project = agent == nil && selectedModel == nil ? projectChatChoice(workspaceID, on: hostID) : nil
+        let agentID = agentForNewChat(inWorkspace: workspaceID, onHost: hostID, chosen: agent ?? project?.agent ?? chatSettings.newChatAgent)
         let saved = newChatChoices(agent: agentID, onHost: hostID)
-        let model = selectedModel ?? saved.model
-        let effort = selectedModel == nil ? saved.effort : ""
-        let create = enqueue(on: connection, ofHost: hostID) {
+        let model = selectedModel ?? project?.model ?? saved.model
+        let effort = selectedModel == nil ? (project?.effort ?? saved.effort) : ""
+        let create = enqueue(on: connection, ofHost: hostID, checking: { [weak self] in
+            project == nil || self?.projectChatChoice(workspaceID, on: hostID) == project
+        }) {
             try await $0.createChat(workspaceID: workspaceID, model: model, effort: effort, agent: agentID)
         }
         do {

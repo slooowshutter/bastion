@@ -203,6 +203,7 @@ extension AppModel {
     var moveSheetIsOpen: Bool { moves.sheet != nil || oldCopy != nil || addMachine != nil }
 
     func wireMoves() {
+        chat.hasHostSnapshot = { [weak self] recordID in self?.hosts[recordID]?.state.epoch != nil }
         moves.host = { [weak self] recordID in self?.moveHost(recordID) }
         moves.work = { [weak self] recordID in self?.hosts[recordID]?.work }
         moves.changed = { [weak self] in self?.moveSheetChanged() }
@@ -210,7 +211,13 @@ extension AppModel {
             guard let terminal = self?.hosts[recordID]?.state.terminals.first(where: { $0.id == terminalID }) else { return "" }
             return terminal.name.isEmpty ? terminal.title : terminal.name
         }
-        moves.showWorkspace = { [weak self] workspaceID, recordID in self?.work.show(workspaceID: workspaceID, onHost: recordID) }
+        moves.showWorkspace = { [weak self] workspaceID, recordID in
+            guard let self else { return }
+            if let run = self.moveRuns[workspaceID], run.target.recordID == recordID {
+                self.chat.moveReadPositions(in: workspaceID, from: run.source.recordID, to: recordID)
+            }
+            self.work.show(workspaceID: workspaceID, onHost: recordID)
+        }
         work.moveBar = { [weak self] selection in self?.moveBar(selection) }
         work.moveBarAction = { [weak self] button, selection in self?.moveBarAction(button, selection) }
         work.hostName = { [weak self] hostID in self?.moveHosts.record(forHostID: hostID)?.name }
@@ -474,6 +481,7 @@ extension AppModel {
         Task {
             do {
                 if try await runner.goOn(plan, source: source, target: target, progress: { _ in }) == .moved {
+                    self.chat.moveReadPositions(in: id, from: ends.source.recordID, to: ends.target.recordID)
                     self.work.show(workspaceID: id, onHost: ends.target.recordID)
                 }
             } catch is CancellationError {
@@ -500,7 +508,10 @@ extension AppModel {
                 let outcome = try await runner.cancel(
                     moveID: workspace.moveID, workspaceID: id, source: source, target: target, targetName: ends.target.name)
                 // The target had finished it: the workspace is there.
-                if outcome == .moved { self.work.show(workspaceID: id, onHost: ends.target.recordID) }
+                if outcome == .moved {
+                    self.chat.moveReadPositions(in: id, from: ends.source.recordID, to: ends.target.recordID)
+                    self.work.show(workspaceID: id, onHost: ends.target.recordID)
+                }
             } catch {
                 self.moveNotice(Self.moveText(error))
             }
