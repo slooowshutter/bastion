@@ -288,6 +288,7 @@ extension AppModel {
         if !menu.items.isEmpty { menu.addItem(.separator()) }
         menu.addItem(item)
         if let run = projectRun.item(in: self) { menu.addItem(run) }
+        if let preview = ProjectPreview.menuItem(in: self) { menu.addItem(preview) }
         return menu
     }
 
