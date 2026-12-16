@@ -54,7 +54,8 @@ final class DataModel: ObservableObject {
     @Published var browsing = false
     @Published var namespace = "" { didSet { if !namespace.utf8.elementsEqual(oldValue.utf8) { clearSelection() } } }
     @Published var object: BNDataObject? { didSet { clearSelection() } }
-    struct PreviousTable {
+    struct PreviousTable: Identifiable {
+        let id = UUID()
         let namespace: String
         let name: String
         let page: DataPage
@@ -63,9 +64,16 @@ final class DataModel: ObservableObject {
         let descending: Bool
         let filterOpen: Bool
         let relatedFilter: Bool
+
+        func matches(_ namespace: String, _ name: String) -> Bool {
+            self.namespace.utf8.elementsEqual(namespace.utf8) && self.name.utf8.elementsEqual(name.utf8)
+        }
     }
     @Published private(set) var previousTable: PreviousTable?
-    private var tableInCurrentSchema = false
+    @Published private(set) var tableTabs: [PreviousTable] = []
+    private var tableInCurrentSchema = false {
+        didSet { if !tableInCurrentSchema && !tableTabs.isEmpty { tableTabs = [] } }
+    }
     @Published var page: DataPage = .rows {
         didSet {
             guard page != oldValue else { return }
@@ -419,20 +427,55 @@ final class DataModel: ObservableObject {
         return true
     }
 
-    private func switchTable(to table: BNDataObject, in namespace: String, replacingFilters: Bool = false) {
-        if !replacingFilters, tableInCurrentSchema, self.namespace.utf8.elementsEqual(namespace.utf8),
-           object?.name.utf8.elementsEqual(table.name.utf8) == true { return }
-        let previous = tableInCurrentSchema ? object.map {
+    private var tableSnapshot: PreviousTable? {
+        guard tableInCurrentSchema else { return nil }
+        return object.map {
             PreviousTable(namespace: self.namespace, name: $0.name, page: page == .console ? .rows : page,
                           filters: filters, sortColumn: sortColumn, descending: descending,
                           filterOpen: filterOpen, relatedFilter: relatedFilter)
-        } : nil
+        }
+    }
+
+    private func switchTable(to table: BNDataObject, in namespace: String, replacingFilters: Bool = false) {
+        let previous = tableSnapshot
+        if !replacingFilters, previous?.matches(namespace, table.name) == true { return }
+        var tabs = tableTabs
+        if let previous, let index = tabs.firstIndex(where: { $0.matches(previous.namespace, previous.name) }) {
+            // Foreign-key filters contain row values and belong only to Back.
+            if previous.relatedFilter { tabs.remove(at: index) }
+            else { tabs[index] = previous }
+        }
         stop()
         clearTable()
         self.namespace = namespace
         object = table
         tableInCurrentSchema = true
         previousTable = previous
+        if !tabs.contains(where: { $0.matches(namespace, table.name) }), let current = tableSnapshot {
+            tabs.append(current)
+        }
+        tableTabs = tabs
+    }
+
+    var tableTabSource: DataRowFilterSource? {
+        guard page == .rows, tableInCurrentSchema, connectionState(selectedID) == .open,
+              currentNavigation(grid: gridID, revision: structureID) else { return nil }
+        return filterSource
+    }
+
+    func selectTableTab(_ id: UUID, from source: DataRowFilterSource) {
+        guard !busy, source == tableTabSource, let tab = tableTabs.first(where: { $0.id == id }),
+              !tab.matches(namespace, object?.name ?? ""),
+              let table = resolveTable(namespace: tab.namespace, name: tab.name) else { return }
+        switchTable(to: table, in: tab.namespace)
+        restoreFilters(tab)
+        readRows()
+    }
+
+    func closeTableTab(_ id: UUID, from source: DataRowFilterSource) {
+        guard !busy, source == tableTabSource, let index = tableTabs.firstIndex(where: { $0.id == id }),
+              !tableTabs[index].matches(namespace, object?.name ?? "") else { return }
+        tableTabs.remove(at: index)
     }
 
     func backToTable(grid: UUID, revision: UUID) {
@@ -441,13 +484,17 @@ final class DataModel: ObservableObject {
               let table = resolveTable(namespace: previous.namespace, name: previous.name) else { return }
         switchTable(to: table, in: previous.namespace, replacingFilters: true)
         previousTable = nil
+        restoreFilters(previous)
+        if previous.page == .rows { readRows() }
+        else { readStructure(table, destination: previous.page, target: nil) }
+    }
+
+    private func restoreFilters(_ previous: PreviousTable) {
         filters = previous.filters
         relatedFilter = previous.relatedFilter
         sortColumn = previous.sortColumn
         descending = previous.descending
         filterOpen = previous.filterOpen
-        if previous.page == .rows { readRows() }
-        else { readStructure(table, destination: previous.page, target: nil) }
     }
 
     func showStructureFact(_ part: DataStructureSection, grid: UUID, revision: UUID) {

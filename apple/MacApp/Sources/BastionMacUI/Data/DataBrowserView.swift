@@ -62,6 +62,12 @@ struct DataBrowserView: View {
                     DataSQLPage(model: model, writeDefinition: writeDefinition)
                 case .rows:
                     if let object = model.object {
+                        if !sidebar, let source = model.tableTabSource {
+                            DataTableTabs(model: model, source: source) {
+                                focusTableSearch = true
+                                choosingTable = true
+                            }
+                        }
                         DataRowsView(model: model, inspecting: inspector ? nil : $inspecting)
                             .id([model.selectedID, model.namespace, object.name])
                     } else {
