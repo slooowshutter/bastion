@@ -669,8 +669,12 @@ struct DashboardToolsServerRow: View {
     @ViewBuilder private var action: some View {
         if let recovery {
             if let title = recovery.title {
-                DashboardToolsLink(title: title, id: "dashboard.tools.recover.\(server.name)", look: look,
-                                   label: "\(title) for \(server.name)", action: recovery.run)
+                let waiting = recovery.browserVisit != nil
+                let action = waiting ? "cancel" : "recover"
+                let label = waiting ? "Cancel login for \(server.name)" : "\(title) for \(server.name)"
+                DashboardToolsLink(title: title, id: "dashboard.tools.\(action).\(server.name)", look: look,
+                                   label: label, action: recovery.run)
+                    .id(recovery.browserVisit)
                     .fixedSize()
             }
         } else {

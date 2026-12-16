@@ -9,6 +9,7 @@ final class DashboardHub {
         let title: String?
         let progress: String?
         let problem: String?
+        var browserVisit: UUID?
         let run: @MainActor () -> Void
     }
 
@@ -300,8 +301,29 @@ final class DashboardHub {
         guard let target, target.mac.record.id == id, generation != nil, live() == target,
               item.inHub, McpServerForm.isServerName(item.name) else { return nil }
         if pending?.name == item.name, pending?.state == item.state {
-            if browser != nil {
-                return Row(title: nil, progress: "Waiting for \(item.name) in your browser", problem: nil, run: {})
+            if let browser {
+                let message = "Waiting for \(item.name) in your browser"
+                guard let pending, pending.state == .needsLogin, eligible(item.name) == pending,
+                      DashboardToolsServer.make(servers: [pending], lists: []).first == item,
+                      let owner, let board = owner.owner?.dashboard, let window = board.presentationWindow
+                else { return Row(title: nil, progress: message, problem: nil, run: {}) }
+                return Row(title: "Cancel", progress: message, problem: nil, browserVisit: browser) {
+                    [weak self, weak owner, weak window, version, placement = board.placement] in
+                    guard let self, self.version == version, self.browser == browser,
+                          let owner, self.owner === owner, self.canReviewProjectTools,
+                          let board = owner.owner?.dashboard, board.model === owner, board.placement == placement,
+                          let window, board.presentationWindow === window, board.canOpenWindow,
+                          !board.view.visibleRect.isEmpty, !PageCover.isCovered(board.view, in: board.view.visibleRect),
+                          let target = self.target, self.live() == target, let operation = self.operation,
+                          let server = self.pending, self.eligible(server.name) == server else { return }
+                    // The browser visit ends before finish is sent. Only the login task
+                    // releases the app-wide lock, once its catcher has stopped.
+                    operation.cancel()
+                    self.browser = nil
+                    self.operation = nil
+                    self.pending = nil
+                    self.changed()
+                }
             }
             return Row(title: nil, progress: item.state == .needsLogin ? "Logging in…" : "Connecting…", problem: nil, run: {})
         }
