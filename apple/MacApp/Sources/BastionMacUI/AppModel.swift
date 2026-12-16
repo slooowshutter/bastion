@@ -1306,19 +1306,30 @@ public final class AppModel {
         dock.showWorkspaces()
     }
 
-    /// Toggle Terminal (cmd-J, Conductor's key). With the keyboard in the
-    /// terminal, it goes back to the chat's composer. Else the terminal of
-    /// the workspace comes forward with the keyboard, and a workspace with
-    /// none opens one, as cmd-T.
+    /// Toggle Terminal (cmd-J). From the terminal, return to the composer.
+    /// From a Notion chat, hide a terminal already visible beside it.
+    /// Otherwise bring the terminal forward or open one, as cmd-T.
     public func toggleTerminal() {
         let owner = dock.controller
         guard !owner.root.hasSheet, owner.window?.attachedSheet == nil, !owner.palette.isOpen,
             owner.dock.draggedPanel == nil, owner.dock.renaming == nil
         else { return }
         guard let id = selectedTabID else { return addTab() }
+        let panel = DockAppHost.terminalPanelID(id)
+        if AppearanceSettings.current.layout == .notion, !owner.root.isHome, owner.root.chiefHost == nil,
+            let shown = chat.shown, chat.paneHasKeyboard(shown),
+            let window = owner.window, chat.pane.window === window, surface(of: id)?.window === window,
+            let group = owner.dock.model.group(holding: panel), group.active == panel,
+            owner.dock.placement.rect(of: group.id) != nil,
+            let conversation = owner.dock.model.group(holding: DockChatHost.panelID(shown.chatID)),
+            conversation.id != group.id
+        {
+            guard !window.isMiniaturized, !window.isVisible || window.isKeyWindow, NSApp.modalWindow == nil else { return }
+            owner.dock.setGroup(holding: panel, visible: false)
+            return
+        }
         owner.home.leave()
         owner.chief.leave()
-        let panel = DockAppHost.terminalPanelID(id)
         if let view = surface(of: id), view.window != nil,
             (host.window?.firstResponder as? NSView)?.isDescendant(of: view) == true
         {

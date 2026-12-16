@@ -66,7 +66,7 @@ final class DockTitleAction: HoverControl {
         if kind == .sidebar {
             toolTip = "\(label) (⌘B)"
         } else {
-            toolTip = kind == .terminal ? "\(label) group" : "\(label) group (⌥⌘B)"
+            toolTip = kind == .terminal ? "\(label) group (⌘J)" : "\(label) group (⌥⌘B)"
         }
         setAccessibilityHelp(toolTip)
         onPress = { [weak self] in _ = self?.toggle(next) }
