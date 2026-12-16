@@ -487,12 +487,7 @@ impl Engine {
             }
             Kind::Acp => Vec::new(),
         };
-        // A server that left the config can still be turned back on.
-        for (name, _) in self.server_choices(&target.keys.agent)? {
-            if row_name(&name) == server && !names.contains(&name) {
-                names.push(name);
-            }
-        }
+        add_saved_names(target.kind, server, &mut names, self.server_choices(&target.keys.agent)?);
         if names.is_empty() {
             return Err(EngineError::not_found(format!("{} has no server {server}", target.entry.name)));
         }
@@ -616,6 +611,17 @@ fn row_name(name: &str) -> &str {
     bastion_agent::claude::inventory::plugin_server(name).map_or(name, |(_, server)| server)
 }
 
+/// A server removed from the config can still be switched. Only Claude
+/// groups plugin names. The same spelling is a literal name in other agents.
+fn add_saved_names(kind: Kind, server: &str, names: &mut Vec<String>, choices: Vec<(String, bool)>) {
+    for (name, _) in choices {
+        let row = if kind == Kind::Claude { row_name(&name) } else { name.as_str() };
+        if row == server && !names.contains(&name) {
+            names.push(name);
+        }
+    }
+}
+
 /// The name of a server in Bastion's own list: lower case, every other
 /// character as `-` (9.2). `None` when that does not fit `McpServer.name`
 /// (CONTRACTS-4.md 6.1).
@@ -722,6 +728,42 @@ fn copy_of(name: &str, config: &ServerConfig, status: &str) -> Option<Copy> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn e4505_literal_names_do_not_switch_with_their_suffix() -> bastion_store::Result<()> {
+        let store = bastion_store::Store::open_in_memory(1_000)?;
+        let literal = "plugin:sales:gmail";
+        store.set_server_choice("claude", "gmail", false, 2_000)?;
+        for (kind, agent) in [(Kind::Codex, "codex"), (Kind::OpenCode, "opencode")] {
+            store.set_server_choice(agent, literal, true, 2_000)?;
+            let mut names = Vec::new();
+            add_saved_names(kind, "gmail", &mut names, store.server_choices(agent)?);
+            assert!(names.is_empty());
+            names.push("gmail".to_owned());
+            add_saved_names(kind, "gmail", &mut names, store.server_choices(agent)?);
+            assert_eq!(names, ["gmail"]);
+
+            store.set_server_choice(agent, "gmail", false, 3_000)?;
+            let mut removed = Vec::new();
+            add_saved_names(kind, literal, &mut removed, store.server_choices(agent)?);
+            assert_eq!(removed, [literal]);
+            add_saved_names(kind, "gmail", &mut names, store.server_choices(agent)?);
+            assert_eq!(names, ["gmail"]);
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn e4505_claude_includes_removed_plugin_members_only_once() {
+        let mut names = vec!["plugin:sales:gmail".to_owned()];
+        let choices = vec![
+            ("plugin:sales:gmail".to_owned(), false),
+            ("plugin:other:gmail".to_owned(), true),
+            ("plugin:other:calendar".to_owned(), true),
+        ];
+        add_saved_names(Kind::Claude, "gmail", &mut names, choices);
+        assert_eq!(names, ["plugin:sales:gmail", "plugin:other:gmail"]);
+    }
 
     fn bastion(name: &str, url: &str) -> McpServerRow {
         McpServerRow {
