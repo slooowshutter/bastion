@@ -841,11 +841,13 @@ public final class AppModel {
         let id = record.id
         let listener = Task { [weak self] in
             for await event in connection.events {
+                guard !Task.isCancelled, self?.hosts[id]?.connection === connection else { return }
                 self?.handle(event, from: id)
             }
         }
         let chatListener = Task { [weak self] in
             for await event in connection.chatEvents {
+                guard !Task.isCancelled, self?.hosts[id]?.connection === connection else { return }
                 self?.newer(event, from: id)
                 self?.chat.receive(event, from: id)
                 // A new session of the chat on the screen can have other tools (11.3).
@@ -857,6 +859,7 @@ public final class AppModel {
         }
         let gitListener = Task { [weak self] in
             for await event in connection.gitEvents {
+                guard !Task.isCancelled, self?.hosts[id]?.connection === connection else { return }
                 self?.review.receive(event, from: id)
             }
         }
@@ -871,6 +874,7 @@ public final class AppModel {
             if let devices { perform(devices.setSwitches(switches, hostRecord: id), host: id) }
             host.deviceListener = Task { [weak self] in
                 for await event in connection.deviceEvents {
+                    guard !Task.isCancelled, self?.hosts[id]?.connection === connection else { return }
                     self?.handle(event, from: id)
                 }
             }
@@ -1069,39 +1073,28 @@ public final class AppModel {
         guard var host = hosts[hostID] else { return }
         switch event {
         case .state(let state):
+            // Kit sends welcome next. Publishing ready now would expose the previous Mac's identity.
+            guard state != .ready else { return }
             host.connectionState = state
-            if state != .ready {
-                host.state.clearTerminalActivity()
-                host.toolSnapshotGeneration = nil
-                organizationTools = organizationTools.filter { $0.key.hostID != hostID }
-                if accountTools?.source.shown.hostID == hostID { accountTools = nil }
-            }
-            if state == .ready {
-                host.failure = nil
-                host.updateRetry?.cancel()
-                host.updateRetry = nil
-            } else {
-                host.ports.clearTreeLabels()
-            }
+            host.state.clearTerminalActivity()
+            host.toolSnapshotGeneration = nil
+            organizationTools = organizationTools.filter { $0.key.hostID != hostID }
+            if accountTools?.source.shown.hostID == hostID { accountTools = nil }
+            host.ports.clearTreeLabels()
             hosts[hostID] = host
-            if state == .ready {
-                review.reconnected(hostID)
-                chat.reconnected(hostID)
-            }
-            if state != .ready {
-                notifier.reviewDisconnected(hostID)
-                presence.hostGone(hostID)
-                // The reason of the last failure, for the "+" menu.
-                let (connection, name) = (host.connection, host.record.name)
-                Task { [weak self] in
-                    var failure = await connection.lastFailure
-                    // The "+" menu says which side to update (CONTRACTS-7.md 2.2).
-                    if state == .rejected(.updateRequired) { failure = Self.updateText(await connection.lastReject, hostName: name) }
-                    guard let self, var current = self.hosts[hostID], current.failure != failure else { return }
-                    current.failure = failure
-                    self.hosts[hostID] = current
-                    self.render()
-                }
+            notifier.reviewDisconnected(hostID)
+            presence.hostGone(hostID)
+            let (connection, name, generation) = (host.connection, host.record.name, connections[hostID])
+            Task { [weak self] in
+                var failure = await connection.lastFailure
+                // The "+" menu says which side to update (CONTRACTS-7.md 2.2).
+                if state == .rejected(.updateRequired) { failure = Self.updateText(await connection.lastReject, hostName: name) }
+                guard let self, var current = self.hosts[hostID], current.connection === connection,
+                      self.connections[hostID] == generation, current.connectionState == state,
+                      current.failure != failure else { return }
+                current.failure = failure
+                self.hosts[hostID] = current
+                self.render()
             }
             if case .rejected(let code) = state {
                 rejected(hostID, code)
@@ -1118,9 +1111,13 @@ public final class AppModel {
             host.welcomeBuild = welcome.build
             host.welcomeOS = welcome.os
             host.verifiedClockOffset = Connection.verifiedHostClockOffset(hostTimeMs: welcome.hostTimeMs, now: Date())
+            host.connectionState = .ready
+            host.failure = nil
+            host.updateRetry?.cancel()
+            host.updateRetry = nil
             hosts[hostID] = host
             connections[hostID, default: 0] += 1
-            presence.hostReady(hostID, version: welcome.protocol)
+            pairing.receive(.state(.ready), fromHost: hostID)
         case .host(let message):
             // Card A725. Drawn by the `render` at the end.
             newerHosts.received(message, from: hostID)
@@ -1208,6 +1205,11 @@ public final class AppModel {
             notice(text)
         }
         pairing.receive(event, fromHost: hostID)
+        if case .welcome(let welcome) = event {
+            presence.hostReady(hostID, version: welcome.protocol)
+            review.reconnected(hostID)
+            chat.reconnected(hostID)
+        }
         render()
     }
 
