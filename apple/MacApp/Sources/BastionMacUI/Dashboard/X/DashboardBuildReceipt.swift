@@ -10,10 +10,22 @@ struct DashboardBuildReceipt: Equatable {
     let project: String
     let projectCreated: UInt64
     let agent: String
-    let workspace: String
-    let chat: String
+    var workspace: String
+    var chat: String
     let connection: ObjectIdentifier?
     let generation: Int?
+    var workspaceCreated: UInt64? = nil
+
+    func acceptsWorkspace(in work: WorkState) -> Bool {
+        guard !workspace.isEmpty else { return true }
+        let spaces = work.workspaces.filter { $0.workspaceID == workspace }
+        guard let space = spaces.first else { return workspaceCreated == nil }
+        return spaces.count == 1 && space.workspaceID.utf8.elementsEqual(workspace.utf8)
+            && space.projectID.utf8.elementsEqual(project.utf8)
+            && (workspaceCreated == nil || workspaceCreated == space.createdMs)
+            && (space.state == .ready || space.state == .creating) && space.archivedMs == 0
+            && space.moveID.isEmpty && space.movedToHostID.isEmpty && space.movedMs == 0
+    }
 
     func matches(_ ask: BNAsk) -> Bool {
         guard ask.askID.utf8.elementsEqual(askID.utf8), ask.createdMs == created,
