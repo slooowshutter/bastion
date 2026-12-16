@@ -19,7 +19,7 @@ final class WorkspaceFeedPanel: NSObject, ObservableObject {
     var headerRing: ShowLinkRing? { linkedDay == nil ? linkRing : nil }
     var dayRing: ShowLinkRing? { linkedDay == nil ? nil : linkRing }
     private var headerTarget: MenuTarget?
-    private var dayVisit = UUID()
+    @Published private var dayVisit = UUID()
     @Published private(set) var activity = WorkspaceFeed.Filter.all
     private let defaults: UserDefaults
     private(set) var turnVisit = UUID()
@@ -146,7 +146,14 @@ final class WorkspaceFeedPanel: NSObject, ObservableObject {
         var next = WorkspaceFeed(selection: selection, hosts: hosts, agents: agents)
         if preview { return next }
         if next?.key != feed?.key { visit = UUID() }
-        if let chat = owner?.chat { next?.readWaits(hosts: hosts, chat: chat, visit: visit, now: .now) }
+        if let chat = owner?.chat {
+            if app != nil, let key = next?.key {
+                next?.chatTargets = DashboardAgentTarget.targets(hosts, chat: chat, fixture: false).filter { _, target in
+                    target.shown.hostID == key.hostID && target.shown.workspaceID == key.workspaceID
+                }
+            }
+            next?.readWaits(hosts: hosts, chat: chat, visit: visit, now: .now)
+        }
         return next
     }
 
@@ -376,7 +383,16 @@ final class WorkspaceFeedPanel: NSObject, ObservableObject {
         if wasActive || !active { follow() }
     }
 
+    func chatAction() -> (DashboardAgent) -> Void {
+        guard app != nil else { return show }
+        return figures.chatAction { [weak self, turnVisit, dayVisit] in
+            self?.turnVisit == turnVisit && self?.dayVisit == dayVisit && self?.currentTarget() != nil
+        }
+    }
+
+    // Standalone fixtures have no paired host or window visibility.
     func show(_ agent: DashboardAgent) {
+        guard app == nil else { return }
         follow()
         guard active, feed?.contains(agent) == true else { return }
         DashboardController.openChat(agent, in: owner)
@@ -413,7 +429,7 @@ private struct WorkspaceFeedView: View {
                 }
                 let branch = commits.current
                 WorkspaceTimeline(feed: figures.includingRecords(in: feed).including(branch?.report),
-                                  show: panel.show, openTest: { panel.needsYou($0, in: feed.key) },
+                                  show: panel.chatAction(), openTest: { panel.needsYou($0, in: feed.key) },
                                   live: panel.visible, selection: $panel.layout, figures: figures.display, review: review,
                                   commits: branch, panel: panel)
                     .id(feed.key)

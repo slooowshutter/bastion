@@ -174,7 +174,22 @@ struct FeedDay: View {
 
     var body: some View {
         LazyVStack(alignment: .leading, spacing: layout == .cards ? 8 : 0) {
-            FeedCommitDay(day: day, display: commits, look: look)
+            let report = layout == .report ? FeedDayReport(day: day, calendar: calendar, history: commits?.report) : nil
+            if let report {
+                if let date = report.date {
+                    Text(verbatim: date).font(look.ui(12)).foregroundStyle(look.soft)
+                        .fixedSize(horizontal: false, vertical: true)
+                        .accessibilityIdentifier("feed.report.date")
+                }
+                if let story = report.story {
+                    Text(verbatim: story).font(look.ui(13)).foregroundStyle(look.body)
+                        .fixedSize(horizontal: false, vertical: true)
+                        .accessibilityIdentifier("feed.report.story")
+                        .padding(.vertical, 6)
+                }
+            } else {
+                FeedCommitDay(day: day, display: commits, look: look)
+            }
             if let totals = usage?.figures(on: day.id, calendar: calendar) {
                 VStack(alignment: .leading, spacing: 3) {
                     Text("Workspace usage · Includes unmatched and deleted chats")
@@ -186,9 +201,12 @@ struct FeedDay: View {
                 .accessibilityIdentifier("feed.usage.workspaceDay")
                 .padding(.bottom, 6)
             }
-            if layout == .report {
-                Text(WorkspaceFeed.summary(day.events)).font(look.ui(12)).foregroundStyle(look.soft)
-                    .padding(.bottom, 6)
+            if let report {
+                Text(verbatim: report.heading).font(look.ui(12, .medium)).monospacedDigit()
+                    .fixedSize(horizontal: false, vertical: true)
+                    .accessibilityAddTraits(.isHeader)
+                    .accessibilityIdentifier("feed.report.events")
+                    .padding(.vertical, 6)
                 ForEach(day.lanes) { lane in
                     if lane.id != nil, let first = lane.events.first {
                         VStack(alignment: .leading, spacing: 5) {
@@ -308,11 +326,15 @@ struct FeedDay: View {
             .overlay(RoundedRectangle(cornerRadius: look.innerRadius).strokeBorder(look.hairline))
         case .log where event.turn != nil && usage != nil:
             if let record = event.turn, let usage {
-                FeedTurnDetail(event: event, record: record, look: look,
+                FeedTurnDetail(event: event, record: record, calendar: calendar, look: look,
                                open: usage.chatAction(for: event, current: { inspection?.current() ?? true }), inspection: inspection)
                     .id(FeedTurnDetail.ID(report: usage.revision, row: record.id))
             }
-        case .log, .byChat, .report, .lanes:
+        case .log:
+            FeedLogRow(event: event, calendar: calendar, look: look, commits: commits?.report) { action(event) }
+                .padding(.vertical, 5)
+                .overlay(alignment: .bottom) { Rectangle().fill(look.line).frame(height: 1) }
+        case .byChat, .report, .lanes:
             HStack(alignment: .firstTextBaseline, spacing: 7) {
                 time(event).frame(minWidth: 59, alignment: .leading)
                 mark(event)

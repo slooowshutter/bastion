@@ -179,6 +179,22 @@ final class FeedFigures: ObservableObject {
         return record
     }
 
+    func chatAction(current: @escaping @MainActor () -> Bool) -> (DashboardAgent) -> Void {
+        { [weak self, target, visit] agent in
+            guard let self, let target, self.visit == visit, current(), live() == target, uncovered,
+                  let owner, let panel = owner.root.feed, let feed = panel.feed,
+                  let destination = feed.chatTargets[agent.id], destination.shown == AgentsLink.shown(agent),
+                  destination.project == agent.project?.id, destination.parent == (agent.parentID ?? ""),
+                  destination.projectCreated > 0, destination.workspaceCreated >= destination.projectCreated,
+                  destination.chatCreated >= destination.workspaceCreated,
+                  let start = feed.history.first(where: { $0.agent == agent && $0.ms == destination.chatCreated }),
+                  panel.activity.includes(start) else { return }
+            panel.follow()
+            guard self.visit == visit, current(), currentChat(for: start, destination: destination, in: target) != nil else { return }
+            DashboardController.openChat(agent, in: owner)
+        }
+    }
+
     private func open(_ event: WorkspaceFeed.Event, destination: DashboardAgentTarget, ticket: UUID, current: @MainActor () -> Bool) {
         guard current(), visit == ticket, layout == .log || layout == .cards || layout == .byChat || layout == .lanes,
               let owner, let panel = owner.root.feed,
