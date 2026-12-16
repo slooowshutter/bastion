@@ -54,6 +54,8 @@ final class DockRootView: NSView {
     let commandCenter: DockCommandCenter
     let settingsButton: DockTitleAction
     let resetButton: DockTitleAction
+    let terminalButton: DockTitleAction
+    let toolsButton: DockTitleAction
     /// Part 22, card A2206 (CONTRACTS-22.md 6.2 rule 4). While Home is on, the
     /// title bar says "Home" with the house in place of the workspace's name
     /// and branch; what belongs to the workspace (the review's state, the
@@ -123,6 +125,8 @@ final class DockRootView: NSView {
         commandCenter = DockCommandCenter(style: style)
         settingsButton = DockTitleAction(.settings, style: style)
         resetButton = DockTitleAction(.reset, style: style)
+        terminalButton = DockTitleAction(.terminal, style: style)
+        toolsButton = DockTitleAction(.tools, style: style)
         super.init(frame: .zero)
         addSubview(dock)
         hostChip.isHidden = true
@@ -133,7 +137,10 @@ final class DockRootView: NSView {
         addSubview(commandCenter, positioned: .above, relativeTo: dock)
         addSubview(settingsButton, positioned: .above, relativeTo: dock)
         addSubview(resetButton, positioned: .above, relativeTo: dock)
+        addSubview(terminalButton, positioned: .above, relativeTo: dock)
+        addSubview(toolsButton, positioned: .above, relativeTo: dock)
         NotificationCenter.default.addObserver(self, selector: #selector(styleChanged(_:)), name: StyleModel.didChange, object: style)
+        NotificationCenter.default.addObserver(self, selector: #selector(styleChanged(_:)), name: AppearanceSettings.layoutDidChange, object: nil)
     }
 
     @available(*, unavailable)
@@ -154,6 +161,8 @@ final class DockRootView: NSView {
         commandCenter.linkHighlight?.update(accent: style.tokens.accent)
         settingsButton.needsDisplay = true
         resetButton.needsDisplay = true
+        terminalButton.needsDisplay = true
+        toolsButton.needsDisplay = true
         needsLayout = true
         needsDisplay = true
     }
@@ -166,7 +175,10 @@ final class DockRootView: NSView {
         feed?.follow()
         data?.follow()
         // A different host or workspace may have exactly the same title, branch and project name.
-        defer { projectButton.follow(self) }
+        defer {
+            projectButton.follow(self)
+            if AppearanceSettings.current.layout == .notion { needsLayout = true }
+        }
         guard title != self.title || branch != self.branch || isBranch != self.isBranch || detail != self.detail else { return }
         commandCenter.endLink()
         self.title = title
@@ -334,6 +346,7 @@ final class DockRootView: NSView {
         let afterSearch = commandCenter.isHidden ? bounds.midX : commandCenter.frame.maxX
         settingsButton.place(after: afterSearch, before: controlsStart)
         resetButton.place(after: afterSearch, before: settingsButton.frame.minX, allowed: !isPlace && !settingsButton.isHidden)
+        (window?.windowController as? DockWindowController)?.placeGroupActions()
         projectButton.place(detail: trailingDetailRect, end: titleTextEnd)
         if previous != commandCenter.frame { needsDisplay = true }
         onLayout?()
@@ -448,7 +461,8 @@ final class DockRootView: NSView {
 
     /// The leftmost visible control takes priority over all workspace labels.
     var titleTextEnd: CGFloat {
-        let right = commandCenter.isHidden ? controlsStart : commandCenter.frame.minX
+        let buttons: [NSView] = [commandCenter, terminalButton, toolsButton]
+        let right = buttons.first { !$0.isHidden }?.frame.minX ?? controlsStart
         return max(DockMetrics.titleLead, right - DockMetrics.titleSpacing)
     }
 
@@ -699,6 +713,7 @@ public final class DockWindowController: NSWindowController {
         dock.onPlace.append { [weak self] in
             self?.home.placed()
             self?.chief.placed()
+            self?.placeGroupActions()
         }
         root.layoutSubtreeIfNeeded()
         NotificationCenter.default.addObserver(self, selector: #selector(styleChanged(_:)), name: StyleModel.didChange, object: style)
