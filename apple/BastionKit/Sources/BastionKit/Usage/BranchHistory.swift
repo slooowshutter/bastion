@@ -46,6 +46,15 @@ public struct BranchHistory: Equatable, Sendable {
     public let commits: [BNBranchCommit]
     public let cut: Bool
 
+    // Identical snapshots can come from different connections. Only the
+    // original connection may use one to authorize a Check.
+    let checkSource: (connection: UUID, generation: Int)?
+
+    public static func == (lhs: Self, rhs: Self) -> Bool {
+        lhs.request == rhs.request && lhs.hostID == rhs.hostID && lhs.head == rhs.head && lhs.base == rhs.base
+            && lhs.remoteBase == rhs.remoteBase && lhs.commits == rhs.commits && lhs.cut == rhs.cut
+    }
+
     public enum LineTotals: Equatable, Sendable {
         case complete(added: UInt64, removed: UInt64)
         case incomplete
@@ -78,7 +87,8 @@ public struct BranchHistory: Equatable, Sendable {
             && bytes.allSatisfy { (48...57).contains($0) || (97...102).contains($0) }
     }
 
-    init?(_ value: BNBranchCommits, request: Request, hostID: String) throws {
+    init?(_ value: BNBranchCommits, request: Request, hostID: String,
+          checkSource: (connection: UUID, generation: Int)? = nil) throws {
         guard ChatToolAccess.validID(hostID), value.hasTarget, request.matches(value.target),
               Self.objectID(value.head), Self.objectID(value.base), value.base.utf8.count == value.head.utf8.count,
               value.commits.count <= Limits.usageRowsMax,
@@ -104,6 +114,7 @@ public struct BranchHistory: Equatable, Sendable {
         }
         self.request = request
         self.hostID = hostID
+        self.checkSource = checkSource
         head = value.head
         base = value.base
         remoteBase = value.remoteBase

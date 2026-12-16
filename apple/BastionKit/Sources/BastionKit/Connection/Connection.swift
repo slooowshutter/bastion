@@ -454,6 +454,7 @@ public actor Connection {
     private var pinger: Task<Void, Never>?
     /// Grows at each connection. A timer of an old connection sees that it is old.
     private var generation = 0
+    private let branchSourceID = UUID()
 
     /// A handle is used one time in a connection (CONTRACTS.md section 6.2).
     private var nextHandle: UInt16 = 1
@@ -962,7 +963,9 @@ public actor Connection {
             throw CommandError(code: error.code, message: reason)
         }
         guard case .branchCommits(let commits) = reply.result else { throw Self.otherKind }
-        guard let report = try BranchHistory(commits, request: request, hostID: expectedHostID) else {
+        let known = reply.unknownFields.data.isEmpty && commits.unknownFields.data.isEmpty
+        guard let report = try BranchHistory(commits, request: request, hostID: expectedHostID,
+                                             checkSource: known ? (branchSourceID, generation) : nil) else {
             throw CommandError(code: .failedPrecondition, message: "The branch history did not match this workspace.")
         }
         return report
@@ -1454,6 +1457,26 @@ public actor Connection {
             throw CommandError(code: error.code, message: "Check the latest test on this Mac before trying again.")
         }
         guard case .done = reply.result else { throw Self.otherKind }
+    }
+
+    /// Done only acknowledges the command. Wait for matching open progress before reporting success.
+    public func reopenCurrentTest(_ test: ReopenTest, generation: Int, expectedHostID: String) async throws {
+        try Task.checkCancellation()
+        try checkTarget(generation, expectedHostID)
+        guard BastionID.isValid(expectedHostID) else { throw ConnectionError.stopped }
+        let message = "Check the latest test on this Mac before reopening it."
+        guard test.claim() else { throw CommandError(code: .failedPrecondition, message: message) }
+        let id = BastionID.make()
+        let reply = try await enqueue(.reopenCurrentTest(test.request), id: id, boundTo: generation)
+        try Task.checkCancellation()
+        try checkTarget(generation, expectedHostID)
+        guard reply.commandID == id, reply.unknownFields.data.isEmpty else { throw Self.otherKind }
+        if case .error(let error) = reply.result {
+            guard error.unknownFields.data.isEmpty, error.code != .unspecified else { throw Self.otherKind }
+            if case .UNRECOGNIZED = error.code { throw Self.otherKind }
+            throw CommandError(code: error.code, message: message)
+        }
+        guard case .done(let done) = reply.result, done.unknownFields.data.isEmpty else { throw Self.otherKind }
     }
 
     /// Voice choices belong to one host. Never replay a selection after a reconnect.
@@ -2306,6 +2329,39 @@ public actor Connection {
         return terminal
     }
 
+    /// A Check can modify files. Never resend it or trust a report from a previous connection.
+    public func checkWorkspaceCommand(
+        _ request: WorkspaceRunRequest, against history: BranchHistory, generation: Int, expectedHostID: String
+    ) async throws {
+        try Task.checkCancellation()
+        try checkTarget(generation, expectedHostID)
+        guard BastionID.isValid(expectedHostID), history.hostID.utf8.elementsEqual(expectedHostID.utf8),
+              history.checkSource?.connection == branchSourceID, history.checkSource?.generation == generation else {
+            throw ConnectionError.stopped
+        }
+        guard history.request.matches(request.target.target),
+              BranchHistory.objectID(history.head), BranchHistory.objectID(history.base),
+              history.head.utf8.count == history.base.utf8.count else {
+            throw CommandError(code: .failedPrecondition, message: "Review the current workspace and branch before Check.")
+        }
+        let check = BNCheckWorkspaceCommand.with {
+            $0.run = request.target
+            $0.head = history.head
+            $0.base = history.base
+        }
+        let id = BastionID.make()
+        let reply = try await enqueue(.checkWorkspaceCommand(check), id: id, boundTo: generation)
+        try Task.checkCancellation()
+        try checkTarget(generation, expectedHostID)
+        guard reply.commandID == id, reply.unknownFields.data.isEmpty else {
+            throw WorkspaceRunRequest.unconfirmedCheck
+        }
+        if case .error(let error) = reply.result { throw WorkspaceRunRequest.checkRefusal(error) }
+        guard case .done(let done) = reply.result, done.unknownFields.data.isEmpty else {
+            throw WorkspaceRunRequest.unconfirmedCheck
+        }
+    }
+
     public func watchMachineTerminal(_ terminal: BNTerminalInfo, generation: Int, expectedHostID: String, visit: UUID) throws {
         try checkMachineTerminal(generation, host: expectedHostID)
         let id = terminal.terminalID
@@ -2449,6 +2505,10 @@ public actor Connection {
             throw CommandError(code: .failedPrecondition, message: "New chat settings require the current Mac connection.")
         case .runWorkspaceCommand:
             throw CommandError(code: .failedPrecondition, message: "Review Run on the current Mac connection.")
+        case .checkWorkspaceCommand:
+            throw CommandError(code: .failedPrecondition, message: "Review Check on the current Mac connection.")
+        case .reopenCurrentTest:
+            throw CommandError(code: .failedPrecondition, message: "Reopen requires the current Mac connection.")
         case .readHabitActivity:
             throw CommandError(code: .failedPrecondition, message: "Activity requires the current Mac connection.")
         case .listRedisSources, .scanRedis, .readRedisKey, .readRedisEntries, .readRedisStream, .readRedisServer, .readRedisMetadata:

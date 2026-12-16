@@ -46,10 +46,16 @@ extension BNProjectPrompt: CustomReflectable {
     public var customMirror: Mirror { Mirror(self, children: ["text": "<redacted>"], displayStyle: .struct) }
 }
 
+extension BNAnswerCurrentTest: CustomReflectable {
+    public var debugDescription: String { "AnswerCurrentTest(<redacted>)" }
+    public var customMirror: Mirror { Mirror(self, children: ["test": "<redacted>"], displayStyle: .struct) }
+}
+
 extension BNCommand {
     fileprivate var containsSecret: Bool {
         switch body {
-        case .mcpHeaderKeys?, .setMcpSecret?, .runWorkspaceCommand?, .setProjectPrompt?: true
+        case .mcpHeaderKeys?, .setMcpSecret?, .runWorkspaceCommand?, .checkWorkspaceCommand?, .setProjectPrompt?: true
+        case .reopenCurrentTest?: true
         case .setVaultKey?, .setVoiceKey?, .setVoiceProvider?, .changeVaultPool?: true
         default: false
         }

@@ -56,3 +56,28 @@ public struct WorkspaceRunRequest: Sendable, Equatable, CustomStringConvertible,
 extension BNRunWorkspaceCommand {
     public var debugDescription: String { "RunWorkspaceCommand(<redacted>)" }
 }
+
+extension BNCheckWorkspaceCommand: CustomReflectable {
+    public var debugDescription: String { "CheckWorkspaceCommand(<redacted>)" }
+    public var customMirror: Mirror { Mirror(self, children: ["run": "<redacted>"], displayStyle: .struct) }
+}
+
+extension WorkspaceRunRequest {
+    static let unconfirmedCheck = CommandError(
+        code: .toolFailed, message: "Check completion could not be confirmed. Inspect the workspace before trying again.")
+
+    // E4528 shares error codes across several outcomes. Only display fixed
+    // diagnostics we recognize, never raw host text or command output.
+    static func checkRefusal(_ error: BNError) -> CommandError {
+        guard error.unknownFields.data.isEmpty else { return unconfirmedCheck }
+        let known: [CommandError] = [
+            .init(code: .failedPrecondition, message: "The workspace or revision could not be verified. Review Check again."),
+            .init(code: .failedPrecondition, message: "Check requires a clean working tree. Review workspace changes."),
+            .init(code: .failedPrecondition, message: "Check a workspace from Bastion on a Mac."),
+            .init(code: .invalidArgument, message: "Choose a workspace, revision and command for Check."),
+            .init(code: .toolFailed, message: "The check command failed. Inspect the workspace before trying again.")
+        ]
+        return known.first { $0.code == error.code && $0.message.utf8.elementsEqual(error.message.utf8) }
+            ?? CommandError(code: error.code, message: unconfirmedCheck.message)
+    }
+}
