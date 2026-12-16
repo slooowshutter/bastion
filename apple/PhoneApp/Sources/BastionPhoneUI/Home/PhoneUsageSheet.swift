@@ -206,7 +206,14 @@ struct PhoneUsageSheet: View {
                 return (picker, machine.recordID)
             }
             PhoneAccountWindows(
-                accounts: accounts, host: host, scope: "usage.accounts", choice: $choice, priority: picker, showAllowances: true,
+                accounts: accounts, host: host, scope: "usage.accounts", choice: $choice, priority: picker,
+                modeAvailable: { [revision = report.historyRevision] in
+                    guard changes?.visible() == true, changing.isEmpty, let machine, selected?.id == machine.recordID,
+                          let revision, loader.report?.historyRevision == revision, loader.request?.period == period,
+                          loader.request?.refresh == refresh, let models = host.models,
+                          models.id == loader.report?.limitSource else { return false }
+                    return models.current()
+                }, showAllowances: true,
                 splitRevision: report.splitRevision(on: host, selected: selected?.id))
                 .id(machine?.connection)
                 .padding(M.cardInside)
@@ -224,6 +231,7 @@ struct PhoneUsageSheet: View {
                         guard selected?.id == verified.machine.recordID else { return nil }
                         return resolve(target.policy.id)
                     }
+                    .disabled(accountPicker?.newChats.busy == true)
                 }
                 .id(verified.machine.recordID)
             }
@@ -312,6 +320,7 @@ struct PhoneUsageSheet: View {
                     question: "Change the automatic restart default?",
                     notice: { "Automatic restarts are \(policy.automatic ? "on" : "off") by default for \(policy.owner.name)." },
                     activity: { track($0, $1) })
+                .disabled(accountPicker?.newChats.busy == true)
                 .padding(M.cardInside)
                 .background(C.surface, in: RoundedRectangle(cornerRadius: M.cardRadius))
             }

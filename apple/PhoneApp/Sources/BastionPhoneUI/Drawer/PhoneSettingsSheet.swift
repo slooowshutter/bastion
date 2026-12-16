@@ -118,7 +118,9 @@ struct PhoneSettingsSheet<Voice: View>: View {
                     profile
                     PhoneHomeUsage(machines: machines, shown: shown && showing == nil && alertTarget == nil && priorities == nil,
                                    source: limitsSource,
-                                   settings: nil, accountPicker: accountPicker)
+                                   settings: nil, accountPicker: accountPicker, accountVisible: {
+                                       terminalVisible() && showing == nil && alertTarget == nil && priorities == nil
+                                   })
                         .environment(\.phoneUsageMachine, $selectedID)
                     VStack(spacing: 0) {
                         row("Usage", symbol: "chart.bar", id: "usage") { showing = .usage }

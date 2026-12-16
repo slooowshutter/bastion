@@ -304,6 +304,8 @@ actor FixtureWorld {
     private var stored: [String: [BNAgentEvent]]
     private var hostSeq: UInt64 = 1
     private var sleepMode = BNKeepAwake.off
+    private var newChatMode = "ordered"
+    private var newChatRevision = ""
 
     func sleepHealth(_ value: BNKeepAwake? = nil) -> BNMachineHealth {
         if let value { sleepMode = value }
@@ -650,7 +652,30 @@ actor FixtureWorld {
         guard let index = base.organizations.firstIndex(where: { $0.organizationID == request.organizationID }),
               let changed = PhoneAccountOrder.preferred(request, in: base.organizations[index]) else { return nil }
         base.organizations[index] = changed
+        if newChatMode != "ordered" {
+            newChatMode = "ordered"
+            newChatRevision = BastionID.make()
+        }
         return (changed, told(.organizationUpserted(changed)))
+    }
+
+    func readMode(_ target: BNReadClaudeNewChatMode) -> BNClaudeNewChatMode? {
+        guard let owner = base.organizations.first, owner.organizationID == target.organizationID,
+              owner.name == target.organizationName, owner.createdMs == target.createdMs,
+              owner.accounts == target.expectedAccounts else { return nil }
+        var result = BNClaudeNewChatMode()
+        result.target = target
+        result.mode = newChatMode
+        result.revision = newChatRevision
+        return result
+    }
+
+    func setMode(_ request: BNSetClaudeNewChatMode) -> Bool {
+        guard request.hasTarget, readMode(request.target) != nil, request.expectedRevision == newChatRevision,
+              request.mode == "ordered" || request.mode == "most-room" else { return false }
+        newChatMode = request.mode
+        newChatRevision = BastionID.make()
+        return true
     }
 
     func reconnectHub(_ serverID: String) -> (BNMcpServer, ChiefEvent)? {
@@ -1585,7 +1610,9 @@ enum FixtureContent {
         let turns = ProcessInfo.processInfo.arguments.contains("--fixture-agent-turns")
         let merges = ProcessInfo.processInfo.arguments.contains("--fixture-project-merges")
         let resetDefault = ProcessInfo.processInfo.arguments.contains("--fixture-reset-default")
-        if daily || turns || resetDefault { organization.createdMs = firstTurnMs }
+        if daily || turns || resetDefault || ProcessInfo.processInfo.arguments.contains("--fixture-account-priority") {
+            organization.createdMs = firstTurnMs
+        }
         if waits || priority || split || daily || turns || resetDefault {
             organization.organizationID = BastionID.make()
             organization.accounts[0].accountID = BastionID.make()
@@ -2467,6 +2494,18 @@ actor FixtureTransport: Transport {
             }
             reply.commandResult.organization = organization
             return [.message(reply)] + hostEvents([event])
+        case .readClaudeNewChatMode(let request) where ProcessInfo.processInfo.arguments.contains("--fixture-account-priority"):
+            guard let result = await world.readMode(request) else {
+                return failed(command, .failedPrecondition, "The accounts changed.")
+            }
+            reply.commandResult.claudeNewChatMode = result
+            return [.message(reply)]
+        case .setClaudeNewChatMode(let request) where ProcessInfo.processInfo.arguments.contains("--fixture-account-priority"):
+            guard await world.setMode(request) else {
+                return failed(command, .failedPrecondition, "The setting changed.")
+            }
+            reply.commandResult.done = BNDone()
+            return [.message(reply)]
         case .preferClaudeAccount(let request) where ProcessInfo.processInfo.arguments.contains("--fixture-account-priority"):
             guard let (organization, event) = await world.prefer(request) else {
                 return failed(command, .failedPrecondition, "The account order changed.")

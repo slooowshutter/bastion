@@ -30,6 +30,8 @@ final class PhoneAccountPicker {
     private var prepared: Confirmation?
     private var selection: PhoneAccountOrder?
     private let change = UsageChange<ClaudePreference>()
+    let newChats = ClaudeModeEditor()
+    private(set) var modeVisit = UUID()
 
     init(_ model: PhoneModel) { self.model = model }
 
@@ -60,7 +62,47 @@ final class PhoneAccountPicker {
                      policy: order.preference, revision: order.identity.generation, epoch: order.epoch)
     }
 
-    var busy: Bool { change.busy }
+    var busy: Bool { change.busy || newChats.busy }
+
+    func modeTarget(_ order: PhoneAccountOrder) -> ClaudeModeEditor.Target? {
+        let id = order.identity
+        guard order.first, order.owner.createdMs > 0, order.epoch != nil,
+              !change.busy, !change.prepared, prepared == nil, BastionID.isValid(id.hostID),
+              let live = option(order.account.name, on: id.recordID), live == order,
+              live.machine.utf8.elementsEqual(order.machine.utf8),
+              let connection = model.connection(ofRecord: id.recordID),
+              let link = PhoneMachineLink(id.recordID, hosts: model.hosts, connection: connection,
+                                          generation: live.identity.generation),
+              link.id.source == id, link.id.epoch == order.epoch else { return nil }
+        return .init(hostID: id.hostID, machine: order.machine, connection: connection, policy: order.preference,
+                     revision: link.id.commandGeneration, epoch: order.epoch)
+    }
+
+    func editMode(
+        _ choice: ClaudeModeEditor.Mode?, order: PhoneAccountOrder, target: ClaudeModeEditor.Target,
+        visit: UUID, visible: @escaping @MainActor () -> Bool
+    ) async {
+        let current: @MainActor () -> ClaudeModeEditor.Target? = { [weak self] in
+            guard let self, self.modeVisit == visit, !Task.isCancelled, visible() else { return nil }
+            return self.modeTarget(order)
+        }
+        guard !busy, current() == target else { return }
+        // A retained button must not act on a revision read by a later check.
+        defer { if modeVisit == visit { modeVisit = UUID() } }
+        if let choice {
+            await newChats.select(choice, for: target, current: current)
+        } else {
+            // A previous order confirmation might no longer describe this setting.
+            change.cancel()
+            selection = nil
+            await newChats.check(target, current: current)
+        }
+    }
+
+    func clearMode() {
+        modeVisit = UUID()
+        newChats.clear()
+    }
 
     func message(on record: String) -> String? {
         guard let selection, selection.identity.recordID == record,
@@ -80,6 +122,7 @@ final class PhoneAccountPicker {
     func prepare(_ order: PhoneAccountOrder) async -> Confirmation? {
         guard !busy, !change.prepared, !order.first,
               option(order.account.name, on: order.identity.recordID) == order else { return nil }
+        clearMode()
         selection = order
         guard let target = current(), await change.prepare(target, current: current) else { return nil }
         let choice = Confirmation(order: order)
@@ -88,6 +131,7 @@ final class PhoneAccountPicker {
     }
 
     func cancel() {
+        clearMode()
         prepared = nil
         selection = nil
         change.updated(nil)
