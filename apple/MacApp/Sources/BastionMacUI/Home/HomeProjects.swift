@@ -10,6 +10,7 @@ struct HomeProjectSummary: Identifiable {
     let kind: String
     let projectKind: BNProjectKind
     let createdMs: UInt64
+    let origin: Data
     let repository: String?
     let unavailable: Bool
     let rows: [HomeWorkspace]
@@ -50,7 +51,8 @@ struct HomeProjectSummary: Identifiable {
                 }
                 result.append(Self(project: project, organization: owner?.name ?? "", organizationID: record.organizationID,
                                    organizationKey: owner?.id, ambiguous: ambiguous, kind: kind, projectKind: record.kind,
-                                   createdMs: record.createdMs, repository: repository, unavailable: away || ambiguous,
+                                   createdMs: record.createdMs, origin: Data(record.originURL.utf8),
+                                   repository: repository, unavailable: away || ambiguous,
                                    rows: ambiguous ? [] : workspaces))
             }
         }
@@ -172,6 +174,8 @@ struct HomeProjects<Row: View>: View {
             .onChange(of: projects.map(\.id)) { _, ids in
                 if !notion, let selected, !ids.contains(selected) { self.selected = nil }
             }
+            // Give the group its own identifier without replacing the controls inside it.
+            .accessibilityElement(children: .contain)
             .accessibilityIdentifier("home.projects")
         } else {
             Text("No projects yet").foregroundStyle(Color(tokens.soft))
@@ -243,6 +247,13 @@ struct HomeProjects<Row: View>: View {
                     stillSelected(item)
                 }
                 .id(item.id)
+                if !item.unavailable, !item.ambiguous, item.projectKind == .git {
+                    VStack(alignment: .leading, spacing: M.rowGap) {
+                        HomeProjectMerges(controller: controller, model: model, item: item) { stillSelected(item) }
+                        HomeBranchLines(controller: controller, model: model, item: item) { stillSelected(item) }
+                    }
+                    .id(item.id)
+                }
             }
             if model.offersProjectTools, !item.unavailable, !item.ambiguous,
                let source = DashboardToolsSource.of(model), source.hub != nil {
