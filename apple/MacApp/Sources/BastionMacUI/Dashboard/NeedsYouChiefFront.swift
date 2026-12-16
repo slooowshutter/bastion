@@ -133,7 +133,7 @@ private struct NeedsYouChiefCardView: View {
             VStack(alignment: .leading, spacing: 0) {
                 NeedsYouOwnCardHead(look: look, symbol: Self.symbol(chief.item.kind), title: chief.title, kind: kindLine)
                     .overlay(alignment: .topLeading) {
-                        if model.page == .needsYou, chief.hasQuestionKeys, work.sending[key] == nil,
+                        if model.page == .needsYou, chief.hasQuestionKeys || chief.hasTestNoteKey, work.sending[key] == nil,
                            !model.needsYou.tooTall.contains(key) {
                             NeedsYouChiefKeys(model: model, work: work, chief: chief, token: token,
                                              choose: { answers.action(for: $0)() }, focusNote: { noteFocused = true })
@@ -359,7 +359,7 @@ struct NeedsYouChiefAnswers: View {
         let hasNote = !note.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
         VStack(alignment: .leading, spacing: NeedsYouChiefMetrics.footGap) {
             if item.kind == .result || item.kind == .test {
-                NeedsYouChiefNote(model: model, work: work, chief: chief)
+                NeedsYouChiefNote(model: model, work: work, chief: chief, token: token, noteFocus: noteFocus)
                 HStack(spacing: NeedsYouOwnMetrics.buttonGap) {
                     Spacer(minLength: 0)
                     ForEach(NeedsYouChiefWords.answers(of: item)) { answer in
@@ -383,7 +383,7 @@ struct NeedsYouChiefAnswers: View {
                         }
                     }
                 }
-                NeedsYouChiefNote(model: model, work: work, chief: chief, questionFocus: noteFocus,
+                NeedsYouChiefNote(model: model, work: work, chief: chief, token: token, noteFocus: noteFocus,
                                   number: shortcut(item.choices.count + 1))
                 HStack(spacing: NeedsYouOwnMetrics.buttonGap) {
                     Spacer(minLength: 0)
@@ -391,7 +391,6 @@ struct NeedsYouChiefAnswers: View {
                         title: item.choices.isEmpty ? "Send" : "Send your words", look: look, style: item.choices.isEmpty ? .solid : .soft,
                         isOn: armed && hasNote, id: NeedsYouID.button("chief.send"), action: action(for: "")
                     )
-                    .keyboardShortcut(.return, modifiers: .command)
                 }
             }
         }
@@ -405,7 +404,8 @@ private struct NeedsYouChiefNote: View {
     @ObservedObject var model: DashboardModel
     @ObservedObject var work: NeedsYouWork
     let chief: NeedsYouChief
-    var questionFocus: FocusState<Bool>.Binding? = nil
+    let token: UUID
+    let noteFocus: FocusState<Bool>.Binding?
     var number: Int? = nil
     @FocusState private var focused: Bool
 
@@ -414,7 +414,7 @@ private struct NeedsYouChiefNote: View {
         let key = chief.id
         let text = Binding<String>(get: { work.notes[key] ?? "" }, set: { work.notes[key] = $0 })
         let words = Self.words(chief.item)
-        let focus = questionFocus ?? $focused
+        let focus = noteFocus ?? $focused
         VStack(alignment: .leading, spacing: NeedsYouOwnMetrics.labelGap) {
             HStack(spacing: NeedsYouChiefMetrics.optionGap) {
                 if let number { NeedsYouChiefNumber(number: number, look: look) }
@@ -428,6 +428,11 @@ private struct NeedsYouChiefNote: View {
                     .scrollContentBackground(.hidden)
                     .focused(focus)
                     .disabled(work.sending[key] != nil)
+                    .background {
+                        if focus.wrappedValue, chief.item.kind == .question, work.sending[key] == nil {
+                            NeedsYouChiefNoteKeys(model: model, work: work, chief: chief, token: token)
+                        }
+                    }
                     .accessibilityIdentifier(NeedsYouID.field("chief.note"))
                     .accessibilityHint(number.map { "With the question mark focused, press \($0) to write a note." } ?? "")
                 if text.wrappedValue.isEmpty {
