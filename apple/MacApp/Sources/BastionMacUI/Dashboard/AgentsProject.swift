@@ -12,6 +12,7 @@ struct AgentsProject: Equatable, Identifiable, Sendable {
     let name: String
     let machine: String
     var face: ProjectFace? = nil
+    var createdMs: UInt64 = 0
     var title: String { "\(name) · \(machine)" }
 
     @MainActor static func byID(_ hosts: [WorkHost]) -> [ID: AgentsProject] {
@@ -25,7 +26,8 @@ struct AgentsProject: Equatable, Identifiable, Sendable {
             for project in visible where !project.projectID.isEmpty {
                 let id = ID(hostID: chip.id, projectID: project.projectID)
                 let name = label(project.name, id: project.projectID, count: names[project.name]?.count)
-                projects[id] = AgentsProject(id: id, name: name, machine: machine, face: ProjectFace.of(project))
+                projects[id] = AgentsProject(id: id, name: name, machine: machine,
+                                             face: ProjectFace.of(project), createdMs: project.createdMs)
             }
         }
         return projects
@@ -103,8 +105,9 @@ struct AgentsProjectPicker: View {
     var body: some View {
         let picked = projects.first { $0.id == link.projectID }
         let title = picked?.title ?? "All projects"
+        let select = link.projectPicker(projects)
         Menu {
-            Picker("Project", selection: Binding(get: { link.projectID }, set: { link.focus($0) })) {
+            Picker("Project", selection: Binding(get: { link.projectID }, set: { select($0) })) {
                 Text("All projects").tag(AgentsProject.ID?.none)
                 ForEach(projects) { project in
                     Label { Text(project.title) } icon: { project.mark }.tag(Optional(project.id))
