@@ -34,6 +34,7 @@ public struct WorkState: Equatable, Sendable {
     public var supportsIdeaDeletion = false
     public var supportsCheckedChiefAnswers = false
     public var supportsCheckedServerCopy = false
+    public var supportsReviewedVaultEdits = false
     /// Part 30 (CONTRACTS-30.md 2.3): Chief's home, the actions that wait,
     /// the open items and the proposed and running plans. The level and the
     /// thread of a workspace, `chief` of a project and the author of a
@@ -96,6 +97,7 @@ public enum WorkStore {
                 state.supportsIdeaDeletion = snapshot.supportsIdeaDeletion
                 state.supportsCheckedChiefAnswers = snapshot.supportsCheckedChiefAnswers
                 state.supportsCheckedServerCopy = snapshot.supportsCheckedServerCopy
+                state.supportsReviewedVaultEdits = snapshot.supportsReviewedVaultEdits
                 state.chief = ChiefState(snapshot: snapshot)
                 if state.chief.home == nil { state.chief.home = state.chiefHomeOfLists() }
             }

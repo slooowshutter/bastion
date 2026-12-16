@@ -21,6 +21,14 @@ extension BNCheckedVaultEdit {
     public var debugDescription: String { "CheckedVaultEdit(<redacted>)" }
 }
 
+extension BNReviewedVaultEdit.OneOf_Action: CustomDebugStringConvertible {
+    public var debugDescription: String { "ReviewedVaultEdit.Action(<redacted>)" }
+}
+
+extension BNReviewedVaultEdit {
+    public var debugDescription: String { "ReviewedVaultEdit(<redacted>)" }
+}
+
 extension BNReplaceVaultOriginal {
     public var debugDescription: String { "ReplaceVaultOriginal(<redacted>)" }
 }
