@@ -310,7 +310,7 @@ public struct HabitBoard: View {
     }
 
     private func detail(_ row: HabitRow, _ snapshot: BNHabitBook) -> some View {
-        HabitBoardDetail(row: row, checked: snapshot.checkedMs) { action in
+        HabitBoardDetail(row: row, checked: snapshot.checkedMs, revision: snapshot.revision) { action in
             if case .remove = action {
                 removal = Removal(row: row, revision: snapshot.revision)
             } else {

@@ -3,6 +3,7 @@ import SwiftUI
 struct HabitBoardDetail: View {
     let row: HabitRow
     let checked: UInt64
+    var revision = ""
     let action: (BNChangeHabit.OneOf_Action) -> Void
 
     var body: some View {
@@ -12,17 +13,12 @@ struct HabitBoardDetail: View {
             if row.project == nil {
                 Text("The original project is unavailable. You can still read past reports.")
             }
-            if !row.habit.task.note.isEmpty {
-                DisclosureGroup("Your note") {
-                    Text(verbatim: row.habit.task.note).frame(maxWidth: .infinity, alignment: .leading)
-                }
-            }
             ViewThatFits(in: .horizontal) {
                 HStack { actions }.fixedSize(horizontal: true, vertical: false)
                 VStack(alignment: .leading) { actions }
             }
-            Text("Each report counts the preceding week of activity saved on this Mac. A manual run keeps the schedule unchanged.")
-                .font(.caption).foregroundStyle(.secondary)
+            HabitBrief(note: row.habit.task.note)
+                .id(briefID)
             Divider()
             Text("Last runs").font(.headline)
             if let latest = row.habit.history.first {
@@ -32,7 +28,7 @@ struct HabitBoardDetail: View {
                     DisclosureGroup {
                         report(run)
                     } label: {
-                        Text(verbatim: Self.summary(run))
+                        Text(verbatim: Self.completedSummary(run))
                             .fixedSize(horizontal: false, vertical: true)
                     }
                 }
@@ -58,6 +54,16 @@ struct HabitBoardDetail: View {
         .fixedSize(horizontal: false, vertical: true)
     }
 
+    struct BriefID: Hashable {
+        let habitID: String
+        let createdMs: UInt64
+        let revision: String
+    }
+
+    var briefID: BriefID {
+        BriefID(habitID: row.id, createdMs: row.habit.createdMs, revision: revision)
+    }
+
     struct HistoryID: Hashable {
         let habitID: String
         let createdMs: UInt64
@@ -72,6 +78,10 @@ struct HabitBoardDetail: View {
         let origin = run.manual ? "Manual report" : "Weekly report"
         let unit = run.calls == 1 ? "tool call" : "tool calls"
         return "\(origin) · \(HabitRow.date(run.ranMs)) · \(run.calls.formatted()) \(unit)"
+    }
+
+    static func completedSummary(_ run: BNHabitRun) -> String {
+        "\(summary(run)) · Completed"
     }
 
     @ViewBuilder private var actions: some View {
@@ -158,7 +168,7 @@ struct HabitBoardDetail: View {
     private func report(_ run: BNHabitRun) -> some View {
         VStack(alignment: .leading, spacing: 6) {
             Text(run.manual ? "Manual report" : "Weekly report").fontWeight(.medium)
-            Text(verbatim: HabitRow.date(run.ranMs)).font(.caption)
+            Text(verbatim: "Completed · \(HabitRow.date(run.ranMs))").font(.caption)
             Text(verbatim: "\(HabitRow.date(run.fromMs)) – \(HabitRow.date(run.toMs))")
                 .font(.caption).foregroundStyle(.secondary)
             LabeledContent("Workspaces", value: run.workspaces.formatted())
@@ -172,6 +182,7 @@ struct HabitBoardDetail: View {
         .padding(10)
         .background(.secondary.opacity(0.08), in: RoundedRectangle(cornerRadius: 10))
         .accessibilityElement(children: .contain)
+        .accessibilityLabel(Text(verbatim: Self.completedSummary(run)))
         .accessibilityIdentifier("habits.report")
     }
 }
