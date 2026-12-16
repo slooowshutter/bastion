@@ -220,7 +220,7 @@ final class VoiceTalk {
             // No audio leaves the phone until the Mac accepts this talk.
             do {
                 try openSound(current, input: TalkInput(send: nil, metered: true))
-            } catch let error as NSError where error.domain == NSOSStatusErrorDomain {
+            } catch let error as NSError where VoiceAudioError.isStartupError(error) {
                 guard current == number, phase == .connecting,
                     let delay = Limits.reconnectDelays.first(where: { $0 > 0 })
                 else { throw error }
@@ -423,11 +423,11 @@ final class VoiceTalk {
     private func openSound(_ current: Int, input: TalkInput, retrying error: NSError? = nil) throws {
         var plan = VoiceSessionPlan.talk(settings.music)
         #if os(iOS)
-        if error?.code == AVAudioSession.ErrorCode.cannotStartRecording.rawValue {
-            plan = plan.retryRecording(otherAudioPlaying: AVAudioSession.sharedInstance().isOtherAudioPlaying)
+        if let error {
+            plan = plan.retryStartup(after: error, otherAudioPlaying: AVAudioSession.sharedInstance().isOtherAudioPlaying)
         }
         #endif
-        let sound = makeSound?() ?? VoiceAudio(plan: plan)
+        let sound = makeSound?() ?? VoiceAudio(plan: plan, waitingFor: hasVoiceActivity ? input : nil)
         self.sound = sound
         self.input = input
         try sound.start(
@@ -442,10 +442,9 @@ final class VoiceTalk {
     private func startSound(_ current: Int) {
         guard phase == .connecting, let link else { return }
         do {
-            if let sound, let input {
-                // Discard any audio still buffered in the converter from setup.
-                try sound.refreshInput()
-                guard part == current, phase == .connecting else { return }
+            if sound != nil, let input {
+                // Keep the microphone iOS granted during the recording intent.
+                // The tap starts converting only once this stream is connected.
                 input.connect(link.send)
             } else {
                 try openSound(current, input: TalkInput(send: link.send, metered: true))
@@ -532,7 +531,7 @@ struct VoiceShortcutError: LocalizedError, CustomLocalizedStringResourceConverti
         case let audio as VoiceAudioError: self.init(audio.description)
         default:
             let cause = error as NSError
-            let step = cause.domain == NSOSStatusErrorDomain ? "the microphone" : "voice"
+            let step = VoiceAudioError.isStartupError(cause) ? "the microphone" : "voice"
             self.init("Bastion couldn't start \(step) (iOS \(cause.code)).")
         }
     }

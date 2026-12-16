@@ -1,4 +1,5 @@
 import BastionKit
+import Darwin
 import Foundation
 import os
 
@@ -7,6 +8,7 @@ import os
 final class TalkInput: Sendable {
     private struct State {
         var send: (@Sendable (Data) -> Void)?
+        var connectedAt: UInt64?
         var muted = false
         var peak: Float = 0
     }
@@ -22,8 +24,23 @@ final class TalkInput: Sendable {
 
     /// A shortcut starts the audio session before it has a talk stream.
     /// Until the host resets the stream, discard every sample.
-    func connect(_ send: @escaping @Sendable (Data) -> Void) {
-        state.withLock { $0.send = send }
+    func connect(_ send: @escaping @Sendable (Data) -> Void, at time: UInt64 = mach_absolute_time()) {
+        state.withLock {
+            $0.connectedAt = time
+            $0.send = send
+        }
+    }
+
+    // Keep setup audio out of the converter, including the buffer that
+    // straddles connection. Some routes deliver only sample timestamps.
+    func canConvert(hostTime: UInt64?) -> Bool {
+        state.withLock { state in
+            guard state.send != nil else { return false }
+            guard let start = state.connectedAt else { return true }
+            if let hostTime { return hostTime >= start }
+            state.connectedAt = nil
+            return false
+        }
     }
 
     func setMuted(_ muted: Bool) {

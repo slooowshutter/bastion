@@ -1,4 +1,5 @@
 import AVFoundation
+import AudioToolbox
 import BastionKit
 import Foundation
 import QuartzCore
@@ -64,6 +65,22 @@ struct VoiceSessionPlan: Equatable, Sendable {
         return plan
     }
 
+    // Core Audio can fail while starting the voice-processing I/O unit.
+    // Retry with ordinary full-duplex audio and the same route and mixing.
+    func retryStartup(after error: NSError, otherAudioPlaying: Bool) -> VoiceSessionPlan {
+        if error.code == kAudioFormatUnspecifiedError {
+            var plan = self
+            plan.voiceProcessing = false
+            return plan
+        }
+        #if os(iOS)
+        if error.code == AVAudioSession.ErrorCode.cannotStartRecording.rawValue {
+            return retryRecording(otherAudioPlaying: otherAudioPlaying)
+        }
+        #endif
+        return self
+    }
+
     #if os(iOS)
     var sessionCategory: AVAudioSession.Category {
         switch category {
@@ -111,6 +128,11 @@ enum VoiceAudioError: Error, CustomStringConvertible {
     case noMicrophone
     case noConverter
 
+    static func isStartupError(_ error: NSError) -> Bool {
+        // AVFAudio also reports 'what' outside NSOSStatusErrorDomain.
+        error.domain == NSOSStatusErrorDomain || error.code == kAudioFormatUnspecifiedError
+    }
+
     var description: String {
         switch self {
         case .noMicrophone: "The phone gives no microphone."
@@ -148,6 +170,7 @@ extension VoiceSound {
 @MainActor
 final class VoiceAudio: VoiceSound {
     let plan: VoiceSessionPlan
+    private let waitingFor: TalkInput?
     /// What the owner taps to try again, at the end of the lines of a failure.
     private let again: String
     private let engine = AVAudioEngine()
@@ -164,9 +187,10 @@ final class VoiceAudio: VoiceSound {
 
     /// `again` ends the line of a sound that stopped: Talk, or the mic of a
     /// chat (part 28).
-    init(plan: VoiceSessionPlan = .talk(.standard), again: String = "Tap Talk again.") {
+    init(plan: VoiceSessionPlan = .talk(.standard), again: String = "Tap Talk again.", waitingFor: TalkInput? = nil) {
         self.plan = plan
         self.again = again
+        self.waitingFor = waitingFor
     }
 
     func setMusic(_ music: MusicDuck) {
@@ -289,12 +313,15 @@ final class VoiceAudio: VoiceSound {
         // A tenth of a second for each piece: the agent hears soon, and the socket is not flooded.
         engine.inputNode.installTap(
             onBus: 0, bufferSize: AVAudioFrameCount(hardware.sampleRate / 10), format: hardware,
-            block: Self.tap(mic, installed, unmutedAt: unmutedAt))
+            block: Self.tap(mic, installed, unmutedAt: unmutedAt, waitingFor: waitingFor))
     }
 
     /// Made outside the main actor: the engine calls it on its own thread.
-    nonisolated static func tap(_ mic: MicConverter, _ input: TalkInput, unmutedAt: UInt64?) -> AVAudioNodeTapBlock {
+    nonisolated static func tap(
+        _ mic: MicConverter, _ input: TalkInput, unmutedAt: UInt64?, waitingFor: TalkInput? = nil
+    ) -> AVAudioNodeTapBlock {
         { buffer, time in
+            if let waitingFor, !waitingFor.canConvert(hostTime: time.isHostTimeValid ? time.hostTime : nil) { return }
             // A buffer crossing Unmute must never prime the new converter.
             if let unmutedAt, !time.isHostTimeValid || time.hostTime < unmutedAt { return }
             if let data = mic.convert(buffer) { input.chunk(data) }
