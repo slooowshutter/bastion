@@ -46,6 +46,27 @@ public struct BranchHistory: Equatable, Sendable {
     public let commits: [BNBranchCommit]
     public let cut: Bool
 
+    public enum LineTotals: Equatable, Sendable {
+        case complete(added: UInt64, removed: UInt64)
+        case incomplete
+        case overflow
+    }
+
+    /// Counts committed text changes from the first millisecond up to, but excluding, the second.
+    public func lineTotals(from: UInt64, before: UInt64) -> LineTotals {
+        guard !cut, Self.validTime(from), Self.validTime(before), from < before else { return .incomplete }
+        var added: UInt64 = 0, removed: UInt64 = 0
+        // History follows ancestry, so a commit outside the window cannot end the search.
+        for commit in commits where commit.committedMs >= from && commit.committedMs < before {
+            let plus = added.addingReportingOverflow(commit.linesAdded)
+            let minus = removed.addingReportingOverflow(commit.linesRemoved)
+            guard !plus.overflow, !minus.overflow else { return .overflow }
+            added = plus.partialValue
+            removed = minus.partialValue
+        }
+        return .complete(added: added, removed: removed)
+    }
+
     static func validTime(_ ms: UInt64) -> Bool {
         ms > 0 && ms <= UInt64(Date.distantFuture.timeIntervalSince1970 * 1_000)
     }

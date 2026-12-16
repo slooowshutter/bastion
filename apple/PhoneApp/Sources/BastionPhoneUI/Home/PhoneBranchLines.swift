@@ -22,17 +22,11 @@ private typealias H = PhoneTheme.Home
         case checked(added: UInt64, removed: UInt64)
 
         init(_ report: BranchHistory, bounds: (from: UInt64, through: UInt64)) {
-            // History is ordered by ancestry. Even an old commit can precede one from today.
-            guard !report.cut else { self = .incomplete; return }
-            var added: UInt64 = 0, removed: UInt64 = 0
-            for commit in report.commits where commit.committedMs >= bounds.from && commit.committedMs < bounds.through {
-                let plus = added.addingReportingOverflow(commit.linesAdded)
-                let minus = removed.addingReportingOverflow(commit.linesRemoved)
-                guard !plus.overflow, !minus.overflow else { self = .overflow; return }
-                added = plus.partialValue
-                removed = minus.partialValue
+            switch report.lineTotals(from: bounds.from, before: bounds.through) {
+            case .complete(let added, let removed): self = .checked(added: added, removed: removed)
+            case .incomplete: self = .incomplete
+            case .overflow: self = .overflow
             }
-            self = .checked(added: added, removed: removed)
         }
 
         var text: String {
