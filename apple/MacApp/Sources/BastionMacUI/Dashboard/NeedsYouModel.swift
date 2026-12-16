@@ -88,6 +88,7 @@ final class NeedsYouModel {
         var since: TimeInterval
         var workPage: DashboardPageID?
         var chiefGeneration: Int?
+        var homeProjectVisit: UUID?
     }
 
     /// The monotonic clock of the delays and holds: a change of the Mac's time moves nothing. A test gives its own.
@@ -104,8 +105,15 @@ final class NeedsYouModel {
             }
         }
     }
+    /// Returning to the same project cannot revive controls from the preceding review.
+    private(set) var projectVisit = UUID()
     var projectID: AgentsProject.ID? {
-        didSet { if oldValue != projectID { cancelAdvance() } }
+        didSet {
+            if oldValue != projectID {
+                projectVisit = UUID()
+                cancelAdvance()
+            }
+        }
     }
 
     /// Only the page knows the order after grouping and both filters.
@@ -261,7 +269,7 @@ extension DashboardModel {
         guard !showingProjects, allowsDashboardAction, !needsYou.windowHidden, !needsYou.cover.covered,
               needsYou.inView.contains(key), let shown = needsYou.shown[key], card == nil || card == shown.card
         else { return false }
-        if let origin = shown.workPage, !showsWorkCards(on: origin) { return false }
+        if shown.workPage != nil, !currentWorkCard(key, token: shown.token) { return false }
         if case .chief(let chief) = shown.card, chief.current != nil, shown.chiefGeneration == nil { return false }
         if needsYouAnswer(key).sending || !needsYouProjectAllows(key) { return false }
         // A millionth of a second of slack: a clock moved by the delay itself has waited it.
@@ -287,6 +295,7 @@ extension DashboardModel {
 
     func currentWorkCard(_ key: String, token: UUID) -> Bool {
         guard let shown = needsYou.shown[key], shown.token == token, let origin = shown.workPage else { return false }
+        if let visit = shown.homeProjectVisit, visit != needsYou.projectVisit { return false }
         return showsWorkCards(on: origin)
     }
 
@@ -341,6 +350,9 @@ extension DashboardModel {
         let generation = previous?.token == token && previous?.card == card ? previous?.chiefGeneration : nil
         needsYou.shown[key] = NeedsYouModel.Shown(card: card, token: token, since: needsYou.uptime(),
                                                 workPage: origin, chiefGeneration: generation)
+        if origin == .overview, case .chief = card {
+            needsYou.shown[key]?.homeProjectVisit = previous?.token == token ? previous?.homeProjectVisit : needsYou.projectVisit
+        }
         scheduleNeedsYouRedraw(after: NeedsYouModel.armDelay)
         // The buttons look off at once: the page draws again on the next turn (this comes from a view's update).
         Task { [weak self] in self?.objectWillChange.send() }

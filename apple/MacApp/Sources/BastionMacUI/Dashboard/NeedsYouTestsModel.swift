@@ -630,7 +630,9 @@ final class NeedsYouWork: ObservableObject {
            let placement = answerPlacement(in: model) {
             model.needsYou.pendingWork = (position, mine, placement, hostID, model.registeredApp()?.dashboardGeneration(hostID))
         }
-        model.needsYou.picked = key
+        if chiefCall == nil || model.page != .overview || model.needsYou.projectID == nil {
+            model.needsYou.picked = key
+        }
         model.objectWillChange.send()
         let source = source
         let receipt = model.announcements.receipt(for: entry, in: model)

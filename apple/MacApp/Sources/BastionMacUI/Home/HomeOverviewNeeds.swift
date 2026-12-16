@@ -429,27 +429,32 @@ private struct HomeChiefRow: View {
         let id = UUID()
         let chief: NeedsYouChief
         let visit: UUID
+        let projectVisit: UUID
     }
 
     private var sending: Bool { work.sending[chief.id] != nil }
 
     var body: some View {
+        let allowed = sending || (chief.canReviewOnHome && model.homeChiefProjectAllows(chief, work: work))
         Group {
-            if let review, review.chief == chief, review.visit == model.overviewVisit {
+            if let review, review.chief == chief, review.visit == model.overviewVisit,
+               review.projectVisit == model.needsYou.projectVisit, allowed {
                 HomeDrawn(model: model, key: chief.id, card: .chief(chief.card)) { token in
                     question(review, token: token)
                 }
                 .id(review.id)
             } else {
-                summary
+                summary(canReview: allowed)
             }
         }
         .onChange(of: chief) { review = nil }
         .onChange(of: model.overviewVisit) { review = nil }
+        .onChange(of: model.needsYou.projectVisit) { review = nil }
+        .onChange(of: allowed) { if !allowed { review = nil } }
         .onDisappear { review = nil }
     }
 
-    private var summary: some View {
+    private func summary(canReview: Bool) -> some View {
         let kind = HomeNeedKind(.chief(chief))
         return HomeNeedFrame(tone: kind.tone, symbol: "", problems: problems, chief: true) {
             HomeNeedWords(title: chief.title, kind: kind, place: place, request: nil, notes: [])
@@ -458,12 +463,13 @@ private struct HomeChiefRow: View {
                 HomeSending()
             } else {
                 DashboardFlow(spacing: M.actionsGap, lineSpacing: M.actionsGap) {
-                    if chief.canReviewOnHome, (work.notes[chief.id] ?? "").isEmpty {
-                        NotionButton("Review choices", small: true) { [visit = model.overviewVisit] in
+                    if canReview, (work.notes[chief.id] ?? "").isEmpty {
+                        NotionButton("Review choices", small: true) { [visit = model.overviewVisit, project = model.needsYou.projectVisit] in
                             guard review == nil, model.acceptsOverviewAction(visit), model.artifacts == nil, !sending,
+                                  project == model.needsYou.projectVisit, model.homeChiefProjectAllows(chief, work: work),
                                   work.state.chief.contains(chief), let app = work.source.testApp?(),
                                   app === model.registeredApp(), NeedsYouCurrentChief(chief, in: app) == chief.current else { return }
-                            review = Review(chief: chief, visit: visit)
+                            review = Review(chief: chief, visit: visit, projectVisit: project)
                         }
                         .accessibilityIdentifier(HomeOverviewID.button("\(chief.id).review"))
                     }

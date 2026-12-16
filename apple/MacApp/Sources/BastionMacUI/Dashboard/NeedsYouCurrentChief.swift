@@ -109,7 +109,9 @@ struct NeedsYouChiefSubmission {
               model.owner?.dashboard?.placement == placement, model.artifacts == nil,
               model.activeAtWorkMenu == nil, !model.needsYou.windowHidden, !model.needsYou.cover.covered,
               NeedsYouWork.of(model) === work else { return false }
-        if shown.workPage == .overview { return model.acceptsOverviewAction(overview) }
+        if shown.workPage == .overview {
+            return shown.homeProjectVisit == model.needsYou.projectVisit && model.acceptsOverviewAction(overview)
+        }
         return model.needsYou.picked == chief.id && model.needsYou.failureVisit == selection
             && work.answerPlacement(in: model) == placement
     }
