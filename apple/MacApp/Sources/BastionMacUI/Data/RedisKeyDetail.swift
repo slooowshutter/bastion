@@ -130,6 +130,9 @@ struct RedisKeyDetail: View {
                 } else if !missing {
                     expiry(at: readAt)
                 }
+                if let browser {
+                    ReadAgain(browser: browser, request: key.request, readAt: readAt)
+                }
                 if !missing && key.kind == "string" {
                     Divider()
                     if key.hasValue {
@@ -160,6 +163,32 @@ struct RedisKeyDetail: View {
             .padding(14)
         }
         .background(DataLook.work)
+    }
+
+    // Paging changes the browser revision even when the displayed key is unchanged.
+    struct ReadAgain: View {
+        @ObservedObject var browser: RedisBrowserModel
+        let request: BNReadRedisKey
+        let readAt: Date
+
+        private var available: Bool {
+            guard let source = browser.selected, source.sourceID.utf8.elementsEqual(request.target.sourceID.utf8),
+                  browser.detail?.request == request, browser.detailReadAt == readAt else { return false }
+            return browser.canOpen(request.key)
+        }
+
+        var body: some View {
+            let revision = browser.revision
+            Button("Read key again", systemImage: "arrow.clockwise") { read(revision: revision) }
+                .buttonStyle(.bordered)
+                .disabled(!available)
+                .accessibilityIdentifier("data.redis.readAgain")
+        }
+
+        func read(revision: UUID) {
+            guard browser.revision == revision, available else { return }
+            browser.open(request.key, revision: revision)
+        }
     }
 
     private func expiry(at date: Date) -> some View {
