@@ -19,6 +19,10 @@ struct WorkspaceMachineDefault: Equatable {
     var selected: Machine? { machines.first { $0.choice.value == saved } }
     var choices: [ProjectsMenuChoice] { [.init(value: "", label: "Automatic")] + machines.map(\.choice) }
 
+    func machine(for id: String) -> Machine? {
+        machines.first { $0.target.record.id.utf8.elementsEqual(id.utf8) }
+    }
+
     init(_ app: AppModel) {
         saved = app.chat.defaults?.string(forKey: Self.key)
         let names = Dictionary(grouping: app.hosts.values, by: { $0.record.name.lowercased() })
@@ -44,6 +48,11 @@ struct WorkspaceMachineDefault: Equatable {
             defaults.set(value, forKey: Self.key)
         }
         (app.host as? DockAppHost)?.controller.dashboard?.model.objectWillChange.send()
+        for window in NSApp.windows {
+            guard let settings = (window.windowController as? SettingsWindowController)?.model,
+                  settings.app === app, settings.page == .machines else { continue }
+            settings.objectWillChange.send()
+        }
         return true
     }
 
