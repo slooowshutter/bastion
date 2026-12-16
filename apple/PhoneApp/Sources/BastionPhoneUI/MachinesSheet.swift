@@ -228,6 +228,36 @@ struct MachinesSheetList: View {
         libraryVisible && artifacts == nil && terminalModel?.presence.active == true ? machineVisit : nil
     }
 
+    /// A workspace can have several running chats. A partial set of cards cannot prove a total.
+    func connectedSummary(_ preference: PhoneWorkspaceMachineDefault?) -> String? {
+        guard let model = terminalModel, let health = actions.machineHealth,
+              machines.count == model.hosts.count, Set(machines.map(\.id)).count == machines.count else { return nil }
+        var connections = Set<ObjectIdentifier>()
+        var running = 0
+        var preferred: String?
+        for (row, host) in zip(machines, model.hosts) {
+            guard row.id.utf8.elementsEqual(host.id.utf8), row.link == PhoneMachineRow.link(of: host) else { return nil }
+            guard row.link == .connected else { continue }
+            guard let live = health.detailsLink(row), live.connection === model.connection(ofRecord: row.id),
+                  live.id == health.loadTarget(row)?.link, connections.insert(live.id.source.connection).inserted,
+                  let agents = live.cardAgents else { return nil }
+            running += agents.running
+            let name = host.record.name
+            if let selected = preference?.selected, selected.link == live.id, selected.label.utf8.elementsEqual(name.utf8),
+               name != host.id, name != host.record.deviceID, !BastionID.isValid(name), !ToolCallText.sensitive(name),
+               model.hosts.count(where: { $0.record.name.lowercased() == name.lowercased() }) == 1 {
+                preferred = name
+            }
+        }
+        let count = connections.count
+        guard count > 0 else { return nil }
+        let macs = count == 1 ? "1 Mac" : "\(count) Macs"
+        let work = running == 1 ? "1 agent" : "\(running) agents"
+        var text = "\(macs) connected to this iPhone · \(work) at work"
+        if let preferred { text += " · \(preferred) preferred for new workspaces" }
+        return text
+    }
+
     private func workspaceRow(_ preference: PhoneWorkspaceMachineDefault, mac: PhoneWorkspaceMachineDefault.Mac?,
                               model: PhoneModel, visit: UUID) -> some View {
         let selected = mac != nil && mac == preference.selected
@@ -316,6 +346,16 @@ struct MachinesSheetList: View {
         let current = self.current
         let preference = terminalModel.flatMap { PhoneWorkspaceMachineDefault($0) }
         VStack(alignment: .leading, spacing: 0) {
+            if workspaceVisit != nil, let summary = connectedSummary(preference) {
+                Text(verbatim: summary)
+                    .phoneFont(W.detailSize, .medium)
+                    .foregroundStyle(C.soft)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .padding(.horizontal, PhoneTheme.Metric.side)
+                    .padding(.top, W.detailGap)
+                    .accessibilityLabel(Text(verbatim: summary))
+                    .accessibilityIdentifier("machines.summary")
+            }
             WorkspaceGroupHead(title: "Macs", count: machines.count, first: true)
             if let terminalModel, let visit = workspaceVisit, let preference, preference.saved != nil,
                !machines.contains(where: { mac in
