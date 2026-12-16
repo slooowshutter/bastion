@@ -136,9 +136,20 @@ struct HomeWorkspaceViews: View {
         }
     }
 
+    // The heading describes all verified workspaces, including those outside the current filter.
+    private var database: HomeWorkspaceDashboardData? {
+        guard presentation == .board || presentation == .table else { return nil }
+        return HomeWorkspaceDashboardData(model: model, work: work, filter: HomeWorkspaceFilter())
+    }
+
+    private func workspaceRows(_ data: HomeWorkspaceDashboardData?, hosts: [WorkHost]) -> [HomeWorkspace] {
+        data?.layout.eligible ?? HomeOverviewData.workspaces(hosts: hosts, agents: model.state.all, ports: { _, _ in [] })
+    }
+
     @ViewBuilder private var full: some View {
         let hosts = work.source.hosts()
-        let rows = HomeOverviewData.workspaces(hosts: hosts, agents: model.state.all, ports: { _, _ in [] })
+        let data = database
+        let rows = workspaceRows(data, hosts: hosts)
         if presentation == .projects {
             let machines = work.source.machines()
             let owners = HomeOrganization.make(hosts: hosts, machines: machines)
@@ -166,12 +177,17 @@ struct HomeWorkspaceViews: View {
                 }
             }
         } else if rows.isEmpty {
-            Text(HomeWorkspaces.empty).foregroundStyle(Color(tokens.soft))
-        } else {
-            let layout = HomeWorkspaceLayout(hosts: hosts, workspaces: rows, filter: filter,
-                                             nowMs: model.nowMs, timeZone: model.timeZone)
             VStack(alignment: .leading, spacing: M.lineGap) {
-                HomeWorkspaceFilters(filter: $selection.filter, layout: layout, grouping: presentation != .calendar && presentation != .timeline)
+                if let data { databaseHeading(data, hosts: hosts) }
+                if data?.partial != true { Text(HomeWorkspaces.empty).foregroundStyle(Color(tokens.soft)) }
+            }
+        } else {
+            let layout = currentLayout(data, hosts: hosts, rows: rows)
+            VStack(alignment: .leading, spacing: M.lineGap) {
+                if let data { databaseHeading(data, hosts: hosts) }
+                HomeWorkspaceFilters(filter: $selection.filter, layout: layout,
+                                     grouping: presentation != .calendar && presentation != .timeline,
+                                     showsCount: data?.partial != true)
                 if layout.rows.isEmpty {
                     Text("Nothing matches this view.").foregroundStyle(Color(tokens.soft))
                     Button("Show all") { selection.filter.clear() }
@@ -198,6 +214,37 @@ struct HomeWorkspaceViews: View {
             .accessibilityElement(children: .contain)
             .accessibilityIdentifier("home." + presentation.rawValue.lowercased())
         }
+    }
+
+    private func currentLayout(_ data: HomeWorkspaceDashboardData?, hosts: [WorkHost], rows: [HomeWorkspace]) -> HomeWorkspaceLayout {
+        if let data, data.filter == filter { return data.layout }
+        return HomeWorkspaceLayout(hosts: hosts, workspaces: rows, filter: filter, nowMs: model.nowMs, timeZone: model.timeZone)
+    }
+
+    private func databaseHeading(_ data: HomeWorkspaceDashboardData, hosts: [WorkHost]) -> some View {
+        let rows = data.layout.eligible
+        return VStack(alignment: .leading, spacing: M.subTop) {
+            Text("Workspaces").font(tokens.ui(NotionMetrics.lineFont, .semibold))
+                .foregroundStyle(Color(tokens.text)).accessibilityAddTraits(.isHeader)
+            if !data.partial || !rows.isEmpty {
+                let noun = rows.count == 1 ? "workspace" : "workspaces"
+                let needs = DashboardModel.needYou(rows.count { $0.mark == .needsYou })
+                let scope = data.partial ? "verified " : ""
+                Text(verbatim: "\(rows.count) \(scope)\(noun), \(needs)")
+                    .monospacedDigit().accessibilityIdentifier("home.workspaces.count")
+            }
+            if data.partial {
+                let unavailable = hosts.isEmpty || work.source.machines().contains { machine in
+                    machine.needsUpdate || !machine.reason.isEmpty || !hosts.contains { $0.chip.id == machine.id }
+                }
+                Text(unavailable ? "A Mac hasn’t reported its workspaces." : "Some workspace details are missing or ambiguous.")
+                    .fixedSize(horizontal: false, vertical: true)
+                    .accessibilityIdentifier("home.workspaces.partial")
+            }
+        }
+        .font(tokens.ui(M.sinceFont))
+        .foregroundStyle(Color(tokens.soft))
+        .padding(.bottom, M.lineGap)
     }
 
     private func sections(_ columns: [HomeWorkspaceLayout.Column]) -> some View {
@@ -425,9 +472,8 @@ struct HomeWorkspaceViews: View {
         } else if presentation != .projects {
             guard selected == filter else { return }
             let hosts = work.source.hosts()
-            let workspaces = HomeOverviewData.workspaces(hosts: hosts, agents: model.state.all, ports: { _, _ in [] })
-            let live = HomeWorkspaceLayout(hosts: hosts, workspaces: workspaces, filter: selected,
-                                           nowMs: model.nowMs, timeZone: model.timeZone)
+            let data = database
+            let live = currentLayout(data, hosts: hosts, rows: workspaceRows(data, hosts: hosts))
             guard live.rows.contains(where: {
                 $0.id == row.id && $0.createdMs == row.createdMs && $0.projectKey == row.projectKey
             }) else { return }
