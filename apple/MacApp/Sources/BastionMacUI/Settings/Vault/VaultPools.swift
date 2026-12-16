@@ -135,6 +135,8 @@ struct VaultPools: View {
             note("Use the arrows to set priority. Supported services can try the next key if the provider refuses a request before work starts. Replace or remove the original in its provider or Vault row above.")
             if feed.facts.host?.isReady != true {
                 note("Connect to this machine to change its keys.")
+            } else if feed.facts.poolEditExpired {
+                note("Your unsaved edit closed. Review the current key list and open the edit again.")
             }
             ForEach(feed.facts.pools, id: \.providerID) { pool in
                 group(pool)
@@ -169,9 +171,8 @@ struct VaultPools: View {
                         VaultBusy(text: "Saving…", tokens: tokens)
                     }
                 } else if !pool.isInactiveBackupList {
-                    AgentsButton(title: "Add alternative", small: true, isEnabled: facts.poolEnabled && facts.poolEdit == nil, tokens: tokens) {
-                        feed.during(facts.visit) { feed.editPool(.add, in: pool, hostID: hostID) }
-                    }
+                    AgentsButton(title: "Add alternative", small: true, isEnabled: facts.poolEnabled && facts.poolEdit == nil, tokens: tokens,
+                                 action: feed.poolEditAction(.add, in: pool, hostID: hostID, shown: facts))
                 }
             }
             note(pool.scope)
@@ -223,10 +224,9 @@ struct VaultPools: View {
                 }.frame(maxWidth: .infinity, alignment: .leading)
             }
             if pool.isInactiveBackupList {
-                Button("Remove…", role: .destructive) {
-                    feed.during(visit) { feed.editPool(.removeInactive, keyID: key.keyID, in: pool, hostID: hostID) }
-                }
-                .accessibilityLabel(pool.removalLabel(for: key.name))
+                Button("Remove…", role: .destructive,
+                       action: feed.poolEditAction(.removeInactive, keyID: key.keyID, in: pool, hostID: hostID, shown: facts))
+                    .accessibilityLabel(pool.removalLabel(for: key.name))
             } else {
                 if facts.checkable.contains(pool.providerID) {
                     let check = VaultKeyCheck(providerID: pool.providerID, keyID: key.keyID)
@@ -255,10 +255,11 @@ struct VaultPools: View {
                             }
                         }
                     }
-                    Button("Rename…") { feed.during(visit) { feed.editPool(.rename, keyID: key.keyID, in: pool, hostID: hostID) } }
+                    Button("Rename…", action: feed.poolEditAction(.rename, keyID: key.keyID, in: pool, hostID: hostID, shown: facts))
                     if key.keyID != "primary" {
-                        Button("Replace…") { feed.during(visit) { feed.editPool(.replace, keyID: key.keyID, in: pool, hostID: hostID) } }
-                        Button("Remove…", role: .destructive) { feed.during(visit) { feed.editPool(.remove, keyID: key.keyID, in: pool, hostID: hostID) } }
+                        Button("Replace…", action: feed.poolEditAction(.replace, keyID: key.keyID, in: pool, hostID: hostID, shown: facts))
+                        Button("Remove…", role: .destructive,
+                               action: feed.poolEditAction(.remove, keyID: key.keyID, in: pool, hostID: hostID, shown: facts))
                     }
                 } label: {
                     Image(systemName: "ellipsis.circle")
@@ -320,7 +321,8 @@ struct VaultPools: View {
         let field = secure ? VaultFeed.poolValue : VaultFeed.poolName
         let target = edit.mode == .add ? edit.pool.name : edit.name
         return VaultField(
-            text: Binding(get: { feed.draft(field) }, set: { feed.typePool($0, secure: secure, edit: edit) }),
+            text: Binding(get: { feed.facts.poolEdit == edit ? feed.draft(field) : "" },
+                          set: { feed.typePool($0, secure: secure, edit: edit) }),
             placeholder: secure ? "Paste the key for \(target)" : "Key name", label: secure ? "Key for \(target)" : "Name for \(target)",
             secure: secure, width: nil, focusesAtOnce: !secure || !edit.needsName, tokens: tokens
         ) {

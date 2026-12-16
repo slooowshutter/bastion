@@ -213,6 +213,7 @@ struct VaultPageFacts: Equatable {
     var pools: [BNVaultPool] = []
     var inactivePools: [BNVaultPool] = []
     var poolEdit: VaultPoolEdit?
+    var poolEditExpired = false
     var poolEnabled = false
     var checkedOrderListing: Int?
     var poolBusy: String?
@@ -263,6 +264,7 @@ final class VaultFeed: ObservableObject {
     static let voiceAgent = "vault.voice.agent"
     static let voiceKey = "vault.voice.key"
     private var poolEdit: VaultPoolEdit?
+    private var poolEditExpired = false
     private var poolBusy: String?
     private var refreshAfterPool = false
     private var poolErrors: [String: String] = [:]
@@ -376,7 +378,10 @@ final class VaultFeed: ObservableObject {
     func disappeared() {
         saveReceipt = nil
         showing = max(0, showing - 1)
-        if showing == 0 { clearOriginals() }
+        if showing == 0 {
+            clearOriginals()
+            retirePoolEdit()
+        }
         if showing == 0 || !checks.isEmpty || facts.savedKeyRow != nil {
             checks = [:]
             publish()
@@ -443,6 +448,7 @@ final class VaultFeed: ObservableObject {
         saveReceipt = nil
         stopSignIn()
         poolEdit = nil
+        poolEditExpired = false
         poolBusy = nil
         checks = [:]
         checking = false
@@ -483,7 +489,7 @@ final class VaultFeed: ObservableObject {
         if hostReady { read() }
     }
 
-    private func read(includeAccount: Bool = true, excluding secret: String = "", owner: String = "") {
+    private func read(includeAccount: Bool = true, excluding secret: String = "", owner: String = "", reopenFailedAdd: Bool = false) {
         clearOriginals()
         guard let hostID, hosts.first(where: { $0.id == hostID })?.isReady == true else { return }
         checks = [:]
@@ -493,6 +499,8 @@ final class VaultFeed: ObservableObject {
             refreshAfterPool = true
             return
         }
+        let retry = reopenFailedAdd && poolEdit?.mode == .add ? poolEdit?.pool : nil
+        retirePoolEdit()
         confirming = nil
         reading = asked + 1
         sendForVault(.listVault(BNListVault()), to: hostID, validating: { result in
@@ -500,6 +508,12 @@ final class VaultFeed: ObservableObject {
             return Self.safeLabels(in: list, value: secret, owner: owner)
         }) { [weak self] failure in
             self?.listError = Self.redactedFailure(failure, value: secret, owner: owner)
+        } done: { [weak self] taken in
+            // A deferred read after a refused Add keeps the validation error, never the old field bindings.
+            guard taken, let retry, let self, self.showing > 0, self.reading == nil, self.poolEditExpired,
+                  self.poolErrors[retry.statusID] != nil, self.vault?.pools.contains(retry) == true else { return }
+            self.poolEdit = VaultPoolEdit(hostID: hostID, pool: retry, keyID: "", mode: .add)
+            self.poolEditExpired = false
         }
         if includeAccount { readAccount() }
     }
@@ -509,7 +523,7 @@ final class VaultFeed: ObservableObject {
         guard host == hostID else { return }
         checks = [:]
         if refresh {
-            clearPoolEdit()
+            retirePoolEdit()
             poolErrors = [:]
             vault?.pools = []
             vault?.inactivePools = []
@@ -959,6 +973,15 @@ final class VaultFeed: ObservableObject {
         return hostID == self.hostID && facts.poolEnabled && lists.contains(pool) && poolBusy == nil
     }
 
+    func poolEditAction(
+        _ mode: VaultPoolEdit.Mode, keyID: String = "", in pool: BNVaultPool, hostID: String, shown: VaultPageFacts
+    ) -> () -> Void {
+        { [weak self, visit = shown.visit, listing = shown.listing] in
+            guard let self, showing > 0, visit == self.visit, listing == applied else { return }
+            editPool(mode, keyID: keyID, in: pool, hostID: hostID)
+        }
+    }
+
     func editPool(_ mode: VaultPoolEdit.Mode, keyID: String = "", in pool: BNVaultPool, hostID: String) {
         guard requireCurrent(hostID), accepts(pool, hostID: hostID, inactive: mode == .removeInactive), poolEdit == nil else { return }
         if mode == .add {
@@ -970,6 +993,7 @@ final class VaultFeed: ObservableObject {
         let edit = VaultPoolEdit(hostID: hostID, pool: pool, keyID: keyID, mode: mode)
         saveReceipt = nil
         poolEdit = edit
+        poolEditExpired = false
         poolErrors[pool.statusID] = nil
         if mode == .rename { drafts[Self.poolName] = edit.name }
         publish()
@@ -978,6 +1002,12 @@ final class VaultFeed: ObservableObject {
     func typePool(_ text: String, secure: Bool, edit: VaultPoolEdit) {
         guard poolEdit == edit, poolBusy == nil, secure ? edit.needsValue : edit.needsName else { return }
         type(text, row: secure ? Self.poolValue : Self.poolName, hostID: edit.hostID)
+    }
+
+    private func retirePoolEdit() {
+        guard poolEdit != nil, poolBusy == nil else { return }
+        poolEditExpired = true
+        clearPoolEdit()
     }
 
     private func clearPoolEdit() {
@@ -1000,7 +1030,7 @@ final class VaultFeed: ObservableObject {
     }
 
     func savePoolEdit(_ edit: VaultPoolEdit) {
-        guard requireCurrent(edit.hostID), canSavePoolEdit(edit) else { return }
+        guard canSavePoolEdit(edit), requireCurrent(edit.hostID) else { return }
         if edit.mode == .remove || edit.mode == .removeInactive {
             changePool(edit.mode == .remove ? .removeID(edit.keyID) : .removeInactiveID(edit.keyID), pool: edit.pool, hostID: edit.hostID)
             return
@@ -1120,7 +1150,7 @@ final class VaultFeed: ObservableObject {
             }
             if self.refreshAfterPool {
                 self.refreshAfterPool = false
-                self.read(excluding: secret, owner: pool.name)
+                self.read(excluding: secret, owner: pool.name, reopenFailedAdd: !taken)
             } else if !taken, refreshOnFailure {
                 self.read(includeAccount: false, excluding: secret, owner: pool.name)
             }
@@ -1488,6 +1518,7 @@ final class VaultFeed: ObservableObject {
         drafts = [:]
         checks = [:]
         poolEdit = nil
+        poolEditExpired = false
         poolErrors = [:]
         if let hostID { providers.cancel(hostID) }
         editing = []
@@ -1636,6 +1667,7 @@ final class VaultFeed: ObservableObject {
                     return
                 }
                 self.clearOriginals()
+                self.retirePoolEdit()
                 if vault.keys.contains(where: { $0.keyID == VaultX.elevenLabsID && !$0.masked.isEmpty }) {
                     self.drafts[VaultX.elevenLabsID] = nil
                 }
@@ -1782,6 +1814,7 @@ final class VaultFeed: ObservableObject {
         facts.listing = applied
         facts.checkedOrderListing = vault.checkedOrder ? applied : nil
         facts.poolEdit = poolEdit
+        facts.poolEditExpired = poolEditExpired
         facts.poolErrors = poolErrors
         facts.checking = checking
         if host.isReady, source.canCheck(hostID) {
