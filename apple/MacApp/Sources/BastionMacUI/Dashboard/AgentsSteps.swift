@@ -71,7 +71,8 @@ struct AgentsSteps: View {
             choices.compactMap { $0?.current(detail, visit: link.accessVisit, in: history.source, calls: history.calls) }
         } ?? []
         let results = checklist && call == nil ? previews(calls, source: recent?.source) : []
-        let strip = timeline(calls, selected: call?.id)
+        let newestFirst: [AgentsToolCall] = calls.reversed()
+        let strip = timeline(newestFirst, selected: call?.id)
         let live = running(call, calls: calls, source: recent?.source)
         AgentsStepTimes(model: model, clock: live?.clock, calls: live?.calls ?? []) { elapsed in
             VStack(alignment: .leading, spacing: 0) {
@@ -82,7 +83,7 @@ struct AgentsSteps: View {
                 } else {
                     strip
                     if let call {
-                        inspector(call, elapsed: elapsed[call.id])
+                        inspector(call, elapsed: elapsed[call.id], in: newestFirst)
                     } else {
                         list(elapsed, results: results)
                     }
@@ -106,7 +107,7 @@ struct AgentsSteps: View {
         // The strip takes newest first. Keep only the drawn timing and identity
         // for its action, then check the live result again before opening it.
         let times = calls.map { ($0.id, $0.durationMs) }
-        return AgentStepStrip(calls: calls.reversed(), selected: selected, accent: look.accent,
+        return AgentStepStrip(calls: calls, selected: selected, accent: look.accent,
                               failure: look.red, height: DashboardAgentsMetrics.toolTile / 2) { id in
             guard visible, let duration = times.first(where: { $0.0.utf8.elementsEqual(id.utf8) })?.1, duration > 0,
                   let choice = choices.compactMap({ $0 }).first(where: { $0.item.utf8.elementsEqual(id.utf8) }),
@@ -225,7 +226,7 @@ struct AgentsSteps: View {
         return "\(activity.label) · \(elapsed) elapsed"
     }
 
-    private func inspector(_ call: AgentsToolCall, elapsed: String?) -> some View {
+    private func inspector(_ call: AgentsToolCall, elapsed: String?, in calls: [AgentsToolCall]) -> some View {
         VStack(alignment: .leading, spacing: 10) {
             Button {
                 close(call)
@@ -244,6 +245,24 @@ struct AgentsSteps: View {
                     .background { visibility(call.id, running: AgentsToolActivity(call).running, inspector: true) }
                     .accessibilityIdentifier("dashboard.agents.step.status")
                     .foregroundStyle(call.failed ? look.red : look.muted)
+            }
+            if call.durationMs != nil, let timing = LoadedToolCall.measuredTiming(of: call.id, in: calls) {
+                let position = "Measured step \(timing.position) of \(timing.count)"
+                let start = "Start +\(timing.offset) from the first measured step"
+                let took = "Took \(timing.duration)"
+                let share = "\(timing.share) of measured tool time in this list"
+                VStack(alignment: .leading, spacing: 4) {
+                    Text(verbatim: position).fontWeight(.semibold)
+                    Text(verbatim: start)
+                    Text(verbatim: took)
+                    Text(verbatim: share)
+                }
+                .monospacedDigit()
+                .fixedSize(horizontal: false, vertical: true)
+                .accessibilityElement(children: .ignore)
+                .accessibilityLabel(Text(verbatim: position))
+                .accessibilityValue(Text(verbatim: "\(start). \(took). \(share)."))
+                .accessibilityIdentifier("dashboard.agents.step.timing")
             }
             AgentsCallBlocks(model: model, call: call, prefix: "dashboard.agents.step")
         }
