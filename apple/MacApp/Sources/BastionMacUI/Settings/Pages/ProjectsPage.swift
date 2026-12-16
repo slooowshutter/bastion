@@ -421,6 +421,10 @@ private struct ProjectsBody: View {
                     }
                     ProjectChatSection(settings: model, store: app.chat.chatSettings, ref: ref)
                         .id(ref)
+                    if let source = ProjectPromptSource(ref, in: model) {
+                        ProjectPromptSection(model: model, work: work, source: source)
+                            .id(ref)
+                    }
                 }
             }
         }
