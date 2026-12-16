@@ -262,6 +262,7 @@ final class NeedsYouWork: ObservableObject {
     // A disconnect or a new clock can invalidate receipts without changing any progress.
     @Published private(set) var receiptSources: [NeedsYouTestReceipt.Source] = []
     lazy var reopen = NeedsYouReopen(model: model, work: self)
+    lazy var chiefHistory = NeedsYouChiefHistory(model: model, work: self)
     /// Why a test's link did not open or its dev server did not start, by key.
     @Published private(set) var linkError: [String: String] = [:]
     /// The tests whose dev server is being started, by key.
@@ -376,7 +377,10 @@ final class NeedsYouWork: ObservableObject {
     /// Reads the hosts: true when what the page shows changed.
     @discardableResult
     private func read(hosts: [WorkHost]? = nil) -> Bool {
-        defer { reopen.refresh() }
+        defer {
+            reopen.refresh()
+            chiefHistory.refresh()
+        }
         var ports: [String: PortsState] = [:]
         if let app = source.testApp?(), model?.registeredApp() === app {
             for (id, host) in app.hosts where !host.ports.byWorkspace.isEmpty {
@@ -651,12 +655,19 @@ final class NeedsYouWork: ObservableObject {
         model.objectWillChange.send()
     }
 
-    func answerPlacement(in model: DashboardModel) -> UUID? {
+    // Drawing a disclosure must not hit-test the hosting view while SwiftUI is laying it out.
+    // The page's cover watcher supplies the passive state. Actions also check the live hit targets.
+    func visibleDashboard(in model: DashboardModel) -> DashboardController? {
         guard model.page == .needsYou, !model.needsYou.windowHidden, !model.needsYou.cover.covered,
               let owner = model.owner, !owner.root.hasSheet, !owner.palette.isOpen, !owner.chief.isOn,
               let dashboard = owner.dashboard, dashboard.isInHome || dashboard.isInFront, dashboard.allowsPresentationAction,
               let window = dashboard.presentationWindow, window.attachedSheet == nil,
-              !dashboard.view.isHiddenOrHasHiddenAncestor, !PageCover.isCovered(dashboard.view) else { return nil }
+              !dashboard.view.isHiddenOrHasHiddenAncestor else { return nil }
+        return dashboard
+    }
+
+    func answerPlacement(in model: DashboardModel) -> UUID? {
+        guard let dashboard = visibleDashboard(in: model), !PageCover.isCovered(dashboard.view) else { return nil }
         return dashboard.placement
     }
 

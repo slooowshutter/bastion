@@ -106,6 +106,7 @@ private struct NeedsYouPageBody: View {
             guard next != kind else { return }
             model.needsYou.cancelAdvance()
             work.reopen.select(next)
+            work.chiefHistory.select(next)
             kind = next
         })
     }
@@ -221,11 +222,12 @@ private struct NeedsYouPageBody: View {
         .background(NeedsYouCoverWatch(model: model, onRestart: { [weak model, weak work] in
             model?.needsYou.cancelAdvance()
             work?.reopen.leave()
+            work?.chiefHistory.close()
         }))
-        .onChange(of: model.needsYou.projectID) { work.reopen.refresh() }
-        .onChange(of: model.needsYou.windowHidden) { work.reopen.refresh() }
-        .onChange(of: model.overviewVisit) { work.reopen.refresh() }
-        .onChange(of: model.now) { work.reopen.refresh() }
+        .onChange(of: model.needsYou.projectID) { work.reopen.refresh(); work.chiefHistory.close() }
+        .onChange(of: model.needsYou.windowHidden) { work.reopen.refresh(); work.chiefHistory.close() }
+        .onChange(of: model.overviewVisit) { work.reopen.refresh(); work.chiefHistory.close() }
+        .onChange(of: model.now) { work.reopen.refresh(); work.chiefHistory.refresh() }
         .onChange(of: workPosition(of: front, in: rows), initial: true) { _, position in
             model.needsYou.workPosition = position
         }
@@ -246,10 +248,12 @@ private struct NeedsYouPageBody: View {
         .onChange(of: ObjectIdentifier(work), initial: true) { _, _ in model.followNeedsYouProject(work) }
         .onAppear {
             work.reopen.select(kind)
+            work.chiefHistory.select(kind)
             work.watch(true)
         }
         .onDisappear {
             work.reopen.leave()
+            work.chiefHistory.close()
             model.needsYou.position = nil
             model.needsYou.workPosition = nil
             model.needsYou.cancelAdvance()
@@ -431,6 +435,9 @@ private struct NeedsYouList: View {
                     }
                 }
                 NeedsYouReopenSection(model: model, work: work, reopen: work.reopen, kind: kind)
+                if kind == nil, model.needsYou.projectID == nil, !model.isFixture, work.source.testApp?() != nil {
+                    NeedsYouChiefHistorySection(model: model, history: work.chiefHistory)
+                }
             }
             .onKeyPress(keys: [.upArrow, .downArrow]) { key in
                 guard let id = filter.neighbor(of: focused, key: key.key, modifiers: key.modifiers) else { return .ignored }
