@@ -1,6 +1,62 @@
 import SwiftUI
 
 struct HabitBoardForm: View {
+    struct Words {
+        static let weekly = "Weekly activity"
+        var name = "" { didSet { edited = true } }
+        var note = "" { didSet { edited = true } }
+        private var edited = false
+
+        mutating func useWeekly() {
+            // An empty field can be an explicit edit when returning from Words.
+            if !edited { name = Self.weekly }
+        }
+    }
+
+    struct Project: Identifiable {
+        let draft: BNHabitDraft
+        let label: String
+        var id: String { draft.projectID }
+
+        func isCurrent(in projects: [Project]) -> Bool {
+            projects.contains {
+                $0.id == id && $0.draft.habitID == draft.habitID && $0.draft.projectCreatedMs == draft.projectCreatedMs
+                    && $0.draft.projectName.utf8.elementsEqual(draft.projectName.utf8) && $0.label == label
+            }
+        }
+
+        static func choices(for id: String, in snapshot: BNHabitBook, projects: [BNProject]) -> [Project] {
+            let available = HabitRows(snapshot, projects: projects).choices
+            let names = available.map { project in
+                let name = project.name
+                guard !name.contains("/"), !name.contains("\\"), !ToolCallText.sensitive(name),
+                      !name.unicodeScalars.contains(where: { $0.properties.generalCategory == .control }),
+                      !name.contains(/[0-9a-fA-F]{8}-(?:[0-9a-fA-F]{4}-){3}[0-9a-fA-F]{12}/) else { return "Project" }
+                return name
+            }
+            var labels = names
+            var taken = Set(names.map { $0.lowercased() })
+            for group in Dictionary(grouping: names.indices, by: { names[$0].lowercased() }).values where group.count > 1 {
+                // Stable across host reordering, including when a numbered name already exists.
+                var number = 0
+                for index in group.sorted(by: { available[$0].projectID < available[$1].projectID }) {
+                    repeat {
+                        number += 1
+                        labels[index] = "\(names[index]) (\(number))"
+                    } while !taken.insert(labels[index].lowercased()).inserted
+                }
+            }
+            return zip(available, labels).map { project, label in
+                var draft = BNHabitDraft()
+                draft.habitID = id
+                draft.projectID = project.projectID
+                draft.projectCreatedMs = project.createdMs
+                draft.projectName = project.name
+                return Project(draft: draft, label: label)
+            }
+        }
+    }
+
     private enum Step: String, CaseIterable {
         case task = "Task", words = "Words", rules = "Rules", review = "Review"
 
@@ -23,38 +79,40 @@ struct HabitBoardForm: View {
         }
     }
 
-    let id: String
     let machine: String
-    let projects: [BNProject]
+    let choices: [Project]
     let snapshot: BNHabitBook
     let book: HabitBook
     let submit: @MainActor (BNHabitDraft) async -> Void
 
     @Environment(\.dismiss) private var dismiss
     @State private var step: Step = .task
-    @State private var name = ""
-    @State private var note = ""
-    @State private var choice: BNHabitDraft?
+    @State private var entry = Words()
+    @State private var choice: Project?
+    @State private var focusStarter = false
+    @FocusState private var editingName: Bool
     @State private var submitting: Task<Void, Never>?
 
-    private var choices: [BNHabitDraft] {
-        HabitRows(snapshot, projects: projects).choices.map { project in
-            var draft = BNHabitDraft()
-            draft.habitID = id
-            draft.projectID = project.projectID
-            draft.projectCreatedMs = project.createdMs
-            draft.projectName = project.name
-            return draft
-        }
+    init(
+        id: String, machine: String, projects: [BNProject], snapshot: BNHabitBook, book: HabitBook,
+        submit: @escaping @MainActor (BNHabitDraft) async -> Void
+    ) {
+        self.machine = machine
+        self.choices = Project.choices(for: id, in: snapshot, projects: projects)
+        self.snapshot = snapshot
+        self.book = book
+        self.submit = submit
+    }
+
+    private var selected: Project? {
+        guard let choice, choice.isCurrent(in: choices) else { return nil }
+        return choice
     }
 
     private var verified: BNHabitDraft? {
-        guard var draft = choice, choices.contains(where: {
-            $0.projectID == draft.projectID && $0.projectCreatedMs == draft.projectCreatedMs
-                && $0.projectName.utf8.elementsEqual(draft.projectName.utf8)
-        }) else { return nil }
-        draft.name = name
-        draft.note = note
+        guard var draft = selected?.draft else { return nil }
+        draft.name = entry.name
+        draft.note = entry.note
         guard case .create(let validated) = HabitBook.request(.create(draft), in: snapshot)?.action else { return nil }
         return validated
     }
@@ -80,7 +138,16 @@ struct HabitBoardForm: View {
                     switch step {
                     case .task:
                         Text("What should it do every week?").font(.headline)
-                        Label("Weekly activity", systemImage: "chart.bar").font(.title3)
+                        Button(action: startWeekly) {
+                            Label(Words.weekly, systemImage: "chart.bar").font(.title3)
+                        }
+                        .buttonStyle(.bordered)
+                        .onKeyPress(.return) {
+                            startWeekly()
+                            return .handled
+                        }
+                        .accessibilityHint("Opens the name and project fields for a read-only report.")
+                        .accessibilityIdentifier("habits.weekly")
                         Text("Count workspaces, active chats, turns and tool calls, including failures. Each report covers the previous seven days.")
                         Text("The report uses only the activity saved on \(machine).").foregroundStyle(.secondary)
                     case .words:
@@ -113,26 +180,39 @@ struct HabitBoardForm: View {
         .onDisappear { submitting?.cancel() }
     }
 
+    private func startWeekly() {
+        entry.useWeekly()
+        focusStarter = true
+        step = .words
+    }
+
     private var words: some View {
         VStack(alignment: .leading, spacing: 10) {
             Text("Name").font(.headline)
-            TextField("Weekly activity", text: $name)
+            TextField(Words.weekly, text: $entry.name)
+                .focused($editingName)
+                .onAppear {
+                    if focusStarter {
+                        focusStarter = false
+                        editingName = true
+                    }
+                }
                 .textFieldStyle(.roundedBorder)
                 .accessibilityLabel("Name").accessibilityIdentifier("habits.name")
             Menu {
-                ForEach(choices, id: \.projectID) { draft in
-                    Button { choice = draft } label: { Text(verbatim: draft.projectName) }
+                ForEach(choices) { project in
+                    Button { choice = project } label: { Text(verbatim: project.label) }
                 }
             } label: {
-                Label(choice?.projectName ?? "Choose a project", systemImage: "folder")
+                Label(selected?.label ?? "Choose a project", systemImage: "folder")
             }
             .accessibilityIdentifier("habits.project")
             Text("Your note").font(.headline)
-            TextField("Optional reminder", text: $note, axis: .vertical)
+            TextField("Optional reminder", text: $entry.note, axis: .vertical)
                 .textFieldStyle(.roundedBorder)
                 .accessibilityLabel("Your note").accessibilityIdentifier("habits.note")
             Text("Only you read this note. It never goes to an agent.").font(.caption).foregroundStyle(.secondary)
-            if name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            if entry.name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
                 Text("Give the habit a name.").foregroundStyle(.secondary)
             } else if verified == nil {
                 Text("Choose a current project and use a single line for each field. Names allow \(Limits.nameMaxChars) characters and notes allow \(Limits.ideaTextMaxBytes) bytes.")
@@ -142,10 +222,10 @@ struct HabitBoardForm: View {
     }
 
     @ViewBuilder private var review: some View {
-        if let draft = verified {
+        if let draft = verified, let selected {
             Text("Ready to start").font(.headline)
             Text(verbatim: draft.name).font(.title3)
-            Text(verbatim: "\(draft.projectName) · \(machine)")
+            Text(verbatim: "\(selected.label) · \(machine)")
             if !draft.note.isEmpty { Text(verbatim: draft.note).foregroundStyle(.secondary) }
             Label("Read-only activity report", systemImage: "doc.text")
             Label("Every Monday at 06:00 UTC", systemImage: "clock")
@@ -162,6 +242,7 @@ struct HabitBoardForm: View {
             Spacer()
             if let previous = step.previous {
                 Button("Back") { step = previous }
+                    .accessibilityIdentifier("habits.back")
             }
             if let next = step.next {
                 Button("Continue") { step = next }
