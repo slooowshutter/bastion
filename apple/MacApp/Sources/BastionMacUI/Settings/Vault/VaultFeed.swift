@@ -1030,9 +1030,11 @@ final class VaultFeed: ObservableObject {
     }
 
     func movePoolKey(_ id: String, move: KeyPriorityMove, in pool: BNVaultPool, hostID: String, listing: Int? = nil) {
+        // A refresh can restore the exact same order while an old control is still retained.
+        if let listing, showing == 0 || listing != applied { return }
         guard requireCurrent(hostID), accepts(pool, hostID: hostID), poolEdit == nil, let vault else { return }
         if move == .first || move == .last {
-            guard showing > 0, vault.checkedOrder, listing == applied else { return }
+            guard vault.checkedOrder, listing != nil else { return }
         }
         let ids = pool.keys.map(\.keyID)
         guard let next = move.order(ids, moving: id) else { return }
@@ -1777,12 +1779,12 @@ final class VaultFeed: ObservableObject {
         facts.poolEnabled = host.isReady && reading == nil && listError == nil && busy.isEmpty && addBusy == nil
             && poolBusy == nil && providers.state(hostID).busy == nil
         facts.poolBusy = poolBusy
+        facts.listing = applied
         facts.checkedOrderListing = vault.checkedOrder ? applied : nil
         facts.poolEdit = poolEdit
         facts.poolErrors = poolErrors
         facts.checking = checking
         if host.isReady, source.canCheck(hostID) {
-            facts.listing = applied
             facts.checkable = Set(facts.pools.filter(vault.supportsCheck).map(\.providerID))
             facts.checks = checks
         } else {

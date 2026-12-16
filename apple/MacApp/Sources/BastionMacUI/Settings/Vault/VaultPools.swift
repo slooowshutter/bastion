@@ -276,9 +276,12 @@ struct VaultPools: View {
 
     private func moveButton(_ key: BNVaultKey, in pool: BNVaultPool, up: Bool, enabled: Bool) -> some View {
         let visit = feed.facts.visit
+        let listing = feed.facts.listing
         let label = "Move \(key.name) \(up ? "up" : "down")"
         return Button {
-            feed.during(visit) { feed.movePoolKey(key.keyID, up: up, in: pool, hostID: hostID) }
+            feed.during(visit) {
+                feed.movePoolKey(key.keyID, move: up ? .up : .down, in: pool, hostID: hostID, listing: listing)
+            }
         } label: {
             Image(systemName: up ? "arrow.up" : "arrow.down")
                 .frame(width: AgentsMetrics.smallButtonHeight, height: AgentsMetrics.smallButtonHeight)
