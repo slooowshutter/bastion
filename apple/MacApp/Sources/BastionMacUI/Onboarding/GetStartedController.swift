@@ -80,6 +80,7 @@ public final class GetStartedController {
     let machineDetails = DashboardMachineLoad()
     var tailnet: GetStartedTailnet?
     private(set) var firstWorkspace: GetStartedFirstWorkspace?
+    var branchCommit: GetStartedBranchCommit?
     private let projectReviewVisit = UUID()
     public private(set) var model = GetStartedModel()
     public var source = GetStartedSource() {
@@ -219,6 +220,10 @@ public final class GetStartedController {
         self.defaults = defaults
         view.owner = self
         view.onAction = { [weak self] action in self?.send(action) }
+        for name in [Notification.Name.NSCalendarDayChanged, .NSSystemTimeZoneDidChange,
+                     NSApplication.didResignActiveNotification, NSApplication.didBecomeActiveNotification] {
+            NotificationCenter.default.addObserver(self, selector: #selector(commitContextChanged(_:)), name: name, object: nil)
+        }
         NotificationCenter.default.addObserver(self, selector: #selector(styleChanged(_:)), name: StyleModel.didChange, object: nil)
     }
 
@@ -234,6 +239,7 @@ public final class GetStartedController {
         decided = true
         refresh()
         dock?.openGetStarted(panel, alone: false)
+        refreshBranchCommit()
     }
 
     @objc private func styleChanged(_ note: Notification) {
@@ -299,10 +305,22 @@ public final class GetStartedController {
         }
         refreshSleep()
         refreshTailnet()
+        refreshBranchCommit()
     }
 
     private func projectStatus(_ project: BNProject, on machine: GetStartedFacts.Machine,
                                work: WorkState, facts: inout GetStartedFacts) {
+        guard let app, let (_, space, _) = projectBranch(project, on: machine, work: work, facts: facts) else { return }
+        facts.projectBranch = space.branch
+        // Only the already watched workspace can have verified counts for this connection and epoch.
+        guard let selected = app.work.selected, selected.hostID == machine.id,
+              selected.workspace == space, selected.workspace.branch.utf8.elementsEqual(space.branch.utf8),
+              selected.project == project else { return }
+        facts.projectChanges = app.review.feedReview(for: selected, visit: projectReviewVisit)?.changes
+    }
+
+    func projectBranch(_ project: BNProject, on machine: GetStartedFacts.Machine, work: WorkState,
+                       facts: GetStartedFacts) -> (LiveMachineTarget, BNWorkspace, BranchHistory.Request)? {
         guard let app, app.getStarted === self, machine.isReady,
               model.progress.chosenMachine.map({ $0.utf8.elementsEqual(machine.id.utf8) }) ?? machine.isLocal,
               facts.machines.count(where: { $0.id == machine.id }) == 1,
@@ -310,19 +328,14 @@ public final class GetStartedController {
               live.record.name.utf8.elementsEqual(machine.name.utf8), live.record.isLocal == machine.isLocal,
               let host = app.hosts[machine.id], host.work == work, host.state.epoch != nil,
               app.work.isConnected(machine.id), project.createdMs > 0,
-              work.projects.count(where: { $0.projectID == project.projectID }) == 1 else { return }
+              work.projects.count(where: { $0.projectID == project.projectID }) == 1 else { return nil }
         let matches = work.workspaces.filter { $0.projectID == project.projectID }
         guard matches.count == 1, let space = matches.first,
               work.workspaces.count(where: { $0.workspaceID == space.workspaceID }) == 1,
-              BranchHistory.Request(workspace: space, project: project) != nil,
+              let request = BranchHistory.Request(workspace: space, project: project),
               !ToolCallText.sensitive(space.branch),
-              space.branch.unicodeScalars.allSatisfy({ $0.properties.generalCategory != .format }) else { return }
-        facts.projectBranch = space.branch
-        // Only the already watched workspace can have verified counts for this connection and epoch.
-        guard let selected = app.work.selected, selected.hostID == machine.id,
-              selected.workspace == space, selected.workspace.branch.utf8.elementsEqual(space.branch.utf8),
-              selected.project == project else { return }
-        facts.projectChanges = app.review.feedReview(for: selected, visit: projectReviewVisit)?.changes
+              space.branch.unicodeScalars.allSatisfy({ $0.properties.generalCategory != .format }) else { return nil }
+        return (live, space, request)
     }
 
     /// "github.com/owner/name" of an origin, for people.
@@ -636,6 +649,7 @@ public final class GetStartedController {
 
     /// The tab was closed by its close button: it does not open by itself again.
     private func closedByPerson() {
+        refreshBranchCommit(closing: true)
         clearTailnet()
         defaults?.set(true, forKey: Self.doneKey)
     }

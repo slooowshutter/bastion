@@ -44,6 +44,7 @@ public enum GetStartedID {
     public static func logIn(_ tool: GetStartedToolID) -> String { "getStarted.logIn.\(tool.rawValue)" }
     public static let checkAgain = "getStarted.checkAgain"
     public static let openFolder = "getStarted.openFolder"
+    static let branchCommit = "getStarted.branchCommit"
     static let firstWorkspace = "getStarted.firstWorkspace"
     public static let clone = "getStarted.clone"
     public static let tour = "getStarted.tour"
@@ -99,6 +100,7 @@ public final class GetStartedView: NSView {
         needsLayout = true
         owner?.refreshSleep()
         owner?.refreshTailnet()
+        owner?.refreshBranchCommit()
     }
 
     override public func viewDidHide() {
@@ -106,6 +108,7 @@ public final class GetStartedView: NSView {
         removeExpansion()
         owner?.refreshSleep()
         owner?.clearTailnet()
+        owner?.refreshBranchCommit(closing: true)
     }
 
     override public func viewDidUnhide() {
@@ -114,6 +117,7 @@ public final class GetStartedView: NSView {
         needsLayout = true
         owner?.refreshSleep()
         owner?.refreshTailnet()
+        owner?.refreshBranchCommit()
     }
 
     func updateTailnet() {
@@ -528,6 +532,7 @@ public final class GetStartedView: NSView {
         let facts = GSFacts([("Branch", model.facts.projectBranch ?? "Unavailable"),
                              ("Changes", model.facts.projectChanges ?? "Unavailable"),
                              ("Origin", project.origin.isEmpty ? "None" : origin.map { ToolCallText.safe($0) } ?? "Unavailable")])
+        if let commit = owner?.branchCommit { return GSGroup([head, facts, commit.row()]) }
         return GSGroup([head, facts])
     }
 }
