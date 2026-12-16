@@ -1,3 +1,4 @@
+import BastionKit
 import SwiftUI
 
 struct DataSQLCompletionMenu: View {
@@ -26,7 +27,45 @@ struct DataSQLCompletionMenu: View {
             let name = structure.object.columns[index].name
             if DataSQLFormatter.bareTableName(name) { facts["\(scope).\(name)"] = hint }
         }
+        if catalog.kind == .postgres, !structure.indexActivity.isEmpty,
+           catalog.completions.relation(structure.object.name, in: model.namespace) == scope {
+            for (name, hint) in indexDetails(structure, namespace: model.namespace) {
+                let key = "\(scope).\(name)"
+                facts[key] = facts[key].map { $0 + "\n" + hint } ?? hint
+            }
+        }
         return facts
+    }
+
+    private static func indexDetails(_ table: BNDataStructure, namespace: String) -> [String: String] {
+        func visible(_ name: String, type: String = "") -> Bool {
+            !ToolCallText.sensitive(name) && !ToolCallText.sensitive(type)
+                && !DataExport.isPrivate(.with { $0.name = name; $0.type = type })
+        }
+        guard visible(namespace), visible(table.object.name) else { return [:] }
+        let activity = DataIndexActivity(table, kind: .postgres)
+        let occurrences = Dictionary(grouping: table.indexActivity.flatMap(\.keys), by: { $0 })
+        var positions: [String: UInt32] = [:]
+        for column in table.object.columns where occurrences[column.name] != nil {
+            guard DataSQLFormatter.bareTableName(column.name), column.name == column.name.lowercased(),
+                  DataIndexActivity.valid(column.type), visible(column.name, type: column.type) else { continue }
+            guard positions.updateValue(column.keyPosition, forKey: column.name) == nil else { return [:] }
+        }
+        var details: [String: String] = [:]
+        for (index, entry) in activity.entries {
+            // PostgreSQL reports expressions too. Never infer a key by parsing the index SQL.
+            let key = table.indexes[index]
+            guard visible(key.name), DataSQLFormatter.bareTableName(entry.method), visible(entry.method),
+                  !key.primary || activity.primary != nil,
+                  entry.keys.enumerated().allSatisfy({ position, name in
+                      guard DataSQLFormatter.bareTableName(name), let primary = positions[name] else { return false }
+                      return !key.primary || Int(primary) == position + 1
+                  }) else { continue }
+            for (position, name) in entry.keys.enumerated() where occurrences[name]?.count == 1 {
+                details[name] = "\(entry.method) index · key \(position + 1) of \(entry.keys.count)"
+            }
+        }
+        return details
     }
 
     var body: some View {
