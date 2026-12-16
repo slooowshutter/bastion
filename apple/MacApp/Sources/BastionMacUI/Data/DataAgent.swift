@@ -2,7 +2,7 @@ import BastionKit
 import Foundation
 
 enum DataAgentError: String, Error {
-    case production = "Production data can contain personal details. Bastion can’t verify the receiving provider and model, so attachment is blocked."
+    case production = "Production data may contain personal information. You can’t send it from here because Bastion can’t verify the provider and model."
     case source = "Refresh the connection list and open a verified Local or Remote database."
     case destination = "Select an idle chat with a known agent and model on this connected machine."
     case rows = "Select at least one row to attach."
@@ -33,6 +33,12 @@ struct DataAgentFile: Sendable {
     let mediaType: String
     let text: String
     let disclosure: String
+
+    static func isProduction(_ tag: BNDataTag, sources: [BNDataSource]) -> Bool {
+        tag == .production || sources.contains {
+            $0.key.localizedCaseInsensitiveContains("prod") || $0.path.localizedCaseInsensitiveContains("prod")
+        }
+    }
 
     init(result: BNDataResult, selected: IndexSet?) throws {
         let count = result.rows.count
@@ -68,9 +74,7 @@ struct DataAgentFile: Sendable {
     }
 
     init(redis key: BNRedisKey, count: UInt64?, source: BNRedisSource) throws {
-        guard source.tag != .production,
-              !source.source.key.localizedCaseInsensitiveContains("prod"),
-              !source.source.path.localizedCaseInsensitiveContains("prod") else { throw DataAgentError.production }
+        guard !Self.isProduction(source.tag, sources: [source.source]) else { throw DataAgentError.production }
         guard source.tag == .local || source.tag == .remote, source.hasSource,
               !source.source.key.isEmpty, !source.source.path.isEmpty, !source.sourceID.isEmpty,
               key.request.target.sourceID == source.sourceID else { throw DataAgentError.source }
@@ -143,9 +147,7 @@ final class DataAgentProposal: Identifiable {
 
     static func prepare(_ model: DataModel) async throws -> DataAgentProposal {
         guard let source = model.selected else { throw DataAgentError.source }
-        guard source.tag != .production,
-              !source.sources.contains(where: { $0.key.localizedCaseInsensitiveContains("prod") || $0.path.localizedCaseInsensitiveContains("prod") })
-        else { throw DataAgentError.production }
+        guard !DataAgentFile.isProduction(source.tag, sources: source.sources) else { throw DataAgentError.production }
         guard model.currentDiscovery, !model.selectedID.isEmpty, model.connectionState(model.selectedID) == .open,
               model.connections.filter({ $0.connectionID == model.selectedID }).count == 1,
               source.tag == .local || source.tag == .remote, source.kind == .sqlite || source.kind == .postgres

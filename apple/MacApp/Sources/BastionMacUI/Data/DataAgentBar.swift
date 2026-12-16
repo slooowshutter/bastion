@@ -50,8 +50,16 @@ struct DataAgentBar: View {
         .onDisappear(perform: clear)
     }
 
+    private var production: Bool {
+        if let redis {
+            return redis.browser.selected.map { DataAgentFile.isProduction($0.tag, sources: [$0.source]) } ?? false
+        }
+        return model.selected.map { DataAgentFile.isProduction($0.tag, sources: $0.sources) } ?? false
+    }
+
     private var controls: some View {
-        VStack(alignment: .leading, spacing: 6) {
+        let blocked = production
+        return VStack(alignment: .leading, spacing: 6) {
             HStack(spacing: 0) {
                 if let result { DataExportBar(model: model, result: result) }
                 if proposal == nil {
@@ -60,11 +68,17 @@ struct DataAgentBar: View {
                     }
                     .buttonStyle(.borderless).fixedSize().padding(.trailing, 12)
                     .accessibilityIdentifier(redis == nil ? "data.agent.preview" : "data.redis.attach")
-                    .help("Preview what will be attached to this workspace’s chat.")
-                    .disabled(model.busy || work != nil || (redis?.browser.busy ?? (model.page == .rows && model.selectedRows.isEmpty)))
+                    .help(blocked ? DataAgentError.production.rawValue : "Preview what will be attached to this workspace’s chat.")
+                    .disabled(blocked || model.busy || work != nil || (redis?.browser.busy ?? (model.page == .rows && model.selectedRows.isEmpty)))
                 }
             }
-            if let message {
+            if blocked {
+                Text(verbatim: DataAgentError.production.rawValue).foregroundStyle(DataLook.red)
+                    .fixedSize(horizontal: false, vertical: true).padding(.horizontal, 12)
+                    .accessibilityElement(children: .ignore)
+                    .accessibilityLabel(Text(verbatim: DataAgentError.production.rawValue))
+                    .accessibilityIdentifier("data.agent.production")
+            } else if let message {
                 Text(verbatim: message).foregroundStyle(DataLook.soft)
                     .fixedSize(horizontal: false, vertical: true).padding(.horizontal, 12)
                     .accessibilityIdentifier("data.agent.status")
