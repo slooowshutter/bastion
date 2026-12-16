@@ -227,7 +227,8 @@ extension CodeKind {
     ///   grammars on the web leave it.
     /// - **Keys**: in JSON, a string followed (after spaces) by ":" is a `property`; in YAML, a name at the start of
     ///   its line (after spaces and "- ") followed by ":" and a space or the line end; in TOML, a name at the start of
-    ///   its line followed (after spaces) by "=". A key's name holds letters, digits, "_", "-" and ".".
+    ///   its line followed (after spaces) by "=". A key is either a quoted name on one line or a bare name
+    ///   holding letters, digits, "_", "-" and ".".
     /// - **CSS**: a declaration name before ":", including hyphens and the "--" of a custom property.
     /// - **Brackets and separators** `( ) [ ] { } , ; . :` are `punctuation` in the languages with names, JSON, CSS
     ///   and SQL. Operators (`+ = > /`) stay plain: card A26b's rules keep `//` plain in Python.
@@ -250,7 +251,7 @@ extension CodeKind {
         var i = 0
         while i < units.count {
             // A YAML or TOML key may hold a keyword or a number of `SyntaxRules` (`runs-on`): the spans it holds are passed.
-            if let end = scan.lineKey(at: i) {
+            if let end = scan.lineKey(at: i, rules: rules, next: next) {
                 i = end
                 continue
             }
@@ -498,30 +499,56 @@ private struct KindScan {
     }
 
     /// The end of YAML's or TOML's key that starts at `i`, which it adds as a `property`; nil when none starts there.
-    /// A key is first on its line (in YAML after "- " too), holds letters, digits, "_", "-" and ".", and is followed
-    /// by ": " (or ":" at the line end) in YAML, by "=" (after spaces) in TOML.
-    mutating func lineKey(at i: Int) -> Int? {
-        guard let mark = words.lineKey, isWord(units[i]), i == 0 || !isWord(units[i - 1]), startsLine(i, allowingDash: mark == 0x3A) else {
-            return nil
-        }
+    mutating func lineKey(at i: Int, rules: [ColoredSpan], next: Int) -> Int? {
+        guard let mark = words.lineKey else { return nil }
+        let quoted = units[i] == 0x22 || units[i] == 0x27
+        guard quoted || isWord(units[i]), startsLine(i, allowingDash: mark == 0x3A) else { return nil }
         var end = i
-        while end < units.count, isWord(units[end]) || units[end] == 0x2D || units[end] == 0x2E { end += 1 }
-        if mark == 0x3D {
-            guard isFollowed(by: mark, at: end, skippingSpaces: true) else { return nil }
+        if quoted {
+            guard let stop = quotedKeyEnd(at: i, yaml: mark == 0x3A, rules: rules, next: next) else { return nil }
+            end = stop
         } else {
-            guard end < units.count, units[end] == mark else { return nil }
-            let after = end + 1 < units.count ? units[end + 1] : Self.newline
+            while end < units.count, isWord(units[end]) || units[end] == 0x2D || units[end] == 0x2E { end += 1 }
+        }
+        var separator = end
+        if quoted || mark == 0x3D {
+            while separator < units.count, units[separator] == 0x20 || units[separator] == 0x09 { separator += 1 }
+        }
+        guard separator < units.count, units[separator] == mark else { return nil }
+        if mark == 0x3A {
+            let after = separator + 1 < units.count ? units[separator + 1] : Self.newline
             guard after == 0x20 || after == 0x09 || after == Self.newline || after == 0x0D else { return nil }
         }
         add(i, end, .property)
         return end
     }
 
+    /// SyntaxRules handles backslashes. YAML doubles single quotes, which leaves adjacent string spans.
+    private func quotedKeyEnd(at start: Int, yaml: Bool, rules: [ColoredSpan], next: Int) -> Int? {
+        let quote = units[start]
+        if !yaml, start + 2 < units.count, units[start + 1] == quote, units[start + 2] == quote { return nil }
+        var i = next
+        var end = start
+        repeat {
+            guard i < rules.count else { return nil }
+            let rule = rules[i]
+            guard rule.start == end, rule.color == .string, rule.length >= 2, rule.length <= units.count - end else { return nil }
+            end += rule.length
+            guard units[end - 1] == quote else { return nil }
+            i += 1
+        } while yaml && quote == 0x27 && end < units.count && units[end] == quote
+        guard !units[start..<end].contains(Self.newline) else { return nil }
+        return end
+    }
+
     /// Only spaces and tabs (and, with `allowingDash`, YAML's "- " of a list) stand before `start` on its line.
     private func startsLine(_ start: Int, allowingDash: Bool) -> Bool {
         var i = start - 1
-        if allowingDash, i >= 1, units[i] == 0x20, units[i - 1] == 0x2D { i -= 2 }
         while i >= 0, units[i] == 0x20 || units[i] == 0x09 { i -= 1 }
+        if allowingDash, i >= 0, i < start - 1, units[i] == 0x2D {
+            i -= 1
+            while i >= 0, units[i] == 0x20 || units[i] == 0x09 { i -= 1 }
+        }
         return i < 0 || units[i] == Self.newline
     }
 
