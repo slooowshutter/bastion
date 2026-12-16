@@ -463,6 +463,9 @@ private struct VaultProviderRow: View {
                         fields
                     }
                 }
+                if let vault = feed.vault, id == "azure" || id == "openrouter" {
+                    VaultPrioritySummary(feed: vault, row: .voice(hostID, provider), tokens: tokens)
+                }
                 if !provider.found.isEmpty {
                     Text(provider.found)
                         .foregroundStyle(Color(tokens.soft))

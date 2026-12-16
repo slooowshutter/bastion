@@ -215,6 +215,10 @@ private struct VaultRowView<More: View>: View {
                     .disabled(feed.facts.poolBusy != nil)
             }
             .frame(minHeight: VaultMetrics.rowHeight)
+            if row.id == VaultX.elevenLabsID {
+                VaultPrioritySummary(feed: feed, row: .elevenLabs(row), tokens: tokens)
+                    .padding(.leading, VaultMetrics.textColumn)
+            }
             if row.question != nil || row.error != nil || hasMore || open {
                 VStack(alignment: .leading, spacing: VaultMetrics.underSpacing) {
                     if let question = row.question {
