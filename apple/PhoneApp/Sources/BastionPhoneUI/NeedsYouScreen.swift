@@ -695,7 +695,18 @@ struct NeedsYouScreen: View {
     @State private var noting: NeedsYouNoting?
     @State private var filter = NeedsYouFilter()
     @State private var retryVisit = UUID()
-    @State private var nextTest: NeedsYouNextTest?
+    private enum Next {
+        case test(NeedsYouNextTest)
+        case chief(NeedsYouNextChief)
+
+        var submission: UUID {
+            switch self {
+            case .test(let next): next.submission
+            case .chief(let next): next.submission
+            }
+        }
+    }
+    @State private var next: Next?
     @Environment(\.phoneChief) private var phoneChief
 
     private static let space = "needs-you.list"
@@ -706,21 +717,44 @@ struct NeedsYouScreen: View {
 
     private func answer(_ test: NeedsYouTest, _ choice: BNTestAnswer, note: String = "", visible: [NeedsYouTest]) {
         actions.answer(test, choice, note)
-        nextTest = answers.flatMap { NeedsYouNextTest(after: test, visible: visible, filter: filter, answers: $0) }
+        next = answers.flatMap { NeedsYouNextTest(after: test, visible: visible, filter: filter, answers: $0) }.map(Next.test)
     }
 
-    private func nextState(_ tests: [NeedsYouTest]) -> NeedsYouNextTest.State {
-        guard let nextTest, let answers, let model = approvalSource?.model, phase == .active,
+    private func answer(_ chief: NeedsYouChief, _ choice: String, note: String = "", visible: [NeedsYouChief]) {
+        let previous = answers?.chiefSubmission?.id
+        actions.answerChief(chief, choice, note)
+        guard answers?.chiefSubmission?.id != previous else { next = nil; return }
+        next = answers.flatMap { NeedsYouNextChief(after: chief, visible: visible, filter: filter, answers: $0) }.map(Next.chief)
+    }
+
+    private func nextState(_ visible: NeedsYouValues) -> NeedsYouNextTest.State {
+        guard let next, let answers, let model = approvalSource?.model, phase == .active,
               response == nil else { return .cancel }
-        guard noting == nil else { return .waiting }
-        return nextTest.state(visible: tests, filter: filter, answers: answers, model: model)
+        switch next {
+        case .test(let test):
+            guard noting == nil else { return .waiting }
+            return test.state(visible: visible.tests, filter: filter, answers: answers, model: model)
+        case .chief(let chief):
+            let state = chief.state(visible: visible.chief, filter: filter, answers: answers, model: model)
+            return state == .reveal && noting != nil ? .waiting : state
+        }
+    }
+
+    private func revealTitle<Key: Hashable>(_ key: Key, submission: UUID, visible: NeedsYouValues, reader: ScrollViewProxy) -> some View {
+        Color.clear.onGeometryChange(for: Bool.self) { geometry in
+            NeedsYouNextTest.titleOutside(geometry.bounds(of: .scrollView))
+        } action: { outside in
+            guard next?.submission == submission else { return }
+            defer { next = nil }
+            if outside, nextState(visible) == .reveal { reader.scrollTo(key, anchor: .top) }
+        }
     }
 
     private func content(_ reader: ScrollViewProxy) -> some View {
         let starts = phase == .active && noting == nil ? failedStarts?.starts ?? [] : []
         let turns = phase == .active && noting == nil ? failedTurns?.items ?? [] : []
         let matches = filter.apply(to: values, failedStarts: starts, failedTurns: turns)
-        let state = nextState(matches.visible.tests)
+        let state = nextState(matches.visible)
         let source = phase == .active && noting == nil ? approvalSource : nil
         let stopped = source.flatMap { review == nil ? nil : NeedsYouSteps.current(in: $0.model) }
         return VStack(spacing: 0) {
@@ -759,7 +793,7 @@ struct NeedsYouScreen: View {
                             .accessibilityIdentifier("needsYou.filteredEmpty")
                     }
                     groups(matches.visible, starts: matches.failedStarts, turns: matches.failedTurns,
-                           reveal: state == .reveal ? nextTest : nil, reader: reader)
+                           reveal: state == .reveal ? next : nil, reader: reader)
                     if let source {
                         NeedsYouDoneToday(model: source.model, filter: filter)
                     }
@@ -777,7 +811,7 @@ struct NeedsYouScreen: View {
             .coordinateSpace(name: Self.space)
             .onPreferenceChange(ListOffsetKey.self) {
                 moved = $0 < -PhoneTheme.Metric.moved
-                if state == .waiting { nextTest = nil }
+                if state == .waiting { next = nil }
             }
             if !values.isEmpty || !starts.isEmpty || !turns.isEmpty || filter.isActive {
                 NeedsYouFilterBar(filter: $filter, matches: matches)
@@ -787,15 +821,15 @@ struct NeedsYouScreen: View {
         .background(C.bg.ignoresSafeArea())
         // Touch down precedes the answer button's release. A later touch belongs to the owner.
         .simultaneousGesture(DragGesture(minimumDistance: 0).onChanged { _ in
-            if nextTest != nil { nextTest = nil }
+            if next != nil { next = nil }
         })
-        .onChange(of: state) { _, state in if state == .cancel { nextTest = nil } }
-        .onChange(of: filter) { retryVisit = UUID(); nextTest = nil }
-        .onDisappear { retryVisit = UUID(); nextTest = nil }
+        .onChange(of: state) { _, state in if state == .cancel { next = nil } }
+        .onChange(of: filter) { retryVisit = UUID(); next = nil }
+        .onDisappear { retryVisit = UUID(); next = nil }
         .onChange(of: noting?.id) { _, item in
             retryVisit = UUID()
             if item != nil {
-                nextTest = nil
+                next = nil
                 answers?.dismissTestReceipt()
                 answers?.dismissChiefReceipt()
             }
@@ -811,7 +845,7 @@ struct NeedsYouScreen: View {
                 }) { note in answer(test, .doesNotWork, note: note, visible: matches.visible.tests) }
             case .chief(let chief, let choiceID):
                 NeedsYouNoteSheet(words: NeedsYouChiefWords.note(chief, choiceID: choiceID)) { note in
-                    actions.answerChief(chief, choiceID, note)
+                    answer(chief, choiceID, note: note, visible: matches.visible.chief)
                 }
             }
         }
@@ -820,7 +854,7 @@ struct NeedsYouScreen: View {
     }
 
     @ViewBuilder private func groups(_ values: NeedsYouValues, starts: [PhoneHomeFailedStart], turns: [NeedsYouFailedTurns.Item],
-                                     reveal: NeedsYouNextTest?, reader: ScrollViewProxy) -> some View {
+                                     reveal: Next?, reader: ScrollViewProxy) -> some View {
         let heads = [!values.asks.isEmpty, !values.tests.isEmpty, !values.setups.isEmpty, !starts.isEmpty, !turns.isEmpty]
         let chief = !values.chief.isEmpty
         if chief {
@@ -828,11 +862,17 @@ struct NeedsYouScreen: View {
             VStack(spacing: N.cardGap) {
                 ForEach(values.chief) { item in
                     NeedsYouChiefCard(
-                        chief: item, manyMachines: values.manyMachines, answer: { actions.answerChief(item, $0, "") },
+                        chief: item, manyMachines: values.manyMachines, answer: { answer(item, $0, visible: values.chief) },
                         note: { noting = .chief(item, choiceID: $0) },
                         openWorkspace: opener(item),
                         openPlan: { phoneChief.showPlan(item.recordID, item.item.planID) }
                     )
+                    .id(item.key)
+                    .background {
+                        if case .chief(let pending) = reveal, pending.key == item.key {
+                            revealTitle(item.key, submission: pending.submission, visible: values, reader: reader)
+                        }
+                    }
                     .transition(.opacity.combined(with: .move(edge: .leading)))
                 }
             }
@@ -894,16 +934,8 @@ struct NeedsYouScreen: View {
                     )
                     .id(test.key)
                     .background {
-                        if let reveal, reveal.key == test.key {
-                            Color.clear.onGeometryChange(for: Bool.self) { geometry in
-                                NeedsYouNextTest.titleOutside(geometry.bounds(of: .scrollView))
-                            } action: { outside in
-                                guard nextTest?.submission == reveal.submission else { return }
-                                defer { nextTest = nil }
-                                if outside, nextState(values.tests) == .reveal {
-                                    reader.scrollTo(test.key, anchor: .top)
-                                }
-                            }
+                        if case .test(let pending) = reveal, pending.key == test.key {
+                            revealTitle(test.key, submission: pending.submission, visible: values, reader: reader)
                         }
                     }
                     .transition(.opacity.combined(with: .move(edge: .leading)))
