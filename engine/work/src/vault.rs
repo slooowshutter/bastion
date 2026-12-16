@@ -16,8 +16,8 @@ mod pools;
 pub(crate) use pools::provider::save_provider;
 
 pub(crate) use pools::{
-    check_locked_primary, guard_primary, has_voice_backups, key_refused, keys_for_voice_file, legacy_speech_keys, ordered_keys,
-    ordered_keys_locked, retire_labels,
+    check_locked_primary, guard_primary, has_voice_backups, key_refused, keys_for_voice_file, legacy_speech_keys, matches_value,
+    ordered_keys, ordered_keys_locked, retire_labels,
 };
 
 use std::path::{Path, PathBuf};

@@ -111,7 +111,7 @@ impl Primaries {
     }
 }
 
-fn matches_value(label: &str, value: &str) -> bool {
+pub(crate) fn matches_value(label: &str, value: &str) -> bool {
     let label = label.trim();
     if value.is_empty() || label.is_empty() {
         return false;
@@ -584,7 +584,7 @@ fn saved_key(paths: &Paths, expected: &pb::VaultPool, id: &str) -> Result<(Secre
         .find(|(key, _, _)| *key == id)
         .ok_or_else(selection_changed)?;
     let value = entry.value.expose();
-    if !voice::is_token(value) {
+    if value.len() > VAULT_VALUE_MAX_BYTES || !voice::is_token(value) {
         return Err(EngineError::invalid("The saved key is malformed."));
     }
     Ok((Secret::new(value.to_owned()), vault))
@@ -976,7 +976,7 @@ pub(crate) fn ordered_keys_locked(
             .any(|(id, target, key, _)| *id == provider && target == endpoint && key.expose() == primary),
         _ => false,
     };
-    if !still_current || provider_name(provider, endpoint).is_none() || !voice::is_token(primary) {
+    if !still_current || provider_name(provider, endpoint).is_none() || primary.len() > VAULT_VALUE_MAX_BYTES || !voice::is_token(primary) {
         return Err(EngineError::invalid("The provider key changed. Start again."));
     }
     let original = stored(PRIMARY, "", primary);
@@ -1507,6 +1507,55 @@ mod e3152_tests {
         vault.pools.push(active);
         write(&paths, &vault)?;
         assert!(load().is_err());
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn e4520_size_is_checked_before_probing_the_selected_key() -> Result<(), Box<dyn std::error::Error>> {
+        let folder = tempfile::tempdir()?;
+        let paths = Paths::new(folder.path());
+        for original in [true, false] {
+            for length in [VAULT_VALUE_MAX_BYTES, VAULT_VALUE_MAX_BYTES + 1] {
+                let candidate: String = new_id().chars().cycle().take(length).collect();
+                let primary = if original { candidate.clone() } else { new_id() };
+                azure(&paths, RESOURCE, &primary)?;
+                let mut active = pool(AZURE, RESOURCE);
+                let backup = active.backups[0].key_id.clone();
+                if !original {
+                    active.backups[0].value = Secret::new(candidate);
+                }
+                write(
+                    &paths,
+                    &VaultFile {
+                        keys: vec![],
+                        pools: vec![active],
+                    },
+                )?;
+                let shown = listed(&paths)?.pools.remove(0);
+                let at_limit = length == VAULT_VALUE_MAX_BYTES;
+                assert_eq!(ordered_keys(&paths, AZURE, RESOURCE, &primary).is_ok(), at_limit);
+                let (selected, other) = if original {
+                    (PRIMARY, backup.as_str())
+                } else {
+                    (backup.as_str(), PRIMARY)
+                };
+                // A damaged alternative must not prevent checking an independent valid key.
+                assert!(saved_key(&paths, &shown, other).is_ok());
+                let mut called = false;
+                let result = verify_saved(&paths, shown, selected.into(), async |_, _, value| {
+                    called = true;
+                    assert_eq!(value.len(), VAULT_VALUE_MAX_BYTES);
+                    Ok(())
+                })
+                .await;
+                assert_eq!(called, at_limit);
+                if at_limit {
+                    result?;
+                } else {
+                    assert!(result == Err(EngineError::invalid("The saved key is malformed.")));
+                }
+            }
+        }
         Ok(())
     }
 
