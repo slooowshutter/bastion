@@ -5,6 +5,29 @@ struct DataSQLCompletionMenu: View {
     let editor: DataSQLEditor
     var workbench: DataWorkbenchSchema?
     var docked = false
+    var structureDetail: String?
+
+    /// The console keeps the last explicitly opened structure. Index its facts
+    /// once per catalog revision, using the same qualified names as completion.
+    static func structureDetails(_ model: DataModel, catalog: DataSQLSuggestion.Catalog) -> [String: String] {
+        guard catalog.id == model.structureID, catalog.kind == model.selected?.kind,
+              DataWorkbenchSchema.current(model), !model.busy, model.error == nil,
+              let structure = model.currentStructure, structure.object.kind == .table,
+              model.catalogTable(namespace: model.namespace, name: structure.object.name,
+                                 in: model.browserNamespaces) == structure.object,
+              DataSQLFormatter.bareTableName(model.namespace), DataSQLFormatter.bareTableName(structure.object.name)
+        else { return [:] }
+        let scope = "\(model.namespace).\(structure.object.name)"
+        var facts: [String: String] = [:]
+        if catalog.kind == .postgres, let total = DataStorageBreakdown.measuredTotal(structure) {
+            facts[scope] = "Size on disk · " + DataStorageBreakdown.size(total)
+        }
+        for (index, hint) in DataColumnReveal.loadedKeyHints(in: model) {
+            let name = structure.object.columns[index].name
+            if DataSQLFormatter.bareTableName(name) { facts["\(scope).\(name)"] = hint }
+        }
+        return facts
+    }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
@@ -72,6 +95,11 @@ struct DataSQLCompletionMenu: View {
             VStack(alignment: .leading, spacing: 6) {
                 Text(verbatim: name).font(DataLook.mono())
                 Text(verbatim: summary(current)).foregroundStyle(DataLook.soft)
+                if workbench == nil, let structureDetail {
+                    Text(verbatim: structureDetail).foregroundStyle(DataLook.soft)
+                        .fixedSize(horizontal: false, vertical: true)
+                        .accessibilityIdentifier("data.console.complete.structure")
+                }
                 if workbench == nil, let value = current.reportedDefault {
                     Text(verbatim: "Default \(value)").font(DataLook.mono())
                         .fixedSize(horizontal: false, vertical: true)

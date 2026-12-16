@@ -59,8 +59,12 @@ struct DataColumnReveal: Equatable {
     /// A column can be a foreign key even when this page has no rows.
     /// Only use the structure already loaded for the displayed table.
     @MainActor static func foreignKeyHints(in model: DataModel) -> [Int: String] {
-        guard model.page == .rows, let table = model.currentStructure, !table.keysOut.isEmpty,
-              !model.busy, model.error == nil, model.rowColumns != nil,
+        guard model.page == .rows, model.rowColumns != nil else { return [:] }
+        return loadedKeyHints(in: model)
+    }
+
+    @MainActor static func loadedKeyHints(in model: DataModel) -> [Int: String] {
+        guard let table = model.currentStructure, !table.keysOut.isEmpty, !model.busy, model.error == nil,
               model.currentNavigation(grid: model.gridID, revision: model.structureID) else { return [:] }
         let catalog = model.browserNamespaces
         guard let source = source(model, in: catalog), source.name.utf8.elementsEqual(table.object.name.utf8) else { return [:] }

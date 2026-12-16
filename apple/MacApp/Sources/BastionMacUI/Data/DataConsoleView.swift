@@ -109,6 +109,7 @@ final class DataSQLEditor: NSView, ObservableObject, NSTextViewDelegate, NSViewT
     private var lookup: UUID?
     private var requested: DataSQLSuggestion.Source?
     private var catalog: DataSQLSuggestion.Catalog?
+    private var structureDetails: [String: String] = [:]
     @Published private(set) var workbench: UUID?
     private var visibleSchema: DataWorkbenchSchema?
     private var keyboardWatch: NSKeyValueObservation?
@@ -152,8 +153,16 @@ final class DataSQLEditor: NSView, ObservableObject, NSTextViewDelegate, NSViewT
     private func loadedCatalog(_ model: DataModel) -> DataSQLSuggestion.Catalog? {
         if catalog?.id != model.structureID, let schema = model.schema, let kind = model.selected?.kind {
             catalog = DataSQLSuggestion.Catalog(schema, id: model.structureID, kind: kind)
+            structureDetails = catalog.map { DataSQLCompletionMenu.structureDetails(model, catalog: $0) } ?? [:]
         }
         return catalog?.id == model.structureID ? catalog : nil
+    }
+
+    fileprivate func structureDetail(_ menu: DataSQLCompletion) -> String? {
+        guard workbench == nil, catalog?.id == menu.source.schema, live(menu.source) === menu.link,
+              let model, model.error == nil, DataWorkbenchSchema.current(model) else { return nil }
+        let selected = menu.choices.items[menu.index]
+        return structureDetails["\(selected.scope).\(selected.name)"]
     }
 
     fileprivate func workbenchSchema(_ model: DataModel) -> DataWorkbenchSchema? {
@@ -897,7 +906,8 @@ struct DataConsoleView: View {
     private func completionMenu(_ schema: DataWorkbenchSchema?, docked: Bool) -> DataSQLCompletionMenu? {
         guard let menu = editor.completion, menu.source == suggestionSource,
               editor.workbench == nil || schema != nil else { return nil }
-        return DataSQLCompletionMenu(menu: menu, editor: editor, workbench: schema, docked: docked)
+        return DataSQLCompletionMenu(menu: menu, editor: editor, workbench: schema, docked: docked,
+                                     structureDetail: editor.structureDetail(menu))
     }
 
     @ViewBuilder private func names(_ schema: DataWorkbenchSchema?) -> some View {

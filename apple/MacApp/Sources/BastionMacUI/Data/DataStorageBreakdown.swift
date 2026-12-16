@@ -16,11 +16,16 @@ struct DataStorageBreakdown {
     let measured: [Index]
     let complete: Bool
 
-    init?(_ source: BNDataStructure, activity: DataIndexActivity) {
+    static func measuredTotal(_ source: BNDataStructure) -> UInt64? {
         guard source.hasSize_p, source.totalBytes <= UInt64(Int64.max),
               source.tableBytes <= source.totalBytes,
               source.indexBytes <= source.totalBytes - source.tableBytes else { return nil }
-        total = source.totalBytes
+        return source.totalBytes
+    }
+
+    init?(_ source: BNDataStructure, activity: DataIndexActivity) {
+        guard let bytes = Self.measuredTotal(source) else { return nil }
+        total = bytes
         table = source.tableBytes
         indexes = source.indexBytes
         // PostgreSQL's total includes storage outside the main table and its indexes.
