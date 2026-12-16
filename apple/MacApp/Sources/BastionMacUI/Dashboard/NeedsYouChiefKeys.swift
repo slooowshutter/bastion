@@ -45,11 +45,22 @@ struct NeedsYouChiefKeys: View {
 
     var body: some View {
         let test = chief.hasTestNoteKey
+        let offersWorks = test && CheckedChiefAnswer.eligible(chief.item)
+            && NeedsYouChiefWords.label(NeedsYouChiefWords.works, of: chief.item) == "Works"
+            && NeedsYouChiefWords.label(NeedsYouChiefWords.doesNotWork, of: chief.item) == "Does not work"
+        let testHelp = "Focus the flask. Escape moves to the test note."
+            + (offersWorks ? " With an empty note, Command-Return chooses Works." : "")
         NeedsYouWorkKeys(model: model, work: work, key: chief.id, drawing: .chief(chief.card), token: token,
-                         field: "chief.keys", label: test ? "Test note shortcut" : "Question shortcuts",
-                         help: test ? "Focus the flask. Escape moves to the test note."
+                         field: "chief.keys", label: test ? "Test shortcuts" : "Question shortcuts",
+                         help: test ? testHelp
                              : "Focus the question mark. Press a choice number to answer or the note number to write.") {
             text, flags, visit, window in
+            if offersWorks, text == "\r", flags == .command {
+                guard (work.notes[chief.id] ?? "").isEmpty,
+                      chief.acceptsShortcut(model: model, work: work, token: token, visit: visit, in: window) else { return false }
+                choose(NeedsYouChiefWords.works)
+                return work.sending[chief.id] != nil
+            }
             guard flags.isEmpty, text.utf8.count == 1 else { return false }
             let number = Int(text)
             guard test ? text == "\u{1B}" : number != nil,
@@ -67,6 +78,7 @@ struct NeedsYouChiefKeys: View {
             choose(chief.item.choices[number - 1].choiceID)
             return true
         }
+        .id(offersWorks)
     }
 }
 
