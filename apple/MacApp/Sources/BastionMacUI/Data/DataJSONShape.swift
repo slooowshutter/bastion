@@ -223,6 +223,10 @@ extension DataJSONShape {
             guard try await current(model) else { throw Failure.changed }
         }
 
+        func attachmentGeneration(on connection: Connection) -> Int? {
+            connection === link ? generation : nil
+        }
+
         func current(_ model: DataModel) async throws -> Bool {
             guard let connection = model.explainConnection(), connection === link,
                   await connection.chatActionGeneration == generation else { return false }

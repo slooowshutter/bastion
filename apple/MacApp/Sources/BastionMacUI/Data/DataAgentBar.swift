@@ -5,6 +5,7 @@ struct DataAgentBar: View {
     @ObservedObject var model: DataModel
     let result: BNDataResult?
     var redis: (browser: RedisBrowserModel, revision: UUID)?
+    var shape: DataShapeAttachment?
     @State private var proposal: DataAgentProposal?
     @State private var approved: DataAgentProposal?
     @State private var work: Task<Void, Never>?
@@ -12,6 +13,7 @@ struct DataAgentBar: View {
 
     private var title: String {
         if redis != nil { return "Attach key label…" }
+        if shape != nil { return "Attach JSON shape…" }
         return switch model.page {
         case .rows: "Attach selection…"
         case .console: "Attach result…"
@@ -67,7 +69,7 @@ struct DataAgentBar: View {
                         Label(title, systemImage: "paperclip")
                     }
                     .buttonStyle(.borderless).fixedSize().padding(.trailing, 12)
-                    .accessibilityIdentifier(redis == nil ? "data.agent.preview" : "data.redis.attach")
+                    .accessibilityIdentifier(shape != nil ? "data.shape.attach" : redis == nil ? "data.agent.preview" : "data.redis.attach")
                     .help(blocked ? DataAgentError.production.rawValue : "Preview what will be attached to this workspace’s chat.")
                     .disabled(blocked || model.busy || work != nil || (redis?.browser.busy ?? (model.page == .rows && model.selectedRows.isEmpty)))
                 }
@@ -96,7 +98,7 @@ struct DataAgentBar: View {
                 if let redis {
                     ready = try await DataAgentProposal.prepare(model, redis: redis.browser, revision: redis.revision)
                 } else {
-                    ready = try await DataAgentProposal.prepare(model)
+                    ready = try await DataAgentProposal.prepare(model, shape: shape)
                 }
                 guard !Task.isCancelled else { return }
                 proposal = ready

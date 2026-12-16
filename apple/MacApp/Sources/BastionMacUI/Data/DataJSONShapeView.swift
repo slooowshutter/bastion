@@ -147,6 +147,14 @@ struct DataJSONShapeView: View {
             }
             .disabled(request != nil)
         }
+        if level.finding == nil, count > 0 {
+            let shape = DataShapeAttachment(report: report, group: level.group) { id, group in
+                self.report?.id == id && visit == level && level.group == group && request == nil
+            }
+            DataAgentBar(model: model, result: nil, shape: shape)
+                .id(level.id)
+                .disabled(request != nil)
+        }
         let indices = level.finding.map { $0.index..<($0.index + 1) } ?? group.fields.indices
         LazyVStack(alignment: .leading, spacing: 8) {
             ForEach(indices, id: \.self) { i in
