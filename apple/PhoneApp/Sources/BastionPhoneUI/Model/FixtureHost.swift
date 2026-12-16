@@ -296,6 +296,7 @@ actor FixtureWorld {
     static let epoch: UInt32 = 1
 
     private var base: BNHostSnapshot
+    private var checkedMerges = false
     private(set) var savedArtifacts = BNSavedArtifacts()
     private var artifactArchive: BNWorkspace?
     private var chats: [BNChat]
@@ -1200,6 +1201,28 @@ actor FixtureWorld {
         return details
     }
 
+    func projectMerges(_ target: BNReadProjectMerges) -> BNProjectMerges? {
+        guard let project = base.projects.first(where: { $0.projectID == target.projectID }),
+              project.createdMs == target.projectCreatedMs, ProjectMergeReport.repository(project.originURL) == target.repo,
+              let owner = base.organizations.first(where: { $0.organizationID == project.organizationID }),
+              owner.organizationID == target.organizationID, owner.createdMs == target.organizationCreatedMs,
+              owner.gitLoginID == target.gitLoginID else { return nil }
+        var report = BNProjectMerges()
+        report.target = target
+        if target.repo == "bastion-sample/bastion" {
+            var row = BNProjectMerge()
+            row.number = 1
+            row.mergedAt = ISO8601DateFormatter().string(from: Date(timeIntervalSince1970: Double(target.fromMs) / 1000))
+            report.merges = [row]
+            if checkedMerges {
+                row.number = 2
+                report.merges.append(row)
+            }
+            checkedMerges = true
+        }
+        return report
+    }
+
     func mergeTarget() -> BNPullMergeTarget? {
         let id = PhoneShipSample.readyID
         guard let space = base.workspaces.first(where: { $0.workspaceID == id }), space.state == .ready,
@@ -1560,6 +1583,7 @@ enum FixtureContent {
         let split = ProcessInfo.processInfo.arguments.contains("--fixture-usage-split")
         let daily = ProcessInfo.processInfo.arguments.contains("--fixture-usage-daily")
         let turns = ProcessInfo.processInfo.arguments.contains("--fixture-agent-turns")
+        let merges = ProcessInfo.processInfo.arguments.contains("--fixture-project-merges")
         let resetDefault = ProcessInfo.processInfo.arguments.contains("--fixture-reset-default")
         if daily || turns || resetDefault { organization.createdMs = firstTurnMs }
         if waits || priority || split || daily || turns || resetDefault {
@@ -1575,6 +1599,16 @@ enum FixtureContent {
         }
         // The Ship sheet: a GitHub login, and a GitHub origin for the project (CONTRACTS-6.md 5.1).
         organization.gitLoginID = "login-fixture"
+        if merges {
+            var login = BNGitLogin()
+            login.gitLoginID = BastionID.make()
+            login.name = "Sample"
+            login.state = .loggedIn
+            snapshot.gitLogins = [login]
+            organization.organizationID = BastionID.make()
+            organization.createdMs = firstTurnMs
+            organization.gitLoginID = login.gitLoginID
+        }
         snapshot.organizations = [organization]
         var project = BNProject()
         project.projectID = habits || turns || FixtureChanges.historyEnabled ? BastionID.make() : "proj-fixture"
@@ -1597,7 +1631,11 @@ enum FixtureContent {
             other.organizationID = empty.organizationID
         }
         other.kind = .git
-        if FixtureTransport.receiptFixture {
+        if merges {
+            other.name = project.name
+            other.originURL = "https://github.com/studio/bastion.git"
+        }
+        if FixtureTransport.receiptFixture || merges {
             project.projectID = BastionID.make()
             other.projectID = BastionID.make()
             project.createdMs = firstTurnMs
@@ -2987,6 +3025,12 @@ actor FixtureTransport: Transport {
             guard let git = await world.git(refresh.workspaceID) else { return failed(command, .notFound, "The fixture host holds no such workspace.") }
             if git.state.hasPullRequest { reply.commandResult.pullRequest = git.state.pullRequest } else { reply.commandResult.done = BNDone() }
             return [.message(reply)] + (await gitTold(refresh.workspaceID))
+        case .readProjectMerges(let request) where ProcessInfo.processInfo.arguments.contains("--fixture-project-merges"):
+            guard let report = await world.projectMerges(request) else {
+                return failed(command, .failedPrecondition, "The project changed.")
+            }
+            reply.commandResult.projectMerges = report
+            return [.message(reply)]
         case .preparePullMerge(let request):
             guard let target = await world.mergeTarget(), request.workspaceID == target.workspaceID,
                   request.workspaceCreatedMs == target.workspaceCreatedMs, request.number == target.number else {

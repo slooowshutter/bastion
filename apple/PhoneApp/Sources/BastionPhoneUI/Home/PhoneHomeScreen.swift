@@ -288,6 +288,12 @@ struct PhoneHomeScreen: View {
                                     actions.measured($0)
                                 })
                                     .padding(.top, H.sectionTop)
+                                if phase == .active, let memoryModel {
+                                    if available {
+                                        PhoneBranchLinesMenu(home: values, model: memoryModel, now: now)
+                                    }
+                                    PhoneProjectMergesMenu(home: values, model: memoryModel, now: now)
+                                }
                             }
                             heading(actions.usageSource == nil ? "Recent activity" : "Last 24 hours")
                             let activity = PhoneActivity(home: values, now: now, clocks: clocks)
