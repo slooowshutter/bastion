@@ -140,10 +140,10 @@ final class DataSQLEditor: NSView, ObservableObject, NSTextViewDelegate, NSViewT
         }
     }
 
-    private func live(_ source: DataSQLSuggestion.Source) -> Connection? {
+    private func live(_ source: DataSQLSuggestion.Source, requireFocus: Bool = true) -> Connection? {
         guard available, explanation == nil, checking == nil, let model,
               model.gridID == formatPage, model.structureID == formatSource,
-              let textView, window?.firstResponder === textView, textView.isEditable,
+              let textView, !requireFocus || window?.firstResponder === textView, textView.isEditable,
               textView.selectedRanges.count == 1, model.sql.utf8.elementsEqual(textView.string.utf8),
               DataSQLSuggestion.Source(model, selection: textView.selectedRange()) == source
         else { return nil }
@@ -175,6 +175,46 @@ final class DataSQLEditor: NSView, ObservableObject, NSTextViewDelegate, NSViewT
         guard enabled != (workbench != nil) else { return }
         workbench = enabled ? UUID() : nil
         if enabled, let model { restrictAdvice(model) }
+    }
+
+    struct NameTarget {
+        let id = UUID()
+        let source: DataSQLSuggestion.Source
+        let sql: String
+        let visit: UUID
+        let controls: UUID
+        let text: ObjectIdentifier
+        let link: Connection
+        let generation: Int
+    }
+
+    // The filter can have the keyboard while a row is being inspected.
+    func nameTarget(_ source: DataSQLSuggestion.Source, table: DataWorkbenchSchema.Table, column: String?) async -> NameTarget? {
+        guard let sql = table.insertion(column: column, revision: source.schema),
+              let visit = workbench, let textView, history == nil,
+              let link = live(source, requireFocus: false) else { return nil }
+        let drawn = controls
+        guard let generation = await link.chatActionGeneration, !Task.isCancelled, controls == drawn,
+              workbench == visit, self.textView === textView, live(source, requireFocus: false) === link else { return nil }
+        return NameTarget(source: source, sql: sql, visit: visit, controls: drawn, text: ObjectIdentifier(textView),
+                          link: link, generation: generation)
+    }
+
+    func insertName(_ target: NameTarget, current: @MainActor () -> Bool) async {
+        let source = target.source
+        @MainActor func valid() -> Bool {
+            guard !Task.isCancelled, current(), target.controls == controls, target.visit == workbench,
+                  history == nil, let textView, target.text == ObjectIdentifier(textView),
+                  (window?.firstResponder as? NSTextView)?.hasMarkedText() != true,
+                  live(source, requireFocus: false) === target.link else { return false }
+            return true
+        }
+        guard valid(), await target.link.chatActionGeneration == target.generation, valid(), let textView,
+              let selection = Range(source.selection, in: textView.string),
+              textView.string.utf8.count - textView.string[selection].utf8.count + target.sql.utf8.count <= Limits.dataSqlMaxBytes,
+              code.takeKeyboard(), valid() else { return }
+        dismissAdvice()
+        insert(target.sql, replacing: source.selection, selection: source.selection, in: textView, action: "Insert SQL Name")
     }
 
     // Keep the keyboard and the displayed choices on exactly the same slice.
@@ -912,7 +952,8 @@ struct DataConsoleView: View {
 
     @ViewBuilder private func names(_ schema: DataWorkbenchSchema?) -> some View {
         if let schema, let visit = editor.workbench {
-            DataConsoleWorkbench(schema: schema) { [grid = model.gridID] in
+            let source = showingHistory ? nil : DataSQLSuggestion.Source(model, selection: selection)
+            DataConsoleWorkbench(schema: schema, editor: editor, source: source) { [grid = model.gridID] in
                 editor.model === model && editor.workbench == visit && model.gridID == grid
                     && model.structureID == schema.revision && DataWorkbenchSchema.current(model)
             }
