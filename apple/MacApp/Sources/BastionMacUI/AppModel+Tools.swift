@@ -174,7 +174,12 @@ extension AppModel {
     }
 
     private var visibleTools: ToolSource? {
-        guard host.shownDrawers.contains(.tools), let shown = chat.shown, let selected = work.selected,
+        host.shownDrawers.contains(.tools) ? selectedToolsSource : nil
+    }
+
+    /// The composer can offer to open the drawer without starting its read.
+    var selectedToolsSource: ToolSource? {
+        guard let shown = chat.shown, let selected = work.selected,
               selected.hostID == shown.hostID, selected.workspace.workspaceID == shown.workspaceID,
               let source = toolSource(shown), source.chatCreated > 0, source.workspaceCreated > 0,
               selected.workspace.createdMs == source.workspaceCreated,

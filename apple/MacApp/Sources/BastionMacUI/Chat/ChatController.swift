@@ -702,6 +702,7 @@ public final class ChatController {
         installHooks()
         // Part 28: another chat in front, or the pane gone, ends a dictation as ✓ does.
         defer { finishDictationOutOfFront() }
+        defer { refreshComposerTools() }
         syncModelCatalog()
         guard let selection = selection() else {
             shell.setHeaderCenter(nil, width: 0)
@@ -886,6 +887,54 @@ public final class ChatController {
             pane.setPage(nil)
         }
         updateStarters(slot, record: record, state: state)
+    }
+
+    private weak var toolsComposer: ComposerView?
+
+    /// Resolve ownership on a shell change or replay, never for each streamed text fragment.
+    private func refreshComposerTools() {
+        let slot = frontSlot
+        if toolsComposer !== slot?.pane.composer { toolsComposer?.setTools(nil) }
+        toolsComposer = slot?.pane.composer
+        guard let slot else { return }
+        slot.pane.composer.setTools(composerTools(in: slot)) { [weak self, weak slot] target in
+            guard let self, let slot else { return }
+            self.openTools(target, in: slot)
+        }
+    }
+
+    struct ComposerTools: Equatable {
+        let source: AppModel.ToolSource
+        let visit: UUID
+        let choice: UUID?
+    }
+
+    private func composerTools(in slot: ChatPaneSlot) -> ComposerTools? {
+        let chat = slot.chat
+        guard frontSlot === slot, shown == chat, !isBehind(ofChat: chat.chatID, onHost: chat.hostID),
+              let app = fileReview?.feedApp, app.chat === self,
+              let source = app.selectedToolsSource, source.shown == chat, source.workspaceState == .ready,
+              source.projectCreated > 0, source.organizationCreated > 0,
+              let place = app.work.selected, place.workspace.archivedMs == 0,
+              let project = place.project, !project.chief, project.createdMs == source.projectCreated,
+              project.projectID.utf8.elementsEqual(source.projectID.utf8),
+              movedReason(of: chat) == nil else { return nil }
+        return ComposerTools(source: source, visit: slot.approvalVisit, choice: chatChoices[chat.workspaceID])
+    }
+
+    private func openTools(_ drawn: ComposerTools, in slot: ChatPaneSlot) {
+        guard !frontIsStale, !rendering, target() == slot.chat, shell.frontChats.contains(slot.chat.chatID),
+              composerTools(in: slot) == drawn, let app = fileReview?.feedApp, !app.anySheetOpen(),
+              let dock = app.host as? DockAppHost, dock.controller.chat === self, dock.controller.review === fileReview,
+              let window = dock.window, slot.pane.window === window, window.attachedSheet == nil,
+              !slot.pane.isHiddenOrHasHiddenAncestor, !slot.pane.visibleRect.isEmpty,
+              !dock.controller.root.hasSheet, !dock.controller.home.isOn, !dock.controller.chief.isOn,
+              !dock.controller.palette.isOpen, NSApp.modalWindow == nil else { return }
+        dock.reviewHost.show(.tools)
+        // A closed Tools tab may just have joined a group behind a maximized chat.
+        if !dock.shownDrawers.contains(.tools) {
+            dock.controller.dock.setGroup(holding: DockReviewHost.panelID(.tools), visible: true)
+        }
     }
 
     private func starterChoices(_ slot: ChatPaneSlot, record: BNChat, state: ChatState) -> [ChatStarter] {
@@ -1141,6 +1190,7 @@ public final class ChatController {
             // chat draws once at the end of a replay.
             if behind, let slot = slots[id], slot.chat.hostID == hostID { slot.forgetDataChips() }
             noteCatchingUp(id, behind, from: hostID)
+            if behind, shown?.chatID == id, shown?.hostID == hostID { toolsComposer?.setTools(nil) }
             return
         case .reset(let id, _), .event(let id, _):
             chatID = id
@@ -1165,6 +1215,7 @@ public final class ChatController {
             return paneChanged(slot, from: before)
         }
         if dotChanged { changed() }
+        else if case .reset = event, slot === frontSlot { refreshComposerTools() }
     }
 
     /// The history of a chat with a pane still replays: its stream is
