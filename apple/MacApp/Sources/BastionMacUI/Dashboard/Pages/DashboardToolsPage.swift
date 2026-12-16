@@ -27,7 +27,7 @@ enum DashboardToolsWords {
     static let leftOut =
         "Which command-line programs each Mac has installed is not something Bastion knows, so they are not listed. The tools above come from the lists that the chats' agents report."
     static let noSecret = "Names and addresses only. Never a token, a header or the value of a variable."
-    static let callsNote = "As far as Bastion knows: the calls of the chat in front. Open a chat to count its calls here."
+    static let callsNote = "Only finished calls loaded for the chat in front on this Mac. Times come from that Mac’s clock."
     /// What the list is, for the Mac whose agents run its commands.
     static func allowedNote(_ name: String) -> String {
         "Agents on \(name) run these on this Mac without asking, since an \u{201C}Always\u{201D}. Remove one on the Approvals page."
@@ -104,7 +104,7 @@ struct DashboardToolsAgent: Equatable, Identifiable {
 
     /// The agents of `host`, in the registry's order, each with what its chats' lists and calls say.
     static func make(_ host: WorkHost, statuses: [String: BNAgentStatus], lists: [DashboardToolsList], calls: [DashboardToolsCall]) -> [DashboardToolsAgent] {
-        let chats = Set(host.work.chats.map(\.chatID))
+        let local = calls.filter { $0.belongs(to: host) }
         return host.work.agents.map { agent in
             let mine = lists.filter { $0.agentID == agent.agentID }
             var seen = Set<String>()
@@ -114,7 +114,7 @@ struct DashboardToolsAgent: Equatable, Identifiable {
             return DashboardToolsAgent(
                 agentID: agent.agentID, name: DashboardToolsWords.agentName(agent), status: statuses[agent.agentID],
                 builtins: mine.contains { $0.tools.builtinKnown } ? builtins : nil, ownServers: own.map(PairSheetModel.shown),
-                calls: calls.filter { $0.agentID == agent.agentID && chats.contains($0.chatID) }.count)
+                calls: local.count { $0.agentID == agent.agentID })
         }
     }
 }
@@ -126,13 +126,27 @@ struct DashboardToolsUse: Equatable, Identifiable {
     let calls: Int
     let last: String
     let lastMs: UInt64
+    var workspace: String?
+
+    func detail(zone: TimeZone, locale: Locale) -> String {
+        var parts: [String] = []
+        if !last.isEmpty, last != name { parts.append(last) }
+        if let workspace { parts.append("In \(workspace)") }
+        if lastMs > 0 {
+            let date = Date(timeIntervalSince1970: Double(lastMs) / 1_000)
+            let format = Date.FormatStyle(date: .abbreviated, time: .shortened, locale: locale, timeZone: zone)
+            parts.append("Last recorded \(date.formatted(format))")
+        }
+        return parts.joined(separator: " · ")
+    }
 
     static func make(_ calls: [DashboardToolsCall]) -> [DashboardToolsUse] {
         let byName = Dictionary(grouping: calls) { PairSheetModel.shown($0.item.name.isEmpty ? "A tool" : $0.item.name) }
         return byName.map { name, calls in
             let last = calls.max { $0.atMs < $1.atMs }
             let title = last.map { $0.item.title.isEmpty ? $0.item.name : $0.item.title } ?? ""
-            return DashboardToolsUse(name: name, calls: calls.count, last: PairSheetModel.shown(title), lastMs: last?.atMs ?? 0)
+            return DashboardToolsUse(name: name, calls: calls.count, last: PairSheetModel.shown(title),
+                                     lastMs: last?.atMs ?? 0, workspace: last?.workspace)
         }
         .sorted { $0.calls != $1.calls ? $0.calls > $1.calls : $0.name < $1.name }
     }
@@ -181,7 +195,7 @@ private struct DashboardToolsBody: View {
         let hosts = source.hosts()
         let host = hosts.first { $0.chip.id == source.chosenHost } ?? hosts.first
         let lists = host.map { source.lists[$0.chip.id] ?? [] } ?? []
-        let calls = source.calls()
+        let calls = source.currentApp(model) ? source.calls() : []
         let agents = host.map { DashboardToolsAgent.make($0, statuses: source.statuses($0.chip.id), lists: lists, calls: calls) } ?? []
         let servers = host.map { DashboardToolsServer.make(servers: source.servers($0.chip.id), lists: lists) } ?? []
         GeometryReader { proxy in
@@ -213,7 +227,8 @@ private struct DashboardToolsBody: View {
                                     .onDisappear { source.hub?.show(nil) }
                             }
                         }
-                        let used = DashboardToolsUsed(uses: DashboardToolsUse.make(calls.filter { call in host.work.chats.contains { $0.chatID == call.chatID } }), look: look)
+                        let used = DashboardToolsUsed(uses: DashboardToolsUse.make(calls.filter { $0.belongs(to: host) }),
+                                                      look: look, zone: model.timeZone, locale: model.locale)
                         let allowed = DashboardToolsAllowed(host: host, look: look, source: source)
                         // The agents with what they did beside them; the servers' table on the whole column, as the
                         // web's MCP part.
@@ -416,7 +431,7 @@ private struct DashboardToolsAgentCard: View {
                 }
             }
             .frame(maxHeight: .infinity, alignment: .top)
-            Text(agent.calls == 0 ? "No tool call known yet" : "\(DashboardToolsWords.count(agent.calls, "tool call")) known")
+            Text(agent.calls == 0 ? "No tool calls loaded" : "\(DashboardToolsWords.count(agent.calls, "tool call")) in the loaded chat")
                 .font(look.ui(DashboardMetrics.badgeFont)).foregroundStyle(look.muted)
                 .padding(.top, 2)
         }
@@ -745,29 +760,34 @@ struct DashboardToolsServerRow: View {
 private struct DashboardToolsUsed: View {
     let uses: [DashboardToolsUse]
     let look: DashboardLook
+    let zone: TimeZone
+    let locale: Locale
 
     var body: some View {
         VStack(alignment: .leading, spacing: 10) {
             HStack(alignment: .firstTextBaseline) {
-                Text("What the tools were used for").font(look.ui(DashboardMetrics.bodyFont, .medium)).foregroundStyle(look.strong)
+                Text("Tool calls in the loaded chat").font(look.ui(DashboardMetrics.bodyFont, .medium)).foregroundStyle(look.strong)
                 Spacer(minLength: 8)
                 Text(uses.isEmpty ? "" : DashboardToolsWords.count(uses.reduce(0) { $0 + $1.calls }, "call")).font(look.ui(DashboardMetrics.smallFont)).foregroundStyle(look.soft)
             }
             if uses.isEmpty {
-                Text("No tool call known on this Mac yet.").font(look.ui(DashboardMetrics.bodyFont)).foregroundStyle(look.soft)
+                Text("No finished calls loaded. Open a chat on this Mac to see its calls.").font(look.ui(DashboardMetrics.bodyFont)).foregroundStyle(look.soft)
             } else {
                 VStack(spacing: 0) {
                     ForEach(uses.prefix(8)) { use in
                         HStack(alignment: .firstTextBaseline, spacing: 10) {
                             VStack(alignment: .leading, spacing: 1) {
                                 Text(use.name).font(look.mono(DashboardMetrics.smallFont)).foregroundStyle(look.ink).lineLimit(1)
-                                if !use.last.isEmpty, use.last != use.name {
-                                    Text(use.last).font(look.ui(DashboardMetrics.smallFont)).foregroundStyle(look.soft).lineLimit(1).truncationMode(.tail)
+                                let detail = use.detail(zone: zone, locale: locale)
+                                if !detail.isEmpty {
+                                    Text(verbatim: detail).font(look.ui(DashboardMetrics.smallFont)).foregroundStyle(look.soft)
+                                        .fixedSize(horizontal: false, vertical: true)
                                 }
                             }
                             .frame(maxWidth: .infinity, alignment: .leading)
                             Text("\(use.calls)×").font(look.ui(DashboardMetrics.smallFont)).monospacedDigit().foregroundStyle(look.ink)
                         }
+                        .accessibilityElement(children: .combine)
                         .padding(.vertical, 6)
                     }
                 }

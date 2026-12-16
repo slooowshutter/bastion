@@ -34,6 +34,14 @@ struct DashboardToolsCall: Equatable {
     let agentID: String
     let item: BNItem
     let atMs: UInt64
+    var hostID: String?
+    var workspace: String?
+
+    func belongs(to host: WorkHost) -> Bool {
+        if let hostID { return hostID.utf8.elementsEqual(host.chip.id.utf8) }
+        // Injected samples predate host-scoped calls.
+        return host.work.chats.contains { $0.chatID == chatID && $0.agent == agentID }
+    }
 }
 
 /// Where the Tools page reads and what its links open: the app's controllers, a test's, or the fixture's sample.
@@ -161,9 +169,9 @@ final class DashboardToolsSource: ObservableObject {
                 return app.serversModel(onHost: hostID).servers
             },
             allowed: { [weak app] hostID in DashboardToolsAllowedList.of(app?.alwaysAllow, hostID: hostID) },
-            calls: { [weak chat, weak work] in
-                guard let chat, let shown = chat.shown?.chatID else { return [] }
-                return calls(of: chat.state, chatID: shown, agent: work?.hosts().flatMap(\.work.chats).first { $0.chatID == shown }?.agent ?? "")
+            calls: { [weak app] in
+                guard let app else { return [] }
+                return loadedCalls(app)
             },
             readTools: { [weak work] hostID, chatID in
                 guard let connection = work?.connection(hostID) else { return nil }
@@ -175,15 +183,100 @@ final class DashboardToolsSource: ObservableObject {
             isReady: { [weak chat] hostID in chat?.isReady(hostID) == true })
         source.hub = DashboardHub(app: app, source: source)
         source.setup = DashboardSetupChecks(app, source: source)
-        // Work survives a reconnect until this connection's first host snapshot.
-        source.hasCurrentWork = { [weak app] id in
-            guard let app, let target = LiveMachineTarget.resolve(id, in: app), !target.welcome.isEmpty,
-                  let generation = app.dashboardGeneration(id), let host = app.hosts[id],
-                  host.toolSnapshotGeneration == generation, host.state.epoch != nil else { return false }
-            return app.hosts.values.count(where: { $0.welcomeHostID == target.welcome }) == 1
+        source.hasCurrentWork = { [weak app] id in currentHost(id, in: app) != nil }
+        app.followChanges { [weak source] in
+            source?.refreshChecks()
+            // A disconnect or pane handoff can leave every dashboard count unchanged.
+            source?.objectWillChange.send()
         }
-        app.followChanges { [weak source] in source?.refreshChecks() }
         return source
+    }
+
+    // Work survives a reconnect until this connection's first host snapshot.
+    private static func currentHost(_ id: String, in app: AppModel?) -> AppModel.Host? {
+        guard let app, let target = LiveMachineTarget.resolve(id, in: app), !target.welcome.isEmpty,
+              let generation = app.dashboardGeneration(id), let host = app.hosts[id],
+              host.toolSnapshotGeneration == generation, host.state.epoch != nil,
+              app.hosts.values.count(where: { $0.welcomeHostID == target.welcome }) == 1 else { return nil }
+        return host
+    }
+
+    private static func loadedCalls(_ app: AppModel) -> [DashboardToolsCall] {
+        let chat = app.chat
+        guard let shown = chat.shown else { return [] }
+        let key = ChatKey(hostID: shown.hostID, chatID: shown.chatID)
+        guard let host = currentHost(shown.hostID, in: app), BastionID.isValid(host.welcomeHostID),
+              BastionID.isValid(shown.workspaceID), BastionID.isValid(shown.chatID),
+              let selected = app.work.selected, selected.hostID.utf8.elementsEqual(shown.hostID.utf8),
+              selected.workspace.workspaceID.utf8.elementsEqual(shown.workspaceID.utf8),
+              !chat.isBehind(ofChat: shown.chatID, onHost: shown.hostID), chat.sampleState(shown.chatID) == nil,
+              !chat.follows.failed.contains(key), chat.follows.chats[key] == nil,
+              let slot = chat.slots[shown.chatID], slot.chat == shown, let watch = slot.model,
+              watch.holdsCurrentTranscript(on: host.connection) else { return [] }
+        let state = watch.state
+        // Validate uniqueness on this Mac. A different Mac can legitimately have the same chat ID.
+        let machines = app.work.hosts().filter { $0.chip.id == shown.hostID }
+        guard machines.count == 1, let machine = machines.first,
+              let target = DashboardAgentTarget.targets(machines, chat: chat, fixture: false)[shown.chatID],
+              target.shown == shown, target.matches(state.chat), target.projectCreated > 0,
+              target.projectCreated <= target.workspaceCreated, target.project.projectID == selected.workspace.projectID,
+              target.workspaceCreated == selected.workspace.createdMs, target.chatCreated >= target.workspaceCreated,
+              !selected.workspace.hasError, selected.workspace.moveID.isEmpty, selected.workspace.movedToHostID.isEmpty, selected.workspace.movedMs == 0,
+              let record = machine.work.chats.first(where: { $0.chatID == shown.chatID }),
+              record.chatID.utf8.elementsEqual(shown.chatID.utf8), record.workspaceID.utf8.elementsEqual(shown.workspaceID.utf8),
+              record.nativeSessionID.utf8.elementsEqual(state.chat.nativeSessionID.utf8),
+              record.parentChatID.utf8.elementsEqual(state.chat.parentChatID.utf8),
+              !record.agent.isEmpty, machine.work.agents.count(where: { $0.agentID == record.agent }) == 1,
+              state.lastSeq > 0, state.lastSeq >= record.lastSeq, state.lastSeq >= state.chat.lastSeq else { return [] }
+        let label = [selected.workspace.title, selected.workspace.name].compactMap(OrganizationAccounts.display).first {
+            !$0.contains("@") && !ToolCallText.sensitive($0) && !BastionID.isValid($0)
+        }
+        return summaries(in: state, hostID: shown.hostID, workspace: label)
+    }
+
+    /// Agent titles can be commands or file paths. Only pass fixed categories and verified
+    /// hub names to this page, without parsing arguments or rendering the chat's prose.
+    static func summaries(in state: ChatState, hostID: String, workspace: String?) -> [DashboardToolsCall] {
+        let waiting = Set(state.approvals.map(\.itemID))
+        var metadata = ChatState()
+        metadata.entries = state.entries.compactMap { entry in
+            guard case .item(let item) = entry.body, item.kind == .toolCall, !item.redacted, !item.synthetic,
+                  !entry.isStreaming, !entry.turnID.isEmpty, !waiting.contains(entry.id),
+                  item.status == .completed || item.status == .failed else { return nil }
+            var safe = BNItem()
+            safe.itemID = item.itemID
+            safe.kind = .toolCall
+            safe.status = item.status
+            safe.toolKind = item.toolKind
+            switch item.toolKind {
+            case .read: safe.title = "File read"
+            case .edit: safe.title = "File edit"
+            case .search: safe.title = "Search"
+            case .execute: safe.title = "Command"
+            case .fetch: safe.title = "Web request"
+            case .agent: safe.title = "Agent request"
+            case .question: safe.title = "Question"
+            case .planExit: safe.title = "Plan review"
+            case .mcp:
+                safe.title = "MCP tool"
+                if !item.inputCut, !item.outputCut, !item.textCut, item.inputJson != #"{"cut":true}"# {
+                    safe.name = item.name
+                }
+            case .other: safe.title = "Other tool"
+            default: return nil
+            }
+            return ChatEntry(id: entry.id, turnID: entry.turnID, tsMs: entry.tsMs, body: .item(safe))
+        }
+        let rows = ChatRows.make(metadata, timeZone: .current, locale: .current)
+        // Observe the original transcript so hidden rows still invalidate duplicate IDs.
+        return LoadedToolCall.history(in: state, rows: rows).map { call in
+            var summary = BNItem()
+            summary.kind = .toolCall
+            summary.name = call.line.hubCall.map { "\($0.server) · \($0.tool)" } ?? call.line.name
+            let valid = call.when >= state.chat.createdMs && call.when <= UInt64(Date.distantFuture.timeIntervalSince1970 * 1_000)
+            return DashboardToolsCall(chatID: state.chat.chatID, agentID: state.chat.agent, item: summary,
+                                      atMs: valid ? call.when : 0, hostID: hostID, workspace: workspace)
+        }
     }
 
     func watchChecks(_ active: Bool) {
