@@ -39,6 +39,7 @@ final class RedisBrowserModel: ObservableObject {
     private var bytes = 0
     private var cursors = Set<UInt64>()
     private var cursor: UInt64?
+    private var noNewKeys = false
     private var halted: String?
     private(set) var databaseSize: UInt64?
     private(set) var detail: BNRedisKey?
@@ -72,6 +73,7 @@ final class RedisBrowserModel: ObservableObject {
     var busy: Bool { reading != nil }
     var canRun: Bool { !closed && !showingServer && !busy && selected != nil && errorForFilter == nil }
     var canNext: Bool { canRun && halted == nil && (cursor ?? 0) != 0 }
+    var oversizedCount: Int { keys.count { $0.count > Limits.dataCellMaxBytes } }
     var measureCount: Int {
         // Resolving the current window here can re-enter SwiftUI layout.
         // measure(revision:) verifies the active visit again before starting any read.
@@ -116,10 +118,19 @@ final class RedisBrowserModel: ObservableObject {
         guard selected != nil else {
             return sources.isEmpty ? "No Redis sources found." : "Choose a Redis source."
         }
-        guard cursor != nil else { return "No keys read yet." }
-        let count = keys.count == 1 ? "1 unique key" : "\(keys.count.formatted()) unique keys"
-        let size = databaseSize.map { " · About \($0.formatted()) in the database" } ?? ""
-        let status = halted ?? (cursor == 0 ? "Scan complete." : "More batches available.")
+        guard let cursor else { return halted ?? "No keys read yet." }
+        let filtered = !kind.isEmpty || match != "*"
+        let count: String
+        if keys.isEmpty && cursor == 0 {
+            count = filtered ? "No matching keys" : "No keys returned"
+        } else if filtered {
+            count = keys.count == 1 ? "1 unique match" : "\(keys.count.formatted()) unique matches"
+        } else {
+            count = keys.count == 1 ? "1 unique key" : "\(keys.count.formatted()) unique keys"
+        }
+        let size = databaseSize.map { " · Database estimate \($0.formatted())" } ?? ""
+        let more = noNewKeys ? "No new keys in this batch. More batches available." : "More batches available."
+        let status = halted ?? (cursor == 0 ? "Scan complete." : more)
         return count + size + " · " + status + (measurementHalt.map { " " + $0 } ?? "")
     }
 
@@ -167,6 +178,7 @@ final class RedisBrowserModel: ObservableObject {
         serverReadAt = nil
         clearDetail()
         cursor = nil
+        noNewKeys = false
         cursors.removeAll()
         firstSeen.removeAll()
         missingKeys.removeAll()
@@ -306,6 +318,7 @@ final class RedisBrowserModel: ObservableObject {
         let received = Date()
         for key in fresh { firstSeen[key] = received }
         keys.append(contentsOf: fresh)
+        noNewKeys = fresh.isEmpty
         bytes = total
         cursors.insert(start)
         cursor = batch.nextCursor
@@ -388,6 +401,16 @@ final class RedisBrowserModel: ObservableObject {
         serverReadAt = nil
         error = errorForFilter
         self.revision = UUID()
+    }
+
+    func returnToMeasurements(for source: BNRedisSource, revision: UUID) async -> Bool {
+        guard accepts(revision), showingServer, !busy, selected == source, !measurements.isEmpty,
+              let generation else { return false }
+        let ready = await connection.chatActionGeneration
+        guard accepts(revision), showingServer, !Task.isCancelled else { return false }
+        guard ready == generation else { retire(); return false }
+        closeServer(revision: revision)
+        return true
     }
 
     func open(_ key: Data, revision: UUID) {

@@ -3,6 +3,7 @@ import SwiftUI
 
 struct RedisServerView: View {
     @ObservedObject var model: RedisBrowserModel
+    @Binding var showingMemory: Bool
 
     var body: some View {
         let revision = model.revision
@@ -31,6 +32,12 @@ struct RedisServerView: View {
                         .font(DataLook.mono()).fixedSize(horizontal: false, vertical: true)
                         .accessibilityIdentifier("data.redis.server.target")
                 }
+                Text("This browser only sends read commands to Redis.")
+                    .foregroundStyle(DataLook.soft).fixedSize(horizontal: false, vertical: true)
+                    .accessibilityIdentifier("data.redis.server.policy")
+                if !model.busy {
+                    measuredKeys(source, revision: revision)
+                }
             }
             Divider()
             if model.busy {
@@ -41,7 +48,7 @@ struct RedisServerView: View {
                     .accessibilityIdentifier("data.redis.server.error")
             } else if let facts = model.serverFacts, let at = model.serverReadAt,
                       let source = model.selected, facts.target.sourceID.utf8.elementsEqual(source.sourceID.utf8) {
-                Text("Snapshot from \(at.formatted(date: .abbreviated, time: .standard))")
+                Text("Whole server · Snapshot from \(at.formatted(date: .abbreviated, time: .standard))")
                     .foregroundStyle(DataLook.soft)
                     .accessibilityIdentifier("data.redis.server.status")
                 ScrollView {
@@ -57,6 +64,43 @@ struct RedisServerView: View {
         .padding(12)
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
         .font(DataLook.ui()).foregroundStyle(DataLook.text)
+    }
+
+    private func measuredKeys(_ source: BNRedisSource, revision: UUID) -> some View {
+        VStack(alignment: .leading, spacing: 6) {
+            Text("Loaded keys in db\(source.database)").font(DataLook.ui(14, .semibold))
+                .accessibilityAddTraits(.isHeader)
+            if model.measurements.isEmpty {
+                Text(verbatim: measurementHelp)
+                    .foregroundStyle(DataLook.soft).fixedSize(horizontal: false, vertical: true)
+                    .accessibilityIdentifier("data.redis.server.measureHelp")
+            } else {
+                Text(verbatim: RedisMemorySummary(model.measurements).coverage)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .accessibilityIdentifier("data.redis.server.measured")
+                Button("View measured memory") {
+                    Task {
+                        if await model.returnToMeasurements(for: source, revision: revision) {
+                            showingMemory = true
+                        }
+                    }
+                }
+                .accessibilityIdentifier("data.redis.server.viewMemory")
+            }
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .padding(10)
+        .background(DataLook.wash, in: RoundedRectangle(cornerRadius: 8))
+    }
+
+    private var measurementHelp: String {
+        if model.keys.isEmpty {
+            return "Back in Keys, choose Run to load a batch, then Measure to compare sizes."
+        }
+        if model.keys.count == model.oversizedCount {
+            return "All loaded key names are too long to measure. Try a different filter in Keys."
+        }
+        return "Back in Keys, choose Measure to compare the loaded keys. Run starts a new scan."
     }
 }
 

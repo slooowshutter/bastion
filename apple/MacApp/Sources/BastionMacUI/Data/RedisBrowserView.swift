@@ -33,7 +33,7 @@ struct RedisBrowserView: View {
             .padding(.horizontal, 12).padding(.vertical, 6)
             Divider()
             if model.showingServer {
-                RedisServerView(model: model)
+                RedisServerView(model: model, showingMemory: $showingMemory)
             } else if let key = model.detail, let readAt = model.detailReadAt {
                 Button {
                     model.closeDetail(revision: revision)
@@ -79,7 +79,7 @@ struct RedisBrowserView: View {
                     if !model.keys.isEmpty {
                         HStack(spacing: 8) {
                             RedisMeasurementView(count: model.measureCount, measured: model.measurements.count,
-                                                 loaded: model.keys.count) {
+                                                 loaded: model.keys.count, oversized: model.oversizedCount) {
                                 model.measure(revision: revision)
                             }
                             Spacer(minLength: 0)
@@ -109,7 +109,8 @@ struct RedisBrowserView: View {
                 Divider()
                 if model.keys.isEmpty {
                     if model.selected != nil && !model.busy {
-                        Text("Run reads one batch. Each additional batch contacts Redis again.")
+                        Text(model.canNext ? "Choose Next batch to continue this scan." :
+                                "Run reads one batch. Each additional batch contacts Redis again.")
                             .foregroundStyle(DataLook.soft).padding(12)
                     }
                 } else if showingMemory && !model.measurements.isEmpty {
@@ -117,6 +118,7 @@ struct RedisBrowserView: View {
                         guard showingMemory, model.measurements[key]?.hasMemoryBytes == true else { return }
                         model.open(key, revision: revision)
                     }
+                    .id(model.selected?.sourceID)
                 } else {
                     keys(revision)
                 }
