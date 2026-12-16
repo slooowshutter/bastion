@@ -61,6 +61,7 @@ use bastion_protocol::pb::prompt_block::Block as PromptBlock;
 use bastion_store::ProjectRow;
 use serde_json::Value;
 
+use super::project_prompt::StartInstructions;
 use super::start::{AGENTS_TOO_LARGE, ToolStart};
 use super::{Chat, Failed, IMAGE_TYPES, Picture, Program, Recorded, State, approval_note, hub_tool};
 use crate::agent_check::{chat_env, engine_env};
@@ -120,6 +121,8 @@ impl AcpState {
 struct AcpRun {
     generation: u64,
     conversation: Conversation,
+    // Plain ACP delivers the instruction on its first prompt, only for a fresh session.
+    with_project: Option<String>,
     /// The project's own config was allowed for this start: its digest is
     /// taken again when the session is up (5.10 rule 7).
     allowed: bool,
@@ -146,7 +149,7 @@ pub(crate) struct AcpPrep {
     /// The sub-agents were too large for the variable of OpenCode, so they
     /// are off in this chat (CONTRACTS-4.md 12.4): the notice of 12.3.
     subagents_cut: bool,
-    instruction: String,
+    instruction: StartInstructions,
 }
 
 /// The start instruction of an OpenCode chat (section 15), mode 0600. A
@@ -370,8 +373,13 @@ impl Engine {
                 .collect();
             chat_env(&engine, agent, &home, "a", &place, &extra)
         };
-        // CONTRACTS-30.md 4.3 rule 1: Chief's prompt for a thread.
-        let instruction = self.instruction_of(&project, &workspace, super::family_of(agent));
+        let mut instruction = self
+            .store_blocking({
+                let (project, workspace, family) = (project.clone(), workspace.clone(), super::family_of(agent));
+                move |engine| engine.start_instructions(&project, &workspace, family)
+            })
+            .await
+            .map_err(Failed::retry)?;
         // CONTRACTS-4.md 10.5 and 10.6: the built-in tools that are off for
         // the chat (OpenCode), and the digest of what the tools give it.
         let facts = self
@@ -395,7 +403,7 @@ impl Engine {
                 subagents_cut = config.subagents_cut;
                 let content = config.content;
                 tokio::task::spawn_blocking({
-                    let (file, instruction) = (file.clone(), instruction.clone());
+                    let (file, instruction) = (file.clone(), std::mem::take(&mut instruction).live());
                     move || write_instruction(&file, &instruction)
                 })
                 .await
@@ -425,7 +433,7 @@ impl Engine {
             allowed,
             subagents_cut,
             // 15.2: OpenCode has it in its file; 15.3: a plain agent in a block.
-            instruction: if opencode { String::new() } else { instruction },
+            instruction,
         })
     }
 
@@ -486,7 +494,7 @@ impl Engine {
             model: st.row.model.clone(),
             effort: st.row.effort.clone(),
             models_only,
-            instruction,
+            instruction: instruction.base,
         };
         let mut conversation = Conversation::new(
             setup,
@@ -500,6 +508,7 @@ impl Engine {
         st.acp.run = Some(AcpRun {
             generation,
             conversation,
+            with_project: instruction.with_project,
             allowed,
             armed: None,
             changing: false,
@@ -1002,7 +1011,10 @@ impl Engine {
             .run
             .as_mut()
             .ok_or_else(|| EngineError::internal("the ACP conversation", "it has no process"))?;
-        let outgoing = run.conversation.prompt(&line, (!held.is_empty()).then_some(&record[..]))?;
+        let outgoing =
+            run.conversation
+                .prompt_with_project(&line, (!held.is_empty()).then_some(&record[..]), run.with_project.as_deref())?;
+        run.with_project = None;
         self.send_line(chat, st, &outgoing.line, outgoing.record.as_deref()).await?;
         let model = st.row.model.clone();
         if let Some(process_run) = st.run.as_mut() {

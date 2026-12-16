@@ -13,6 +13,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             "bastion.v1.McpHeaderValue",
             "bastion.v1.McpHeaderTarget",
             "bastion.v1.RunWorkspaceCommand",
+            "bastion.v1.ProjectPrompt",
+            "bastion.v1.SetProjectPrompt",
             "bastion.v1.SetVaultKey",
             "bastion.v1.ChangeVaultPool",
             "bastion.v1.CheckedVaultEdit",

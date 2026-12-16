@@ -1116,6 +1116,9 @@ impl Engine {
         match body {
             // An agent on the host speaks as `cli`.
             _ if cli && rule.app_only => refused("Use the app."),
+            Body::ReadProjectPrompt(_) | Body::SetProjectPrompt(_) if !approver => {
+                refused("Manage project instructions from Bastion on a Mac.")
+            }
             Body::RunWorkspaceCommand(_) if !approver => refused("Run a workspace command from Bastion on a Mac."),
             Body::McpHeaderKeys(_) if !caller.local || !approver => refused("Manage header keys on the Mac that runs this server."),
             Body::CheckedChatAction(_) if self.touches_chief(body)? => refused("Open Chief to manage this chat."),
@@ -1475,6 +1478,11 @@ impl Engine {
                 .await
                 .map(Outcome::HabitActivity),
             Body::ChangeHabit(change) => self.store_blocking(move |engine| engine.change_habit(change)).await.map(done),
+            Body::ReadProjectPrompt(target) => self
+                .store_blocking(move |engine| engine.read_project_prompt(target))
+                .await
+                .map(Outcome::ProjectPrompt),
+            Body::SetProjectPrompt(change) => self.store_blocking(move |engine| engine.set_project_prompt(change)).await.map(done),
             Body::ListOwnerMemories(_) => self.store_blocking(Engine::list_owner_memories).await.map(Outcome::OwnerMemories),
             Body::ChangeOwnerMemory(change) => self
                 .store_blocking(move |engine| engine.change_owner_memory(change))
@@ -2214,6 +2222,7 @@ impl Engine {
                 | Body::ReadRecentTools(_)
                 | Body::ReadRecentTurns(_)
                 | Body::ReadProjectMerges(_)
+                | Body::ReadProjectPrompt(_)
                 | Body::ReadChatPreview(_)
                 | Body::ReadWorkspaceArtifact(_)
                 | Body::PreparePullMerge(_)

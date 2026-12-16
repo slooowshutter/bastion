@@ -773,6 +773,8 @@ message Command {
     ReadRecentTurns read_recent_turns = 388;
     ReadProjectMerges read_project_merges = 389;
     RunWorkspaceCommand run_workspace_command = 390;
+    ReadProjectPrompt read_project_prompt = 391;
+    SetProjectPrompt set_project_prompt = 392;
   }
 }
 
@@ -974,6 +976,7 @@ message CommandResult {
     PullMergeTarget pull_merge_target = 241;
     RecentTurns recent_turns = 242;
     ProjectMerges project_merges = 243;
+    ProjectPrompt project_prompt = 244;
   }
 }
 
@@ -6843,4 +6846,25 @@ message RunWorkspaceCommand {
   uint32 port = 6;
   string command = 7;
   string git_login_id = 8;
+}
+
+// CONTRACTS-project-prompt.md. Private owner instructions at agent start.
+message ReadProjectPrompt {
+  string project_id = 1;
+  uint64 project_created_ms = 2;
+  string organization_id = 3;
+  uint64 organization_created_ms = 4;
+  bytes origin_sha256 = 5;
+}
+
+message ProjectPrompt {
+  ReadProjectPrompt target = 1;
+  string revision = 2;
+  string text = 3;
+}
+
+message SetProjectPrompt {
+  ReadProjectPrompt target = 1;
+  string expected_revision = 2;
+  string text = 3;
 }

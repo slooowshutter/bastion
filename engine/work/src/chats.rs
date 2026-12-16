@@ -39,6 +39,7 @@ mod models;
 mod nested;
 mod probe;
 mod project_config;
+mod project_prompt;
 mod read;
 mod recent_tools;
 mod recent_turns;
@@ -1800,8 +1801,8 @@ impl Engine {
 
     // -------------------------------------------------------- the process
 
-    fn agent_spec(&self, st: &State, tools: &start::ToolStart, program: String) -> Result<Spec, EngineError> {
-        let workspace = self.workspace(&st.row.workspace_id)?;
+    fn agent_spec(&self, row: &ChatRow, tools: &start::ToolStart, program: String) -> Result<Spec, EngineError> {
+        let workspace = self.workspace(&row.workspace_id)?;
         // No process starts in a workspace that is archived, or on its way
         // there or back (CONTRACTS-6.md section 2): it has no folder.
         self.not_archived(&workspace)?;
@@ -1824,15 +1825,14 @@ impl Engine {
             program: vec![program],
             cwd: workspace_folder(self.paths(), &project, &workspace),
             env,
-            config_dir: config_dir(&self.inner.options.home, &st.row.account),
-            model: st.row.model.clone(),
-            effort: st.row.effort.clone(),
-            // Part 30 (CONTRACTS-30.md 4.3 rule 1): Chief's prompt for a thread.
-            system_append: self.instruction_of(&project, &workspace, Some(Family::Claude)),
-            mcp_config: hub::mcp_config(&hub_tool(), self.paths().root(), &st.row.chat_id),
+            config_dir: config_dir(&self.inner.options.home, &row.account),
+            model: row.model.clone(),
+            effort: row.effort.clone(),
+            system_append: self.start_instructions(&project, &workspace, Some(Family::Claude))?.live(),
+            mcp_config: hub::mcp_config(&hub_tool(), self.paths().root(), &row.chat_id),
             allowed_tools: hub::allowed_tools(),
             thread_flags,
-            resume: st.row.native_session_id.clone(),
+            resume: row.native_session_id.clone(),
             disallowed_tools: tools.disallowed.clone(),
             agents_json: tools.agents_json.clone(),
             // Made by `start_claude` right before the spawn.
@@ -2080,7 +2080,11 @@ impl Engine {
         let ClaudePrep { agent, below } = prep;
         let tools = self.tool_start(&st.row).await.map_err(Failed::retry)?;
         let program = entry_program(self.paths(), &agent).map_err(|error| claude_failed(error, true))?;
-        let mut spec = self.agent_spec(st, &tools, program).map_err(Failed::retry)?;
+        let row = st.row.clone();
+        let (mut spec, tools) = self
+            .store_blocking(move |engine| Ok((engine.agent_spec(&row, &tools, program)?, tools)))
+            .await
+            .map_err(Failed::retry)?;
         let checked = match &st.start {
             Some(start) => tracing::info_span!(parent: start.step_span(), "claude_checked"),
             None => tracing::Span::none(),
