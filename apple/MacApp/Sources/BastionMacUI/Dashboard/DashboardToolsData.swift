@@ -46,6 +46,7 @@ final class DashboardToolsSource: ObservableObject {
     var hasCurrentWork: @MainActor (String) -> Bool = { _ in false }
     @Published private(set) var checkMacs: [DashboardCheckMac] = []
     private var watchingChecks = false
+    private(set) var setup: DashboardSetupChecks?
     private(set) var hub: DashboardHub?
     private(set) var currentApp: @MainActor (DashboardModel) -> Bool = { _ in true }
     /// The host's MCP servers as its stream gives them; nil: a host the app does not know.
@@ -173,6 +174,7 @@ final class DashboardToolsSource: ObservableObject {
             openServers: { [weak app] hostID in app?.openServersSheet(onHost: hostID) },
             isReady: { [weak chat] hostID in chat?.isReady(hostID) == true })
         source.hub = DashboardHub(app: app, source: source)
+        source.setup = DashboardSetupChecks(app, source: source)
         // Work survives a reconnect until this connection's first host snapshot.
         source.hasCurrentWork = { [weak app] id in
             guard let app, let target = LiveMachineTarget.resolve(id, in: app), !target.welcome.isEmpty,
@@ -186,6 +188,7 @@ final class DashboardToolsSource: ObservableObject {
 
     func watchChecks(_ active: Bool) {
         watchingChecks = active
+        if !active { setup?.select(nil) }
         if active {
             refreshChecks()
         } else if !checkMacs.isEmpty {
@@ -198,6 +201,7 @@ final class DashboardToolsSource: ObservableObject {
         guard watchingChecks else { return }
         let current = DashboardCheckMac.connected(in: self)
         if current != checkMacs { checkMacs = current }
+        setup?.refresh()
     }
 
     /// The fixture's: its window's hosts and sample chats, and the sample of part 4 (the Tools drawer's list and

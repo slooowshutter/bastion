@@ -41,6 +41,9 @@ struct DashboardToolsComparison: View {
                     picker("Second Mac", first: false, pair: pair, options: macs)
                 }
                 report(left, right)
+                if let setup = source.setup, let model = source.hub?.owner {
+                    DashboardAgentSetupPlan(checks: setup, model: model, pair: pair, name: right.name)
+                }
             } else {
                 Text("Connect two Macs to compare their last reported agent checks.")
             }
@@ -63,7 +66,9 @@ struct DashboardToolsComparison: View {
                 source.refreshChecks()
                 guard options == source.checkMacs, options.contains(where: { $0.id == id }),
                       DashboardCheckPair(options, previous: selected) == pair else { return }
-                selected = pair.selecting(id, first: first)
+                let next = pair.selecting(id, first: first)
+                source.setup?.select(next)
+                selected = next
             })
         return Picker(label, selection: selection) {
             ForEach(options) { mac in Text(verbatim: mac.name).tag(mac.id) }
