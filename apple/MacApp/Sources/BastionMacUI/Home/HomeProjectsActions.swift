@@ -133,6 +133,7 @@ struct HomeProjectActions: View {
                     Button("Cancel") { self.asking = nil }
                 }
             } else {
+                let organization = current.flatMap { HomeProjectOrganization(item, choice: $0, in: model) }
                 DashboardFlow(spacing: gap, lineSpacing: gap) {
                     if item.projectKind == .git {
                         Button(controller.creatingFromHome == item.id ? "Creating…" : "New workspace…") {
@@ -152,6 +153,18 @@ struct HomeProjectActions: View {
                         .help("Add a new project on \(item.project.machine)")
                         .accessibilityIdentifier("home.projects.add")
                     }
+                    if let organization {
+                        Button("Change organization…") {
+                            organization.open(selected: { visible && selected() })
+                        }
+                        .accessibilityIdentifier("home.projects.organization")
+                        .accessibilityHint("Opens the Organization setting for this project.")
+                    }
+                }
+                if organization != nil {
+                    Text("Workspaces stay with this project. Its organization determines the Git identity, GitHub login and account choices.")
+                        .fixedSize(horizontal: false, vertical: true)
+                        .foregroundStyle(Color(tokens.soft))
                 }
                 if item.projectKind == .folder {
                     Text("A folder has one workspace. Add a Git repository to create more.").foregroundStyle(Color(tokens.soft))
