@@ -76,31 +76,37 @@ extension AgentInventoryKeys {
         var names = Set<String>()
         var result: [BNAgentServer] = []
         for source in inventory.servers {
-            guard source.unknownFields.data.isEmpty, OrganizationAccounts.display(source.name) == source.name,
-                  names.insert(source.name.lowercased()).inserted, source.off == (source.status == "off")
-            else { return nil }
-            var server = BNAgentServer()
-            server.name = source.name
-            switch source.status {
-            case "connected", "needs_auth", "failed", "pending", "disabled", "off", "configured":
-                server.status = source.status
-            default: server.status = "unknown"
-            }
-            server.off = source.off
-            server.inBastion = source.inBastion
-            if server.status == "connected" { server.toolCount = source.toolCount }
-            if ["stdio", "http", "sse", "claudeai-proxy"].contains(source.transport) {
-                server.transport = source.transport
-                server.copyable = source.copyable && (source.transport == "stdio" || source.transport == "http")
-                if source.transport != "stdio", source.urlHost.utf8.count <= Limits.mcpUrlMaxBytes,
-                   OrganizationAccounts.display(source.urlHost) != nil,
-                   source.urlHost.wholeMatch(of: /[A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)*/) != nil {
-                    server.urlHost = source.urlHost
-                }
-            }
+            guard let server = Self.projectedServer(source), names.insert(server.name.lowercased()).inserted else { return nil }
             result.append(server)
         }
         return result
+    }
+
+    /// The switch can only use the same public fields as the row shown for review.
+    static func projectedServer(_ source: BNAgentServer) -> BNAgentServer? {
+        guard source.unknownFields.data.isEmpty, OrganizationAccounts.display(source.name) == source.name,
+              source.off == (source.status == "off")
+        else { return nil }
+        var server = BNAgentServer()
+        server.name = source.name
+        switch source.status {
+        case "connected", "needs_auth", "failed", "pending", "disabled", "off", "configured":
+            server.status = source.status
+        default: server.status = "unknown"
+        }
+        server.off = source.off
+        server.inBastion = source.inBastion
+        if server.status == "connected" { server.toolCount = source.toolCount }
+        if ["stdio", "http", "sse", "claudeai-proxy"].contains(source.transport) {
+            server.transport = source.transport
+            server.copyable = source.copyable && (source.transport == "stdio" || source.transport == "http")
+            if source.transport != "stdio", source.urlHost.utf8.count <= Limits.mcpUrlMaxBytes,
+               OrganizationAccounts.display(source.urlHost) != nil,
+               source.urlHost.wholeMatch(of: /[A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)*/) != nil {
+                server.urlHost = source.urlHost
+            }
+        }
+        return server
     }
 }
 

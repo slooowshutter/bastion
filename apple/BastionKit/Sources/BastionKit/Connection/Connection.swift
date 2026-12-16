@@ -816,6 +816,49 @@ public actor Connection {
         return history
     }
 
+    /// Instructions are private to the project and the current pairing.
+    public func readProjectPrompt(
+        _ target: ProjectPromptTarget, generation: Int, expectedHostID: String
+    ) async throws -> BNProjectPrompt {
+        let reply = try await projectPromptReply(.readProjectPrompt(target.request), generation, expectedHostID)
+        guard case .projectPrompt(let prompt) = reply, target.matches(prompt) else { throw Self.otherKind }
+        return prompt
+    }
+
+    /// Acknowledge only the checked write. Settings reads the new revision before showing success.
+    public func setProjectPrompt(
+        _ target: ProjectPromptTarget, replacing previous: BNProjectPrompt, text: String,
+        generation: Int, expectedHostID: String
+    ) async throws {
+        guard target.matches(previous), ProjectPromptTarget.accepts(text),
+              !previous.text.utf8.elementsEqual(text.utf8) else {
+            throw CommandError(code: .invalidArgument, message: "Review the project prompt before saving.")
+        }
+        let request = BNSetProjectPrompt.with {
+            $0.target = target.request
+            $0.expectedRevision = previous.revision
+            $0.text = text
+        }
+        let reply = try await projectPromptReply(.setProjectPrompt(request), generation, expectedHostID)
+        guard case .done(let done) = reply, done.unknownFields.data.isEmpty else { throw Self.otherKind }
+    }
+
+    private func projectPromptReply(
+        _ command: BNCommand.OneOf_Body, _ generation: Int, _ host: String
+    ) async throws -> BNCommandResult.OneOf_Result {
+        try Task.checkCancellation()
+        guard BastionID.isValid(host) else { throw ConnectionError.stopped }
+        try checkTarget(generation, host)
+        let reply = try await enqueue(command, id: BastionID.make(), boundTo: generation)
+        try Task.checkCancellation()
+        try checkTarget(generation, host)
+        guard reply.unknownFields.data.isEmpty, let result = reply.result else { throw Self.otherKind }
+        if case .error(let error) = result {
+            throw CommandError(code: error.code, message: "This Mac could not confirm the project prompt.")
+        }
+        return result
+    }
+
     /// A single observation on the selected Mac. The tap time stays on this device.
     public func projectMergeReport(
         project: BNProject, organization: BNOrganization, fromMs: UInt64, throughMs: UInt64,
@@ -1146,6 +1189,34 @@ public actor Connection {
         return servers
     }
 
+    /// Change this agent's server choice across its accounts and folders on the reviewed Mac.
+    public func setAgentServer(
+        _ keys: AgentInventoryKeys, server: BNAgentServer, off: Bool, generation: Int, expectedHostID: String
+    ) async throws -> [BNAgentServer] {
+        try Task.checkCancellation()
+        try checkTarget(generation, expectedHostID)
+        guard BastionID.isValid(expectedHostID), let target = keys.homeServerRequest,
+              server.off != off, server.status != "unknown", AgentInventoryKeys.projectedServer(server) == server
+        else { throw Self.otherKind }
+        var command = BNAgentInventoryAction()
+        command.agent = target.agent
+        command.account = target.account
+        command.organizationID = target.organizationID
+        command.action = off ? .serverOff(server.name) : .serverOn(server.name)
+        let reply = try await enqueue(.agentInventoryAction(command), id: BastionID.make(), boundTo: generation)
+        try Task.checkCancellation()
+        try checkTarget(generation, expectedHostID)
+        guard reply.unknownFields.data.isEmpty else { throw Self.otherKind }
+        if case .error(let error) = reply.result, error.unknownFields.data.isEmpty {
+            throw CommandError(code: error.code, message: "Couldn’t confirm the server change. Read the agent’s servers again.")
+        }
+        // The projection rejects duplicate names. Only the exact requested name can confirm this switch.
+        guard case .agentInventory(let inventory) = reply.result, let servers = keys.servers(from: inventory),
+              let updated = servers.first(where: { $0.name.utf8.elementsEqual(server.name.utf8) }),
+              updated.status != "unknown", updated.off == off else { throw Self.otherKind }
+        return servers
+    }
+
     public func mcpHeaderKeys(
         _ request: BNMcpHeaderKeys, generation: Int, expectedHostID: String
     ) async throws -> BNMcpHeaderList {
@@ -1440,15 +1511,64 @@ public actor Connection {
         return pull
     }
 
-    private func checkTarget(_ generation: Int, _ expectedHostID: String?) throws {
+    private func checkLiveTarget(_ generation: Int, _ expectedHostID: String?) throws {
         guard generation == chatActionGeneration else { throw ConnectionError.stopped }
         if let expectedHostID {
             guard !expectedHostID.isEmpty, !expectedHostID.contains(where: \.isWhitespace),
                   expectedHostID.utf8.elementsEqual(welcomeHostID.utf8) else { throw ConnectionError.stopped }
         }
+    }
+
+    private func checkTarget(_ generation: Int, _ expectedHostID: String?) throws {
+        try checkLiveTarget(generation, expectedHostID)
         guard connectionVersion == Limits.protocolVersion else {
             throw CommandError(code: .failedPrecondition, message: "This command needs protocol 2.")
         }
+    }
+
+    // Both drawer commands support protocol 1, but a control shown on one
+    // connection must never submit or finish on its replacement.
+    private func drawerReply(
+        _ command: BNCommand.OneOf_Body, generation: Int, host: String?
+    ) async throws -> BNCommandResult.OneOf_Result {
+        try Task.checkCancellation()
+        try checkLiveTarget(generation, host)
+        let reply = try await enqueue(command, id: BastionID.make(), boundTo: generation)
+        try Task.checkCancellation()
+        try checkLiveTarget(generation, host)
+        guard reply.unknownFields.data.isEmpty, let result = reply.result else { throw Self.otherKind }
+        if case .error(let error) = result {
+            throw CommandError(code: error.code, message: "The Mac could not confirm the chat’s tools.")
+        }
+        return result
+    }
+
+    /// Read the drawer of this chat on the connection that displayed it.
+    public func listChatTools(_ chatID: String, generation: Int, expectedHostID: String?) async throws -> BNChatTools {
+        guard ChatToolAccess.validID(chatID) else { throw Self.otherKind }
+        let request = BNListChatTools.with { $0.chatID = chatID }
+        let reply = try await drawerReply(.listChatTools(request), generation: generation, host: expectedHostID)
+        guard case .chatTools(let list) = reply, list.unknownFields.data.isEmpty,
+              list.chatID.utf8.elementsEqual(chatID.utf8) else { throw Self.otherKind }
+        return list
+    }
+
+    /// Apply the selected drawer row to this workspace only.
+    public func setToolState(
+        organizationID: String, workspaceID: String, key: String, state: BNToolState,
+        generation: Int, expectedHostID: String?
+    ) async throws {
+        guard ChatToolAccess.validID(organizationID), ChatToolAccess.validID(workspaceID),
+              ChatToolAccess.validID(key), [.on, .off, .always, .inherit].contains(state)
+        else { throw Self.otherKind }
+        let request = BNSetToolState.with {
+            $0.organizationID = organizationID
+            $0.workspaceID = workspaceID
+            $0.key = key
+            $0.state = state
+        }
+        let reply = try await drawerReply(.setToolState(request), generation: generation, host: expectedHostID)
+        guard case .done(let done) = reply, done.unknownFields.data.isEmpty else { throw Self.otherKind }
     }
 
     /// Only an explicit selection on this connection can authorize the viewer's read.
@@ -2278,6 +2398,8 @@ public actor Connection {
             throw CommandError(code: .failedPrecondition, message: "Recent turns require the current Mac connection.")
         case .readProjectMerges:
             throw CommandError(code: .failedPrecondition, message: "GitHub merges require the current Mac connection.")
+        case .readProjectPrompt, .setProjectPrompt:
+            throw CommandError(code: .failedPrecondition, message: "Project instructions require the current Mac connection.")
         case .runWorkspaceCommand:
             throw CommandError(code: .failedPrecondition, message: "Review Run on the current Mac connection.")
         case .readHabitActivity:

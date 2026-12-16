@@ -36,10 +36,20 @@ extension BNMcpHeaderList {
     public var debugDescription: String { "McpHeaderList(<redacted>)" }
 }
 
+extension BNSetProjectPrompt: CustomReflectable {
+    public var debugDescription: String { "SetProjectPrompt(<redacted>)" }
+    public var customMirror: Mirror { Mirror(self, children: ["text": "<redacted>"], displayStyle: .struct) }
+}
+
+extension BNProjectPrompt: CustomReflectable {
+    public var debugDescription: String { "ProjectPrompt(<redacted>)" }
+    public var customMirror: Mirror { Mirror(self, children: ["text": "<redacted>"], displayStyle: .struct) }
+}
+
 extension BNCommand {
     fileprivate var containsSecret: Bool {
         switch body {
-        case .mcpHeaderKeys?, .setMcpSecret?, .runWorkspaceCommand?: true
+        case .mcpHeaderKeys?, .setMcpSecret?, .runWorkspaceCommand?, .setProjectPrompt?: true
         case .setVaultKey?, .setVoiceKey?, .setVoiceProvider?, .changeVaultPool?: true
         default: false
         }
@@ -60,15 +70,21 @@ extension BNClientMessage {
 }
 
 extension BNCommandResult {
+    fileprivate var containsSecret: Bool {
+        switch result {
+        case .mcpHeaderList?, .projectPrompt?: true
+        default: false
+        }
+    }
+
     public var debugDescription: String {
-        if case .mcpHeaderList? = result { return "CommandResult(<redacted>)" }
-        return protobufDebug(self)
+        containsSecret ? "CommandResult(<redacted>)" : protobufDebug(self)
     }
 }
 
 extension BNHostMessage {
     public var debugDescription: String {
-        if case .commandResult(let reply)? = body, case .mcpHeaderList? = reply.result {
+        if case .commandResult(let reply)? = body, reply.containsSecret {
             return "HostMessage(<redacted>)"
         }
         return protobufDebug(self)
