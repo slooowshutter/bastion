@@ -72,7 +72,7 @@ public enum CodeKind: String, CaseIterable, Sendable {
     case storage
     /// A built-in type (`number`, `i32`, `str`), or a name that starts with a capital (`Rank`).
     case type
-    /// A name after "." (`above.length`), a key before ":" (`rank:`, a JSON or YAML key), a TOML key before "=".
+    /// A name after "." (`above.length`), a key before ":" (`rank:`, a JSON or YAML key), a TOML key or a CSS property.
     case property
     /// Any other name, in the languages whose grammar on the web colors them: TypeScript, JavaScript, Rust and Go.
     case variable
@@ -228,6 +228,7 @@ extension CodeKind {
     /// - **Keys**: in JSON, a string followed (after spaces) by ":" is a `property`; in YAML, a name at the start of
     ///   its line (after spaces and "- ") followed by ":" and a space or the line end; in TOML, a name at the start of
     ///   its line followed (after spaces) by "=". A key's name holds letters, digits, "_", "-" and ".".
+    /// - **CSS**: a declaration name before ":", including hyphens and the "--" of a custom property.
     /// - **Brackets and separators** `( ) [ ] { } , ; . :` are `punctuation` in the languages with names, JSON, CSS
     ///   and SQL. Operators (`+ = > /`) stay plain: card A26b's rules keep `//` plain in Python.
     ///
@@ -259,6 +260,10 @@ extension CodeKind {
                 let end = min(units.count, rule.start + rule.length)
                 guard rule.start == i, end > i else { continue }
                 scan.rule(rule.color, from: i, to: end)
+                i = end
+                continue
+            }
+            if language == .css, let end = scan.cssProperty(at: i, rules: rules, next: next) {
                 i = end
                 continue
             }
@@ -349,6 +354,7 @@ private struct KindScan {
     private(set) var spans: [CodeSpan] = []
     /// The brackets opened on this line and not closed.
     private var open: [UInt16] = []
+    private var cssStart = true
 
     private let functions: Bool
     private let rust: Bool
@@ -373,7 +379,68 @@ private struct KindScan {
         case .keyword: kind = words.keywords[String(decoding: units[start..<end], as: UTF16.self)] ?? .keyword
         }
         add(start, end, kind)
-        if units[start..<end].contains(Self.newline) { open.removeAll() }
+        if color != .comment { cssStart = false }
+        if units[start..<end].contains(Self.newline) {
+            open.removeAll()
+            cssStart = true
+        }
+    }
+
+    /// Test only the first name of a statement. Look ahead at most to its end on this line:
+    /// a nested selector like `button:hover` opens a block, while a declaration ends in ";" or "}".
+    mutating func cssProperty(at start: Int, rules: [ColoredSpan], next: Int) -> Int? {
+        let first = units[start]
+        switch first {
+        case Self.newline, 0x7B, 0x7D:
+            cssStart = true
+            return nil
+        case 0x3B:
+            cssStart = open.isEmpty || open.last == 0x7B
+            return nil
+        case 0x20, 0x09, 0x0D: return nil
+        default: break
+        }
+        guard cssStart else { return nil }
+        cssStart = false
+        guard (isWord(first) && !isDigit(first)) || first == 0x2D else { return nil }
+        let limit = next < rules.count ? rules[next].start : units.count
+        var end = start + 1
+        while end < limit, isWord(units[end]) || units[end] == 0x2D { end += 1 }
+        guard first != 0x2D || end > start + 1 else { return nil }
+
+        var i = end
+        var rule = next
+        var colon = false
+        while i < units.count {
+            if rule < rules.count, rules[rule].start == i {
+                let span = rules[rule]
+                guard colon || span.color == .comment else { return nil }
+                let stop = min(units.count, i + span.length)
+                // A multiline comment restarts the scan. Never look through it into the next statement.
+                guard stop > i, !units[i..<stop].contains(Self.newline) else { return nil }
+                i = stop
+                rule += 1
+                continue
+            }
+            if colon {
+                if units[i] == 0x7B || units[i] == Self.newline { return nil }
+                if units[i] == 0x3B || units[i] == 0x7D { break }
+            } else if units[i] == 0x3A {
+                colon = true
+                if i + 1 == units.count { break }
+                let value = units[i + 1]
+                if value == 0x3A { return nil }
+                if first == 0x2D && units[start + 1] == 0x2D { break }
+                // A pseudo-class starts immediately with an identifier.
+                if value != 0x2D && (!isWord(value) || isDigit(value)) { break }
+            } else if units[i] != 0x20 && units[i] != 0x09 {
+                return nil
+            }
+            i += 1
+        }
+        guard colon, i < units.count else { return nil }
+        add(start, end, .property)
+        return end
     }
 
     /// Reads the text from `i`, which no span of `SyntaxRules` holds, up to at most `limit`; answers where it stopped.
