@@ -119,6 +119,9 @@ final class DashboardUsage: ObservableObject {
     @Published private(set) var split: WindowSplit?
     private var splitTask: Task<Void, Never>?
     let orderChange = UsageChange<ClaudePreference>()
+    let modeEditor = ClaudeModeEditor()
+    @Published private var modeID = UUID()
+    private(set) var modeReview: ModeVisit?
     let move = DashboardUsageMove()
     @Published private(set) var chosen: UsageChange<ClaudePreference>.Target?
 
@@ -225,6 +228,7 @@ final class DashboardUsage: ObservableObject {
             orderChange.updated(current)
             if let chosen, chosen != current { self.chosen = nil }
         }
+        if let modeReview, modeVisit(for: modeReview.target.policy.account.name) != modeReview { clearMode() }
         if let split, split.request != splitRequest(for: split.request.account) { closeSplit() }
         move.updated(in: self)
         syncDaily()
@@ -290,10 +294,68 @@ final class DashboardUsage: ObservableObject {
                      revision: revision, epoch: epoch)
     }
 
+    struct ModeVisit: Equatable {
+        let target: ClaudeModeEditor.Target
+        let mac: LiveMachineTarget
+        let placement: UUID
+        let registration: Int
+        let forward: Int
+        var id: UUID
+    }
+
+    func modeVisit(for name: String) -> ModeVisit? {
+        guard let first = preference(for: name), first.policy.first, first.policy.owner.createdMs > 0,
+              let dashboard, let board = dashboard.owner?.dashboard, board.model === dashboard,
+              let app = switchingApp, let mac = LiveMachineTarget.resolve(first.hostID, in: app),
+              mac.connection === first.connection, BastionID.isValid(mac.welcome),
+              app.pairing.protocolVersion(ofHost: first.hostID) == Limits.protocolVersion,
+              mac.record.name.utf8.elementsEqual(first.machine.utf8),
+              let host = app.hosts[first.hostID], let epoch = host.state.epoch,
+              let stream = app.dashboardGeneration(first.hostID),
+              ClaudePreference(name, in: host.work.organizations) == first.policy else { return nil }
+        // The record ID locates this Mac in the app. The connection checks its verified welcome ID.
+        let target = ClaudeModeEditor.Target(hostID: mac.welcome, machine: first.machine, connection: mac.connection,
+                                            policy: first.policy, revision: stream, epoch: epoch)
+        return .init(target: target, mac: mac, placement: board.placement, registration: dashboard.appGeneration,
+                     forward: dashboard.forward, id: modeID)
+    }
+
+    private func currentMode(_ visit: ModeVisit) -> ClaudeModeEditor.Target? {
+        guard !orderChange.busy, !orderChange.prepared, move.pending == nil,
+              modeVisit(for: visit.target.policy.account.name) == visit,
+              let app = switchingApp, uncovered(in: app) else { return nil }
+        return visit.target
+    }
+
+    func editMode(_ choice: ClaudeModeEditor.Mode?, from visit: ModeVisit) async {
+        guard !modeEditor.busy, currentMode(visit) != nil,
+              choice == nil || (modeReview == visit && modeEditor.mode(for: visit.target) != nil) else { return }
+        orderChange.cancel()
+        chosen = nil
+        // A second check retires the buttons that offered the earlier revision.
+        modeID = UUID()
+        var request = visit
+        request.id = modeID
+        modeReview = request
+        let current: @MainActor () -> ClaudeModeEditor.Target? = { [weak self, request] in self?.currentMode(request) }
+        if let choice {
+            await modeEditor.select(choice, for: request.target, current: current)
+        } else {
+            await modeEditor.check(request.target, current: current)
+        }
+    }
+
+    private func clearMode() {
+        modeID = UUID()
+        modeReview = nil
+        modeEditor.clear()
+    }
+
     /// There is one pending order for the page, even when several cards can change it.
     func choose(_ target: UsageChange<ClaudePreference>.Target) async {
-        guard move.pending == nil, !target.policy.first, !orderChange.busy, !orderChange.prepared,
+        guard move.pending == nil, !modeEditor.busy, !target.policy.first, !orderChange.busy, !orderChange.prepared,
               preference(for: target.policy.account.name) == target else { return }
+        clearMode()
         chosen = target
         _ = await orderChange.prepare(target, current: { self.preference(for: target.policy.account.name) })
     }
@@ -304,6 +366,7 @@ final class DashboardUsage: ObservableObject {
     }
 
     func clearPreference() {
+        clearMode()
         orderChange.updated(nil)
         if chosen != nil { chosen = nil }
     }
@@ -322,7 +385,7 @@ final class DashboardUsage: ObservableObject {
     /// when building a SwiftUI row.
     func moveSource(checkCover: Bool) -> DashboardUsageMove.Source? {
         guard let source = verifiedHost(), source.unambiguous, let dashboard, let app = switchingApp,
-              !app.stopping, !orderChange.busy, !orderChange.prepared,
+              !app.stopping, !modeEditor.busy, !orderChange.busy, !orderChange.prepared,
               let owner = dashboard.owner, let board = owner.dashboard, board.model === dashboard,
               !data.loadingLimits, data.summary.error.isEmpty, let report = limitReport,
               let generation = report.generation, report.matches(source.work.organizations),
@@ -442,6 +505,7 @@ final class DashboardUsage: ObservableObject {
         let host = controller?.host()
         let changed = host?.id != data.hostID || connection !== host?.connection
         guard changed || !data.isLoading else { return }
+        clearMode()
         move.clear()
         clearDaily()
         closeSplit()
