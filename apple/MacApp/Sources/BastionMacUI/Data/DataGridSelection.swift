@@ -13,13 +13,14 @@ final class DataGridKeys: NSView, ObservableObject {
     weak var model: DataModel?
     var revision: UUID?
     var inspecting: Binding<Bool>?
+    var numberWidth: CGFloat = 0
     private var revealedY: CGFloat?
 
     override var isFlipped: Bool { true }
     override var acceptsFirstResponder: Bool { true }
     override func hitTest(_ point: NSPoint) -> NSView? { nil }
 
-    fileprivate static func available(_ view: NSView) -> Bool {
+    static func available(_ view: NSView) -> Bool {
         guard let window = view.window, !view.isHiddenOrHasHiddenAncestor else { return false }
         return window.attachedSheet == nil && (window.contentView as? DockRootView)?.hasSheet != true
             && (window.windowController as? DockWindowController)?.palette.isOpen != true
@@ -48,11 +49,28 @@ final class DataGridKeys: NSView, ObservableObject {
                width: DataLook.column, height: DataLook.row)
     }
 
+    /// Include the covered area in the requested rectangle so an item just behind
+    /// the pinned column still scrolls into view. The first cell moves only vertically.
+    private func revealRect(row: Int, column: Int) -> CGRect {
+        var target = Self.cellRect(row: row, column: column)
+        if numberWidth > 0 {
+            let frozen = numberWidth + DataLook.column
+            if column == 0 {
+                target.origin.x = visibleRect.minX
+                target.size.width = frozen
+            } else {
+                target.origin.x += numberWidth - Self.leading - frozen
+                target.size.width += frozen
+            }
+        }
+        return target
+    }
+
     func revealColumn(_ column: Int, revision: UUID) {
         guard let model = current, model.gridID == revision, model.columnReveal?.indices.first == column,
               model.rowColumns?.indices.contains(column) == true, !visibleRect.isEmpty else { return }
         // Move only horizontally. Vertical scrolling could request another page.
-        let frame = Self.cellRect(row: 0, column: column)
+        let frame = revealRect(row: 0, column: column)
         scrollToVisible(CGRect(x: frame.minX, y: visibleRect.minY, width: min(visibleRect.width, frame.width),
                                height: min(visibleRect.height, Self.header)))
     }
@@ -76,9 +94,15 @@ final class DataGridKeys: NSView, ObservableObject {
         guard let model = current, model.gridID == revision, model.rowIndex == row,
               model.columnIndex == column, model.cell != nil else { return }
         // The pinned column titles cover the top of the viewport.
-        var target = Self.cellRect(row: row, column: column)
+        var target = revealRect(row: row, column: column)
         target.origin.y -= Self.header
         target.size.height += Self.header
+        if numberWidth > 0, row == model.rows?.rows.indices.last {
+            // At the last row the lazy stack can still be estimating its height.
+            // Include the bottom of the content if it fits so the pinned cell is mounted.
+            let remaining = max(0, bounds.maxY - target.maxY)
+            target.size.height += min(remaining, max(0, visibleRect.height - target.height))
+        }
         if scrollToVisible(target) { revealedY = visibleRect.minY }
     }
 
@@ -134,6 +158,7 @@ struct DataGridResponder: NSViewRepresentable {
     let model: DataModel
     let revision: UUID
     let inspecting: Binding<Bool>?
+    var numberWidth: CGFloat = 0
 
     func makeNSView(context: Context) -> DataGridKeys {
         keys.identifier = NSUserInterfaceItemIdentifier("data.grid.keys")
@@ -145,6 +170,7 @@ struct DataGridResponder: NSViewRepresentable {
         view.model = model
         view.revision = revision
         view.inspecting = inspecting
+        view.numberWidth = numberWidth
     }
 }
 

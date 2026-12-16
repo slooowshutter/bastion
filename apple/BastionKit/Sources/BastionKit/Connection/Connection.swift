@@ -716,9 +716,29 @@ public actor Connection {
     public func agentBranch(
         _ request: AgentBranchReport.Request, generation: Int, expectedHostID: String
     ) async throws -> AgentBranchReport {
+        let report = try await agentUsage(request.query, generation: generation, expectedHostID: expectedHostID)
+        guard let value = AgentBranchReport(report, request: request, hostID: expectedHostID) else {
+            throw CommandError(code: .failedPrecondition, message: "The agent usage report was incomplete.")
+        }
+        return value
+    }
+
+    /// All selected lead families on a single Mac, observed at one instant.
+    public func agentFleet(
+        _ request: AgentFleetReport.Request, generation: Int, expectedHostID: String
+    ) async throws -> AgentFleetReport {
+        guard ChatToolAccess.validID(expectedHostID) else { throw ConnectionError.stopped }
+        let report = try await agentUsage(request.query, generation: generation, expectedHostID: expectedHostID)
+        guard let value = try AgentFleetReport(report, request: request, hostID: expectedHostID) else {
+            throw CommandError(code: .failedPrecondition, message: "The agent usage report was incomplete.")
+        }
+        return value
+    }
+
+    private func agentUsage(_ query: BNUsageQuery?, generation: Int, expectedHostID: String) async throws -> BNUsageReport {
         try Task.checkCancellation()
         try checkTarget(generation, expectedHostID)
-        guard let query = request.query else { throw ConnectionError.stopped }
+        guard let query else { throw ConnectionError.stopped }
         let reply = try await enqueue(.usageQuery(query), id: BastionID.make(), boundTo: generation)
         try Task.checkCancellation()
         try checkTarget(generation, expectedHostID)
@@ -726,10 +746,7 @@ public actor Connection {
             throw CommandError(code: error.code, message: "This Mac could not read usage for the selected agents.")
         }
         guard case .usageReport(let report) = reply.result else { throw Self.otherKind }
-        guard let value = AgentBranchReport(report, request: request, hostID: expectedHostID) else {
-            throw CommandError(code: .failedPrecondition, message: "The agent usage report was incomplete.")
-        }
-        return value
+        return report
     }
 
     /// One verified chat, bounded to this connection even across a disconnect.
@@ -2196,6 +2213,13 @@ public actor Connection {
         return facts
     }
 
+    public func readRedisSlowLog(_ target: BNRedisTarget, generation: Int, expectedHostID: String) async throws -> BNRedisSlowLog {
+        let reply = try await redisRead(.readRedisSlowLog(target), generation, expectedHostID)
+        guard case .redisSlowLog(let log) = reply, try log.confirms(target) else { throw Self.otherKind }
+        try Task.checkCancellation()
+        return log
+    }
+
     public func readRedisMetadata(_ request: BNReadRedisMetadata, generation: Int, expectedHostID: String) async throws -> BNRedisMetadata {
         let reply = try await redisRead(.readRedisMetadata(request), generation, expectedHostID)
         guard case .redisMetadata(let batch) = reply, try batch.confirms(request) else { throw Self.otherKind }
@@ -2213,7 +2237,7 @@ public actor Connection {
         case .readRedisKey(let request): request.validRedisRequest
         case .readRedisEntries(let request): request.validRedisRequest
         case .readRedisStream(let request): request.validRedisRequest
-        case .readRedisServer(let target): target.validRedisRequest
+        case .readRedisServer(let target), .readRedisSlowLog(let target): target.validRedisRequest
         case .readRedisMetadata(let request): try request.validRedisRequest
         default: false
         }
@@ -2482,11 +2506,20 @@ public actor Connection {
 
     /// An execution plan must run only on the connection the owner confirmed.
     public func runDataQuery(_ request: BNRunDataQuery, generation: Int) async throws -> BNDataResult {
+        try await boundDataResult(.runDataQuery(request), generation: generation)
+    }
+
+    /// A primary key belongs to the table displayed by this connection.
+    public func readDataCell(_ request: BNReadDataCell, generation: Int) async throws -> BNDataResult {
+        try await boundDataResult(.readDataCell(request), generation: generation)
+    }
+
+    private func boundDataResult(_ command: BNCommand.OneOf_Body, generation: Int) async throws -> BNDataResult {
         guard generation == chatActionGeneration else { throw ConnectionError.stopped }
         guard connectionVersion == Limits.protocolVersion else {
             throw CommandError(code: .invalidArgument, message: "This command needs protocol 2.")
         }
-        let reply = try await enqueue(.runDataQuery(request), id: BastionID.make(), boundTo: generation)
+        let reply = try await enqueue(command, id: BastionID.make(), boundTo: generation)
         guard generation == chatActionGeneration else { throw ConnectionError.stopped }
         if case .error(let error) = reply.result { throw CommandError(code: error.code, message: error.message) }
         guard case .dataResult(let result) = reply.result else {
@@ -2776,7 +2809,8 @@ public actor Connection {
             throw CommandError(code: .failedPrecondition, message: "Activity requires the current Mac connection.")
         case .listOwnerMemories, .changeOwnerMemory:
             throw CommandError(code: .failedPrecondition, message: "Memory requires the current Mac connection.")
-        case .listRedisSources, .scanRedis, .readRedisKey, .readRedisEntries, .readRedisStream, .readRedisServer, .readRedisMetadata:
+        case .listRedisSources, .scanRedis, .readRedisKey, .readRedisEntries, .readRedisStream, .readRedisServer,
+             .readRedisSlowLog, .readRedisMetadata:
             throw CommandError(code: .failedPrecondition, message: "A Redis read requires the current Mac connection.")
         case .readWorkspaceArtifact, .listSavedArtifacts, .readSavedArtifact, .changeSavedArtifact,
              .listArchivedArtifacts, .readArchivedArtifact, .saveArchivedArtifact:
@@ -3773,9 +3807,13 @@ public actor Connection {
                 publishRoundTrip(Int(exactly: (elapsed / .milliseconds(1)).rounded(.down)))
             }
         case .commandResult(let result):
-            if case .workspaceActivity = result.result, !message.unknownFields.data.isEmpty {
-                commands.removeValue(forKey: result.commandID)?.waiter.resume(throwing: Self.otherKind)
-                return
+            if !message.unknownFields.data.isEmpty {
+                switch result.result {
+                case .workspaceActivity, .redisSlowLog:
+                    commands.removeValue(forKey: result.commandID)?.waiter.resume(throwing: Self.otherKind)
+                    return
+                default: break
+                }
             }
             commands.removeValue(forKey: result.commandID)?.waiter.resume(returning: result)
         case .resumeCurrent(let current):

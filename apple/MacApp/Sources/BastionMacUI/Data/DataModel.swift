@@ -15,11 +15,13 @@ final class DataModel: ObservableObject {
     var workspaceID: String { didSet { if !workspaceID.utf8.elementsEqual(oldValue.utf8) { changeWorkspace() } } }
     let history: DataHistory
     var request: Request {
-        willSet { if counting || requestedSort != nil || consoleRun != nil { stop() } }
+        willSet { if readingCell || counting || requestedSort != nil || consoleRun != nil { stop() } }
         didSet { discoveryID = nil; resetConnections(); invalidateStructure() }
     }
     var attachmentChat: () -> ChatController? = { nil }
     var explainConnection: () -> Connection? = { nil }
+    // A missing resolver means a sample. A missing connection on a live tab never does.
+    var cellConnection: (() -> Connection?)? { didSet { retireFullCell() } }
     // A cached connection list might predate a change to the Production tag.
     @Published private(set) var discoveryID: UUID?
     var currentDiscovery: Bool { discoveryID != nil }
@@ -34,9 +36,14 @@ final class DataModel: ObservableObject {
             onCount?(connections.count)
         }
     }
-    @Published var cut = false
+    @Published var cut = false { didSet { if cut != oldValue { retireFullCell() } } }
     @Published var schemas: [String: BNDataSchema] = [:] { didSet { invalidateStructure() } }
-    @Published var failures: [String: String] = [:] { didSet { pickerID = UUID() } }
+    @Published var failures: [String: String] = [:] {
+        didSet {
+            pickerID = UUID()
+            if failures[selectedID] != nil { retireFullCell() }
+        }
+    }
     @Published var error: String?
     @Published private(set) var busy = false { didSet { if oldValue != busy { pickerID = UUID() } } }
     private(set) var pickerID = UUID()
@@ -51,7 +58,7 @@ final class DataModel: ObservableObject {
     }
     @Published var tag: BNDataTag = .unspecified { didSet { matchSelection() } }
     @Published var kind = "" { didSet { matchSelection() } }
-    @Published var browsing = false
+    @Published var browsing = false { didSet { if !browsing { retireFullCell() } } }
     @Published var namespace = "" { didSet { if !namespace.utf8.elementsEqual(oldValue.utf8) { clearSelection() } } }
     @Published var object: BNDataObject? { didSet { clearSelection() } }
     struct PreviousTable: Identifiable {
@@ -77,6 +84,7 @@ final class DataModel: ObservableObject {
     @Published var page: DataPage = .rows {
         didSet {
             guard page != oldValue else { return }
+            retireFullCell()
             if counting || consoleRun != nil { stop() }
             structureCode.cancel()
             if page == .console || oldValue == .console {
@@ -113,8 +121,8 @@ final class DataModel: ObservableObject {
     @Published private var exactCount: (rows: String, elapsedMs: UInt32)?
     var count: String? { exactCount?.rows }
     var countElapsedMs: UInt32? { exactCount?.elapsedMs }
-    @Published var rowIndex: Int?
-    @Published var columnIndex: Int?
+    @Published var rowIndex: Int? { didSet { if oldValue != rowIndex { retireFullCell() } } }
+    @Published var columnIndex: Int? { didSet { if oldValue != columnIndex { retireFullCell() } } }
     @Published private(set) var selectedRows = IndexSet()
     private(set) var gridID = UUID() { didSet { columnReveal = nil } }
     private(set) var columnReveal: DataColumnReveal?
@@ -587,6 +595,7 @@ final class DataModel: ObservableObject {
     }
 
     private func resetStructureTarget() {
+        retireFullCell()
         if counting || requestedSort != nil || consoleRun != nil { stop() }
         structureCode.cancel()
         pickerID = UUID()
@@ -917,12 +926,12 @@ final class DataModel: ObservableObject {
     }
 
     private func clearCells() {
+        retireFullCell()
         gridID = UUID()
         exportID = UUID()
         if rowIndex != nil { rowIndex = nil }
         if columnIndex != nil { columnIndex = nil }
         if !selectedRows.isEmpty { selectedRows.removeAll() }
-        if expandedCell != nil { expandedCell = nil }
     }
 
     func selectCell(row: Int, column: Int) {
@@ -997,8 +1006,7 @@ final class DataModel: ObservableObject {
     func selectCell(row: Int, column: Int, mode: DataGridChoice) {
         guard let rows, rows.rows.indices.contains(row), rows.columns.indices.contains(column),
               rows.rows[row].cells.indices.contains(column) else { return }
-        if readingCell { stop() }
-        inspectorVisit = UUID()
+        retireFullCell()
         switch mode {
         case .range:
             let anchor = rowIndex.flatMap { rows.rows.indices.contains($0) ? $0 : nil } ?? row
@@ -1010,44 +1018,91 @@ final class DataModel: ObservableObject {
         }
         rowIndex = row
         columnIndex = column
-        expandedCell = nil
     }
 
+    private var cellPresentation: UUID?
+
+    func dismissFullCell(_ presentation: UUID) {
+        if cellPresentation == presentation { retireFullCell() }
+    }
+
+    private func retireFullCell() {
+        if readingCell { stop() }
+        cellPresentation = nil
+        inspectorVisit = UUID()
+        if expandedCell != nil { expandedCell = nil }
+    }
+
+    struct FullCell: Equatable {
+        fileprivate let owner: ObjectIdentifier
+        fileprivate let source: DataRowFilterSource
+        fileprivate let visit: UUID
+        fileprivate let link: ObjectIdentifier?
+    }
+
+    // rowColumns verifies unique names and byte-exact names and types in catalog order.
+    // Key order can differ from display order, and a gap or duplicate is ambiguous.
     private var key: [String]? {
-        guard let rowIndex, let object, let rows, rows.rows.indices.contains(rowIndex) else { return nil }
-        let cells = rows.rows[rowIndex].cells
-        let columns = object.columns.filter { $0.keyPosition > 0 }.sorted { $0.keyPosition < $1.keyPosition }
-        guard !columns.isEmpty else { return nil }
+        guard cell?.cut == true, cell?.isNull == false, expandedCell == nil,
+              let selection = inspectedSelection, let columns = rowColumns, let rows,
+              let object, catalogTable(namespace: namespace, name: object.name, in: browserNamespaces) == object,
+              !columns[selection.column].name.utf8.contains(0) else { return nil }
+        let cells = rows.rows[selection.row].cells
+        let keys = columns.indices.filter { columns[$0].keyPosition > 0 }.sorted {
+            columns[$0].keyPosition < columns[$1].keyPosition
+        }
+        guard !keys.isEmpty else { return nil }
         var values: [String] = []
-        for column in columns {
-            guard let index = rows.columns.firstIndex(where: { $0.name == column.name }),
-                  cells.indices.contains(index), !cells[index].cut, !cells[index].isNull else { return nil }
+        for (offset, index) in keys.enumerated() {
+            guard columns[index].keyPosition == offset + 1, !columns[index].name.utf8.contains(0),
+                  !cells[index].cut, !cells[index].isNull, !cells[index].text.utf8.contains(0) else { return nil }
             values.append(cells[index].text)
         }
         return values
     }
 
-    var canShowAll: Bool { cell?.cut == true && expandedCell == nil && key != nil }
+    var fullCell: FullCell? {
+        guard key != nil else { return nil }
+        let link = cellConnection?()
+        guard cellConnection == nil || link != nil else { return nil }
+        return FullCell(owner: ObjectIdentifier(self), source: filterSource, visit: inspectorVisit,
+                        link: link.map(ObjectIdentifier.init))
+    }
+
+    var canShowAll: Bool { fullCell != nil }
 
     func showAll() {
-        guard canShowAll, let key, let object, let columnIndex, let rows, rows.columns.indices.contains(columnIndex) else { return }
+        if let fullCell { showAll(fullCell, presentation: nil) }
+    }
+
+    func showAll(_ target: FullCell, presentation: UUID?) {
+        guard fullCell == target, let key, let object, let columnIndex, let rows else { return }
+        let link = cellConnection?()
+        guard link.map(ObjectIdentifier.init) == target.link else { return }
+        let column = rows.columns[columnIndex]
         let read = BNReadDataCell.with {
             $0.workspaceID = workspaceID
             $0.connectionID = selectedID
             $0.runID = UUID().uuidString.lowercased()
             $0.namespace = namespace
             $0.name = object.name
-            $0.column = rows.columns[columnIndex].name
+            $0.column = column.name
             $0.key = key
         }
-        ask(.readDataCell(read), run: read.runID) { model, answer in
-            guard case .dataResult(let result) = answer else { throw DataModel.unexpected }
-            guard let value = result.rows.first?.cells.first else {
+        ask(.readDataCell(read), run: read.runID, cellLink: link) { model, answer in
+            guard case .dataResult(let result) = answer, !result.more, result.rows.count <= 1,
+                  result.columns.isEmpty || (result.columns.count == 1 &&
+                      result.columns[0].name.utf8.elementsEqual(column.name.utf8) &&
+                      result.columns[0].type.utf8.elementsEqual(column.type.utf8)) else { throw DataModel.unexpected }
+            guard let row = result.rows.first else {
                 model.error = "This row is no longer available."
                 return
             }
+            guard row.cells.count == 1, let value = row.cells.first,
+                  !value.isNull || (value.text.isEmpty && !value.cut) else { throw DataModel.unexpected }
             model.expandedCell = value
         }
+        cellPresentation = presentation
     }
 
     func stopConsole(_ id: String) {
@@ -1098,7 +1153,7 @@ final class DataModel: ObservableObject {
         }
     }
 
-    private func ask(_ body: BNCommand.OneOf_Body, run: String? = nil, explain: DataExplainRequest? = nil,
+    private func ask(_ body: BNCommand.OneOf_Body, run: String? = nil, explain: DataExplainRequest? = nil, cellLink: Connection? = nil,
                      receive: @escaping @MainActor (DataModel, BNCommandResult.OneOf_Result) throws -> Void) {
         stop()
         if case .listDataConnections = body { discovering = true }
@@ -1118,7 +1173,14 @@ final class DataModel: ObservableObject {
             guard self?.ticket == current else { return }
             do {
                 let answer: BNCommandResult.OneOf_Result
-                if let explain {
+                if let cellLink, case .readDataCell(let read) = body {
+                    let generation = await cellLink.chatActionGeneration
+                    guard self?.ticket == current else { return }
+                    guard let generation, self?.cellConnection?() === cellLink else { self?.stop(); return }
+                    answer = .dataResult(try await cellLink.readDataCell(read, generation: generation))
+                    guard self?.ticket == current else { return }
+                    guard self?.cellConnection?() === cellLink else { self?.stop(); return }
+                } else if let explain {
                     guard self.map(explain.matches) == true, case .runDataQuery(let query) = body else {
                         throw DataExplainRequest.changed
                     }
@@ -1137,6 +1199,7 @@ final class DataModel: ObservableObject {
                 }
             } catch {
                 guard let self, ticket == current else { return }
+                if let cellLink, cellConnection?() !== cellLink { stop(); return }
                 consoleRun?.history.outcome = .requestFailed
                 let message = page == .console && error is ConnectionError ? AppModel.text(of: error)
                     : (error as? CommandError)?.message ?? error.localizedDescription

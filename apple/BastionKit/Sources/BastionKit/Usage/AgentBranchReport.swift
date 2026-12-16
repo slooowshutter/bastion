@@ -111,6 +111,14 @@ public struct AgentBranchReport: Equatable, Sendable {
             return member.request == request && member.parent == parent
         }
 
+        // A branch read may start at a child, but a fleet must contain complete families.
+        func leadWorkspace(onDayOf first: Self) -> (id: String, project: String, created: UInt64)? {
+            guard day != nil, day == first.day, interval == first.interval,
+                  let root = members[rootID], root.parent.isEmpty,
+                  members.count == chatIDs.count, BastionID.isValid(project) else { return nil }
+            return (root.request.workspaceID, project, workspaceCreated)
+        }
+
         var query: BNUsageQuery? {
             guard var query = members[rootID]?.request.query,
                   let index = query.filter.firstIndex(where: { $0.key == .chat }) else { return nil }
@@ -120,7 +128,7 @@ public struct AgentBranchReport: Equatable, Sendable {
         }
     }
 
-    private struct Totals: Equatable, Sendable {
+    struct Totals: Equatable, Sendable {
         var count = 0
         var agentTime: UInt64? = 0
         var cost: Double? = 0
@@ -161,6 +169,7 @@ public struct AgentBranchReport: Equatable, Sendable {
     public let hostID: String
     private let individual: [String: Totals]
     private let branches: [String: Totals]
+    var leadTotals: Totals? { branches[request.rootID] }
 
     init?(_ report: BNUsageReport, request: Request, hostID: String) {
         guard !report.cut, report.rows.count <= Limits.usageRowsMax, report.priceCoverage.isEmpty,

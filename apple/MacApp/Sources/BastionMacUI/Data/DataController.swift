@@ -177,6 +177,7 @@ final class DataController {
                   next?.workspaceID == key.workspaceID else { return nil }
             return review.connection(key.hostID)
         }
+        model.cellConnection = sample ? nil : model.explainConnection
         model.codeSource = {
             guard let (_, review, key) = current() else { return nil }
             return DataStructureCode.Source(key: key, listing: review.chatFiles(for: key), open: review.openChatFile)

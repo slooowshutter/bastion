@@ -236,6 +236,22 @@ extension BNRedisStreamPage {
     }
 }
 
+extension BNRedisSlowLog {
+    func confirms(_ sent: BNRedisTarget) throws -> Bool {
+        guard unknownFields.data.isEmpty, hasTarget, sent.validRedisRequest, target == sent,
+              entries.count <= Limits.dataPageRows else { return false }
+        // Redis supplies signed integers. IDs order the log even if the server clock moved.
+        var previous: UInt64?
+        for entry in entries {
+            guard entry.unknownFields.data.isEmpty, entry.id <= UInt64(Int64.max),
+                  entry.unixSeconds <= UInt64(Int64.max), entry.durationUs <= UInt64(Int64.max) else { return false }
+            if let previous, entry.id >= previous { return false }
+            previous = entry.id
+        }
+        return try serializedData().count <= Limits.dataResultBytes
+    }
+}
+
 extension BNRedisServerFacts {
     func confirms(_ sent: BNRedisTarget) throws -> Bool {
         guard unknownFields.data.isEmpty, hasTarget, sent.validRedisRequest, target == sent,
