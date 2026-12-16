@@ -194,6 +194,17 @@ struct PhoneStep: Sendable, Equatable, Identifiable {
 
 /// Thoughts and tool groups that follow each other, gathered into one block of the chat (`PhoneRoot.chatBlocks`).
 struct PhoneStepGroup {
+    static let openKey = "phone.chat.toolsOpen"
+    // The fixture clears its own suite on launch. Never inherit a live chat's preference there.
+    @MainActor static let openStore: UserDefaults? = {
+        #if DEBUG || targetEnvironment(simulator)
+        if PhoneRoot.start(for: ProcessInfo.processInfo.arguments) == .fixture {
+            return UserDefaults(suiteName: FixtureHost.defaultsSuite)
+        }
+        #endif
+        return nil
+    }()
+
     private(set) var id = ""
     private(set) var steps: [PhoneStep] = []
     private var rows = 0
@@ -242,6 +253,14 @@ struct PhoneStepGroup {
 
     var status: String { running ? "running" : failed ? "failed" : "done" }
 
+    /// Only a result recorded for this chat can describe the whole folded group.
+    static func foldedResult(_ steps: [PhoneStep], status: String) -> String? {
+        guard status == "done", steps.count == 1, let step = steps.first,
+              step.observed, step.status == .done, step.kind != .thought, !step.outputCut, !step.redacted,
+              let result = step.recordedResult, !result.isEmpty else { return nil }
+        return result
+    }
+
     var entry: PhoneChatEntry { PhoneChatEntry(id: id, block: .tool(title: title, status: status, steps: steps)) }
 }
 
@@ -280,19 +299,37 @@ struct PhoneStepsView: View {
     var status: String
     var steps: [PhoneStep]
 
-    @State private var open: Bool
+    // Only a group opened by the preference must fold when a thought joins it mid-turn.
+    private enum Disclosure { case automatic, opened, closed }
+    @State private var disclosure: Disclosure
     @State private var shown: Set<String>
     @Environment(\.phoneOpenStep) private var push
     @Environment(\.phoneStepFiles) private var files
     @Environment(\.dynamicTypeSize) private var setting
 
     /// `open` and `shown`: how the pictures draw it.
-    init(title: String, status: String, steps: [PhoneStep], open: Bool = false, shown: Set<String> = []) {
+    init(
+        title: String, status: String, steps: [PhoneStep], open: Bool = false, shown: Set<String> = [],
+        openTools: Bool = false
+    ) {
         self.title = title
         self.status = status
         self.steps = steps
-        _open = State(initialValue: open)
+        let automatic = openTools && Self.toolsOnly(steps)
+        _disclosure = State(initialValue: open ? .opened : automatic ? .automatic : .closed)
         _shown = State(initialValue: shown)
+    }
+
+    private static func toolsOnly(_ steps: [PhoneStep]) -> Bool {
+        !steps.isEmpty && !steps.contains { $0.kind == .thought }
+    }
+
+    private var open: Bool {
+        switch disclosure {
+        case .automatic: Self.toolsOnly(steps)
+        case .opened: true
+        case .closed: false
+        }
     }
 
     var body: some View {
@@ -325,14 +362,23 @@ struct PhoneStepsView: View {
 
     private var pill: some View {
         let (kinds, failures, actions) = summary
-        let label = [title, status == "done" ? "" : status, status == "running" && failures > 0 ? "\(failures) failed" : "", actions]
+        let result = open ? nil : PhoneStepGroup.foldedResult(steps, status: status)
+        let label = [title, status == "done" && result == nil ? "" : status,
+                     status == "running" && failures > 0 ? "\(failures) failed" : "", actions, result ?? ""]
         return Button {
-            withAnimation(.snappy(duration: S.open)) { open.toggle() }
+            withAnimation(.snappy(duration: S.open)) { disclosure = open ? .closed : .opened }
         } label: {
             VStack(alignment: .leading, spacing: S.listTop) {
                 ViewThatFits(in: .horizontal) {
-                    header(kinds: kinds, failures: failures).fixedSize(horizontal: true, vertical: false)
-                    header(kinds: [], failures: failures)
+                    header(kinds: kinds, failures: failures, result: result).fixedSize(horizontal: true, vertical: false)
+                    VStack(alignment: .leading, spacing: S.listTop) {
+                        header(kinds: [], failures: failures)
+                        if let result {
+                            success(result)
+                                .fixedSize(horizontal: false, vertical: true)
+                                .padding(.leading, S.ruleInset)
+                        }
+                    }
                 }
                 if !actions.isEmpty {
                     Text(verbatim: actions)
@@ -351,7 +397,16 @@ struct PhoneStepsView: View {
         .accessibilityIdentifier("chat.steps")
     }
 
-    private func header(kinds: [PhoneStep.Kind], failures: Int) -> some View {
+    private func success(_ result: String) -> some View {
+        Label {
+            resultLabel(result)
+        } icon: {
+            Image(systemName: "checkmark.circle.fill").phoneFont(S.markSize).foregroundStyle(C.add)
+        }
+        .labelStyle(PhoneStepMarkStyle())
+    }
+
+    private func header(kinds: [PhoneStep.Kind], failures: Int, result: String? = nil) -> some View {
         HStack(spacing: S.gap) {
             Image(systemName: "chevron.right")
                 .phoneFont(S.chevron, .bold)
@@ -374,6 +429,7 @@ struct PhoneStepsView: View {
             if status == "running" {
                 ProgressView().controlSize(.mini).tint(C.mute)
             }
+            if let result { success(result) }
             if failures > 0 || status == "failed" {
                 Label(failures > 1 ? "\(failures) failed" : "failed", systemImage: "xmark.circle.fill")
                     .labelStyle(PhoneStepMarkStyle())

@@ -817,6 +817,7 @@ private struct ChatList: View {
     var live: ChatLive?
     var dockedID: String?
     var openSteps: Set<String> = []
+    @AppStorage(PhoneStepGroup.openKey, store: PhoneStepGroup.openStore) private var opensTools: Bool?
 
     var preview: PhoneChangesPreview?
     let replyPages: @MainActor () -> PhoneArtifacts?
@@ -969,7 +970,8 @@ private struct ChatList: View {
                 } else {
                     BlockRow(
                         id: entry.id, block: entry.block, chatID: live?.values.chatID ?? "", waiting: waiting,
-                        answer: live?.actions.answer, live: live != nil, openSteps: openSteps,
+                        answer: live?.actions.answer, live: live != nil, recordID: live?.values.recordID ?? "",
+                        openSteps: live == nil ? openSteps : [], openTools: live != nil && opensTools == true,
                         attachmentNames: live?.values.attachmentNames[entry.id] ?? [], reply: entry.reply
                     )
                     .equatable()
@@ -1093,13 +1095,16 @@ private struct BlockRow: View, Equatable {
     var waiting: Bool
     var answer: (@MainActor @Sendable (String, String, BNApprovalOption, String) -> Void)?
     var live: Bool
-    var openSteps: Set<String> = []
+    var recordID: String
+    var openSteps: Set<String>
+    var openTools: Bool
     var attachmentNames: [String]
     var reply: String?
 
     nonisolated static func == (left: BlockRow, right: BlockRow) -> Bool {
         left.id == right.id && left.block == right.block && left.chatID == right.chatID && left.waiting == right.waiting && left.live == right.live
-            && left.openSteps == right.openSteps && left.attachmentNames == right.attachmentNames && left.reply == right.reply
+            && left.recordID == right.recordID && left.openSteps == right.openSteps && left.openTools == right.openTools
+            && left.attachmentNames == right.attachmentNames && left.reply == right.reply
     }
 
     var body: some View {
@@ -1129,7 +1134,9 @@ private struct BlockRow: View, Equatable {
             }
         case .tool(let title, let status, let steps):
             PhoneStepsView(
-                title: title, status: status, steps: steps, open: openSteps.contains(id), shown: openSteps)
+                title: title, status: status, steps: steps, open: openSteps.contains(id), shown: openSteps,
+                openTools: openTools)
+                .id([recordID, chatID, id])
         case .turnEnd(let parts):
             if let reply {
                 HStack(spacing: K.endGap) {

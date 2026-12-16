@@ -26,6 +26,7 @@ struct PhoneSettingsSheet<Voice: View>: View {
     @Environment(\.dismiss) private var dismiss
     @Environment(\.colorScheme) private var colorScheme
     @AppStorage(PhoneOpening.homeKey) private var opensOnHome: Bool?
+    @AppStorage(PhoneStepGroup.openKey, store: PhoneStepGroup.openStore) private var opensTools: Bool?
     @State private var showing: Shown?
     @State private var alertTarget: PhoneAlertSettings.Target?
     @State private var priorities: PhoneKeyPrioritiesRead?
@@ -134,17 +135,18 @@ struct PhoneSettingsSheet<Voice: View>: View {
                                 alertTarget = target
                             }
                         }
-                        row("Notifications", symbol: "bell", id: "notifications", last: toolsModel == nil, outside: true) {
+                        row("Notifications", symbol: "bell", id: "notifications", outside: true) {
                             PhoneRoot.openSettings()
                         }
                         if toolsModel != nil {
                             let target = priorityTarget
-                            row("API key priorities", symbol: "key", id: "keyPriorities", last: true) {
+                            row("API key priorities", symbol: "key", id: "keyPriorities") {
                                 guard let target, target == priorityTarget, priorities == nil else { return }
                                 priorities = PhoneKeyPrioritiesRead(target)
                             }
                             .disabled(target == nil)
                         }
+                        toolGroups
                     }
                     .background(RoundedRectangle(cornerRadius: 14, style: .continuous).fill(C.surface))
                     .overlay(RoundedRectangle(cornerRadius: 14, style: .continuous).stroke(C.line))
@@ -259,6 +261,23 @@ struct PhoneSettingsSheet<Voice: View>: View {
         Text(home ? "Home" : "Last chat").phoneFont(14.5).foregroundStyle(C.soft)
     }
 
+    private var toolGroups: some View {
+        Toggle(isOn: Binding(get: { opensTools == true }, set: { opensTools = $0 ? true : nil })) {
+            HStack(spacing: 12) {
+                Image(systemName: "list.bullet").phoneFont(16).foregroundStyle(C.soft)
+                    .frame(width: 24).accessibilityHidden(true)
+                Text("Open tool groups").phoneFont(16).foregroundStyle(C.text)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+        }
+        .toggleStyle(.switch).tint(C.accent)
+        .padding(.horizontal, 14)
+        .frame(minHeight: 50)
+        .accessibilityLabel("Open tool groups")
+        .accessibilityHint("Show tool rows by default in new groups without thoughts.")
+        .accessibilityIdentifier("settings.toolsOpen")
+    }
+
     private var appearance: some View {
         let dark = colorScheme == .dark
         return HStack(spacing: 12) {
@@ -282,7 +301,7 @@ struct PhoneSettingsSheet<Voice: View>: View {
     }
 
     private func row(
-        _ title: String, symbol: String, id: String, detail: String? = nil, last: Bool = false, outside: Bool = false,
+        _ title: String, symbol: String, id: String, detail: String? = nil, outside: Bool = false,
         action: @escaping @MainActor () -> Void
     ) -> some View {
         Button(action: action) {
@@ -298,9 +317,7 @@ struct PhoneSettingsSheet<Voice: View>: View {
             .contentShape(Rectangle())
         }
         .buttonStyle(PhonePlainStyle())
-        .overlay(alignment: .bottom) {
-            if !last { Rectangle().fill(C.line).frame(height: 1).padding(.leading, 50) }
-        }
+        .overlay(alignment: .bottom) { Rectangle().fill(C.line).frame(height: 1).padding(.leading, 50) }
         .accessibilityIdentifier("settings.\(id)")
     }
 }
