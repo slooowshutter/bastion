@@ -287,13 +287,23 @@ pub(super) async fn bookmarks(
     max_results: u32,
     pagination_token: Option<&str>,
 ) -> Result<Value, Failure> {
+    let mut url = format!("{}/2/users/{}/bookmarks?max_results={max_results}", setup.api, query_value(user_id));
+    if let Some(token) = pagination_token {
+        url.push_str(&format!("&pagination_token={}", query_value(token)));
+    }
+    read_posts(setup, old_names, access_token, &url).await
+}
+
+/// Missing ancestors use the same fields and expansions as bookmarks.
+pub(super) async fn lookup(setup: &Setup, old_names: &AtomicBool, access_token: &Secret, ids: &[String]) -> Result<Value, Failure> {
+    let url = format!("{}/2/tweets?ids={}", setup.api, ids.join(","));
+    read_posts(setup, old_names, access_token, &url).await
+}
+
+async fn read_posts(setup: &Setup, old_names: &AtomicBool, access_token: &Secret, url: &str) -> Result<Value, Failure> {
     loop {
         let old = old_names.load(Ordering::SeqCst);
-        let mut url = format!("{}/2/users/{}/bookmarks?max_results={max_results}", setup.api, query_value(user_id));
-        if let Some(token) = pagination_token {
-            url.push_str(&format!("&pagination_token={}", query_value(token)));
-        }
-        url.push_str(&format!("&{}&{USER_MEDIA_FIELDS}", if old { OLD_FIELDS } else { NEW_FIELDS }));
+        let url = format!("{url}&{}&{USER_MEDIA_FIELDS}", if old { OLD_FIELDS } else { NEW_FIELDS });
         let answer = get_answer(setup, &url, access_token).await?;
         // X names the parameter or the field in the message of an error, not in its `detail`.
         let body = String::from_utf8_lossy(&answer.body);
