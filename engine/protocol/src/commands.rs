@@ -296,6 +296,7 @@ impl Body {
             // Part 17 (CONTRACTS-17.md 7.4): the owner's tests are his own.
             Body::AnswerTestItem(_) => v2("answer_test_item").app_only(),
             Body::AnswerCurrentTest(_) => v2("answer_current_test").app_only(),
+            Body::ReopenCurrentTest(_) => v2("reopen_current_test").app_only(),
             // Part 18 (CONTRACTS-18.md, "Protocol rules" and "The approver
             // rule"): the keys of the Vault and the sign-in to X are the Mac
             // app's; the rest is the owner's, by the rule of part 10. A sync
@@ -337,6 +338,7 @@ impl Body {
             Body::ReadRecentTurns(_) => v2("read_recent_turns").beside().app_only(),
             Body::ReadProjectMerges(_) => v2("read_project_merges").beside().app_only(),
             Body::RunWorkspaceCommand(_) => v2("run_workspace_command").stored().approver(),
+            Body::CheckWorkspaceCommand(_) => v2("check_workspace_command").stored().beside().approver(),
             Body::ReadProjectPrompt(_) => v2("read_project_prompt").approver(),
             Body::SetProjectPrompt(_) => v2("set_project_prompt").stored().approver(),
             Body::ReadWorkspaceArtifact(_) => v2("read_workspace_artifact").beside().app_only(),

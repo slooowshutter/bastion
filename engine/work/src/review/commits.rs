@@ -127,14 +127,18 @@ impl Engine {
     }
 }
 
-async fn local(tools: &Tools, cwd: &Path, args: &[&str]) -> Result<Vec<u8>, EngineError> {
-    let env = [
+pub(super) fn local_env() -> [(String, String); 5] {
+    [
         ("GIT_CONFIG_GLOBAL".into(), "/dev/null".into()),
         ("GIT_CONFIG_NOSYSTEM".into(), "1".into()),
         ("GIT_NO_LAZY_FETCH".into(), "1".into()),
         ("GIT_ALLOW_PROTOCOL".into(), String::new()),
         ("GIT_GRAFT_FILE".into(), "/dev/null".into()),
-    ];
+    ]
+}
+
+async fn local(tools: &Tools, cwd: &Path, args: &[&str]) -> Result<Vec<u8>, EngineError> {
+    let env = local_env();
     let mut command = vec!["--no-optional-locks", "-c", "core.fsmonitor=", "-c", "core.hooksPath=/dev/null"];
     command.extend_from_slice(args);
     let (ran, bytes) = run_to_vec(&tools.git, &command, cwd, &env, TOOL_TIMEOUT).await.map_err(|error| {
@@ -184,7 +188,7 @@ async fn regular(path: &Path) -> Result<(), EngineError> {
     Ok(())
 }
 
-async fn directory(path: &Path) -> Result<(u64, u64), EngineError> {
+pub(super) async fn directory(path: &Path) -> Result<(u64, u64), EngineError> {
     let meta = fs::symlink_metadata(path).await.map_err(|_| changed())?;
     if !meta.is_dir() {
         return Err(changed());
@@ -197,7 +201,7 @@ fn line(bytes: &[u8]) -> Result<&str, EngineError> {
     text.strip_suffix('\n').ok_or_else(malformed)
 }
 
-fn oid(text: &str) -> Result<&str, EngineError> {
+pub(super) fn oid(text: &str) -> Result<&str, EngineError> {
     if !matches!(text.len(), 40 | 64) || !text.bytes().all(|b| b.is_ascii_hexdigit() && !b.is_ascii_uppercase()) {
         return Err(malformed());
     }
@@ -214,6 +218,10 @@ pub(super) struct Source {
 }
 
 impl Source {
+    pub(super) fn matches(&self, check: &pb::CheckWorkspaceCommand) -> bool {
+        self.head == check.head && self.base == check.base
+    }
+
     async fn read(tools: &Tools, ready: &Ready) -> Result<Self, EngineError> {
         let main = Path::new(&ready.project.main_path);
         let worktree = &ready.folder;

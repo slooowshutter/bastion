@@ -28,6 +28,18 @@ impl std::fmt::Debug for pb::RunWorkspaceCommand {
     }
 }
 
+impl std::fmt::Debug for pb::CheckWorkspaceCommand {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("CheckWorkspaceCommand(<redacted>)")
+    }
+}
+
+impl std::fmt::Debug for pb::AnswerCurrentTest {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("AnswerCurrentTest(<redacted>)")
+    }
+}
+
 impl std::fmt::Debug for pb::SetProjectPrompt {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.write_str("SetProjectPrompt(<redacted>)")

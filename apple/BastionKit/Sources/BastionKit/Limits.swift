@@ -14,6 +14,11 @@ public enum Limits {
     public static let usageRowsMax = 5_000
     /// Encoded report budget shared with local commit history, CONTRACTS-6 §14.
     public static let usageReportBytes = 786_432
+    /// Local workspace warning choices in percent (USAGE_WARN_PERCENTS).
+    public static let usageWarnPercents = [75, 90, 95]
+    public static let defaultUsageWarnPercent = usageWarnPercents[1]
+    /// Distinct tools in the folded Agents monitor (MONITOR_TOOLS_SHOWN).
+    public static let monitorToolsShown = 4
 
     /// Machine load reuses the hot process check of CONTRACTS-8 §19.
     public static let hotSampleEvery: TimeInterval = 180
@@ -35,6 +40,8 @@ public enum Limits {
     public static let handshakeTimeout: TimeInterval = 10
     /// The pong of the wake probe must arrive this soon, in seconds.
     public static let probeTimeout: TimeInterval = 2
+    /// Upper bound in seconds for a reviewed project check.
+    public static let toolTimeout: TimeInterval = 120
     /// Waits before each new connection attempt, in seconds. The last one repeats.
     public static let reconnectDelays: [TimeInterval] = [0, 1, 2, 5]
     /// A connection that stayed ready this long starts the reconnect waits
@@ -596,6 +603,8 @@ public enum Limits {
     public static let testNoteMaxBytes = 4_000
     /// "Later" hides a test item this long, in seconds (`TEST_LATER_FOR`).
     public static let testLaterFor: TimeInterval = 43_200
+    /// A recent test answer can be reopened for this many seconds (TEST_REOPEN_FOR).
+    public static let testReopenFor: TimeInterval = 604_800
 
     // Fix wave, brief "kit" (25 Nov 2026).
 

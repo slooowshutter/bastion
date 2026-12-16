@@ -777,6 +777,9 @@ message Command {
     SetProjectPrompt set_project_prompt = 392;
     ReadClaudeNewChatMode read_claude_new_chat_mode = 393;
     SetClaudeNewChatMode set_claude_new_chat_mode = 394;
+    CheckWorkspaceCommand check_workspace_command = 395;
+    // E4533. Only a recent confirmed answer can return to Open.
+    AnswerCurrentTest reopen_current_test = 396;
   }
 }
 
@@ -6890,4 +6893,11 @@ message SetClaudeNewChatMode {
   ReadClaudeNewChatMode target = 1;
   string expected_revision = 2;
   string mode = 3;
+}
+
+// CONTRACTS-workspace-check.md. Require this exact reviewed branch revision.
+message CheckWorkspaceCommand {
+  RunWorkspaceCommand run = 1;
+  string head = 2;
+  string base = 3;
 }

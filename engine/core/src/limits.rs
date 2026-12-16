@@ -529,6 +529,11 @@ pub const USAGE_ROWS_MAX: usize = 5_000;
 
 /// Encoded rows of one `usage_query` (768 KiB).
 pub const USAGE_REPORT_BYTES: usize = 786_432;
+/// Local workspace warning choices in percent (CONTRACTS-usage-warning).
+pub const USAGE_WARN_PERCENTS: [u8; 3] = [75, 90, 95];
+pub const DEFAULT_USAGE_WARN_PERCENT: u8 = USAGE_WARN_PERCENTS[1];
+/// Distinct tools in the folded Agents monitor (CONTRACTS-monitor).
+pub const MONITOR_TOOLS_SHOWN: usize = 4;
 
 /// Encoded samples of one `limit_history` (768 KiB).
 pub const LIMIT_REPORT_BYTES: usize = 786_432;
@@ -1426,6 +1431,9 @@ pub const TEST_NOTE_MAX_BYTES: usize = 4_000;
 
 /// "Later" hides a test item from "Needs you" this long.
 pub const TEST_LATER_FOR: Duration = Duration::from_secs(43_200);
+
+/// E4533. A confirmed test answer may return to Needs you within this interval.
+pub const TEST_REOPEN_FOR: Duration = Duration::from_secs(604_800);
 
 // ------------------------------------------ fix wave "net" (25 Nov 2026)
 

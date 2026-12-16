@@ -1120,6 +1120,7 @@ impl Engine {
                 refused("Manage project instructions from Bastion on a Mac.")
             }
             Body::RunWorkspaceCommand(_) if !approver => refused("Run a workspace command from Bastion on a Mac."),
+            Body::CheckWorkspaceCommand(_) if !approver => refused("Check a workspace from Bastion on a Mac."),
             Body::McpHeaderKeys(_) if !caller.local || !approver => refused("Manage header keys on the Mac that runs this server."),
             Body::CheckedChatAction(_) if self.touches_chief(body)? => refused("Open Chief to manage this chat."),
             Body::AnswerApproval(answer) if cli && answer.request_id.starts_with("hub-") => refused("Use the app."),
@@ -1290,6 +1291,7 @@ impl Engine {
             Body::CheckGitLogin(check) => self.check_login(&check.git_login_id).await.map(Outcome::GitLogin),
             Body::OpenTerminal(open) => self.open_terminal(open, local).await.map(Outcome::Terminal),
             Body::RunWorkspaceCommand(ask) => self.run_workspace_command(ask).await.map(Outcome::Terminal),
+            Body::CheckWorkspaceCommand(ask) => self.check_workspace_command(command_id, ask).await,
             // Part 3 (CONTRACTS-3.md section 11.1).
             Body::CreateChat(create) => self.create_user_chat(create).await.map(Outcome::Chat),
             Body::UpdateChat(update) => self.update_chat(update).await.map(Outcome::Chat),
@@ -1543,6 +1545,7 @@ impl Engine {
             // Part 17, wave 2 (CONTRACTS-17.md 7.4), card E1712: `progress.rs`.
             Body::AnswerTestItem(answer) => self.answer_test_item(&answer).await.map(|()| Outcome::Done(pb::Done {})),
             Body::AnswerCurrentTest(answer) => self.answer_current_test(answer).await.map(done),
+            Body::ReopenCurrentTest(check) => self.reopen_current_test(check).await.map(done),
             // Part 18 (CONTRACTS-18.md section 2), card E1803: `vault.rs`.
             Body::ChangeVaultPool(change) if matches!(change.action, Some(pb::change_vault_pool::Action::ConfigureElevenlabs(_))) => {
                 self.configure_elevenlabs(change, caller).await.map(Outcome::Vault)
@@ -2174,7 +2177,7 @@ impl Engine {
         if let Err(error) = self.guard(&body, caller, approver) {
             return answer(Err(error));
         }
-        // A private read or credential change belongs to this request alone. Never share it
+        // A private read, credential change or checked reopen belongs to this request alone. Never share it
         // with a concurrent caller that happens to supply the same command ID.
         if matches!(
             body,
@@ -2194,6 +2197,7 @@ impl Engine {
                 | Body::ReadProjectMerges(_)
                 | Body::ReadProjectPrompt(_)
                 | Body::ReadClaudeNewChatMode(_)
+                | Body::ReopenCurrentTest(_)
                 | Body::ReadChatPreview(_)
                 | Body::ReadWorkspaceArtifact(_)
                 | Body::PreparePullMerge(_)
@@ -2213,7 +2217,9 @@ impl Engine {
         ) {
             return answer(self.run(body, caller, &command_id).await);
         }
-        let stored = Engine::is_stored(&body);
+        // Check reserves a fixed unconfirmed result before starting its shell.
+        // Join a live call first, then let Check claim or read its own result.
+        let stored = Engine::is_stored(&body) && !matches!(body, Body::CheckWorkspaceCommand(_));
         let ttl = limits::COMMAND_RESULT_TTL.as_millis() as u64;
         let stored_result = || {
             if !stored {

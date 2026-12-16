@@ -39,7 +39,7 @@ fn validate(ask: &pb::RunWorkspaceCommand) -> Result<&pb::ReadBranchCommits, Eng
 
 impl Engine {
     /// Compare all three rows under one store lock after each worktree check.
-    async fn confirm_run(&self, ready: &Ready, ask: &pb::RunWorkspaceCommand) -> Result<(), EngineError> {
+    pub(super) async fn confirm_run(&self, ready: &Ready, ask: &pb::RunWorkspaceCommand) -> Result<(), EngineError> {
         commits::check_run_origin(self.tools().map_err(|_| changed())?, ready)
             .await
             .map_err(|_| changed())?;
@@ -65,8 +65,8 @@ impl Engine {
         Ok(())
     }
 
-    pub(crate) async fn run_workspace_command(&self, ask: pb::RunWorkspaceCommand) -> Result<pb::TerminalInfo, EngineError> {
-        let target = validate(&ask)?;
+    pub(super) async fn reviewed_workspace(&self, ask: &pb::RunWorkspaceCommand) -> Result<Ready, EngineError> {
+        let target = validate(ask)?;
         let ready = self.history_workspace(target).await.map_err(|_| changed())?;
         if ready.workspace.port_base != ask.port
             || ready.project.created_ms != ask.project_created_ms
@@ -76,7 +76,12 @@ impl Engine {
             return Err(changed());
         }
 
-        let line = self.archive_line(&target.workspace_id);
+        Ok(ready)
+    }
+
+    pub(crate) async fn run_workspace_command(&self, ask: pb::RunWorkspaceCommand) -> Result<pb::TerminalInfo, EngineError> {
+        let ready = self.reviewed_workspace(&ask).await?;
+        let line = self.archive_line(&ready.workspace.workspace_id);
         let _guard = line.lock().await;
         let before = self.branch_source(&ready).await.map_err(|_| changed())?;
         self.confirm_run(&ready, &ask).await?;
