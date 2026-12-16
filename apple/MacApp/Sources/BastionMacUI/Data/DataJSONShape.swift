@@ -40,6 +40,7 @@ struct DataJSONShape: Sendable {
         var rows: [Kind: IndexSet] = [:]
         var frequencies: [Frequency] = []
         var mixed: Bool { rows.count > 1 }
+        var quotedName: String { "\"" + RedisStringPreview.escaped(name, key: true) + "\"" }
 
         func matches(_ kind: Kind, in documents: IndexSet) -> IndexSet {
             if kind != .missing { return rows[kind] ?? [] }
@@ -52,6 +53,13 @@ struct DataJSONShape: Sendable {
         let name: String
         var documents = IndexSet()
         var fields: [Field] = []
+
+        func kind(row: Int, column: Int) -> Kind? {
+            guard documents.contains(row), fields.indices.contains(column) else { return nil }
+            let field = fields[column]
+            // A valid object contributes at most one type. Omitted rows were never documents.
+            return field.rows.keys.first { field.matches($0, in: documents).contains(row) } ?? .missing
+        }
     }
 
     // JSON numbers can be larger than a native numeric type. Compare their

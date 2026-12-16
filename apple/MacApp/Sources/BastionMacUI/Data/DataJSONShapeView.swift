@@ -14,6 +14,7 @@ struct DataJSONShapeView: View {
         let id = UUID()
         let group: Int
         var finding: DataJSONShape.Finding?
+        var grid = false
     }
 
     private struct Request: Equatable {
@@ -130,9 +131,10 @@ struct DataJSONShapeView: View {
             Text(verbatim: "\(count) loaded \(count == 1 ? "document" : "documents") with this object")
                 .accessibilityIdentifier("data.shape.scope")
             if group.fields.isEmpty { Text("No fields in this object").foregroundStyle(DataLook.mute) }
-        } else {
+        }
+        if level.finding == nil, group.parent == nil || level.grid {
             let scope = source.filtered ? "loaded, filtered rows" : "loaded rows"
-            Text(verbatim: "\(count) documents in \(sample.total) \(scope)" + (source.more ? " · More available" : ""))
+            Text(verbatim: "\(sample.documents.count) documents in \(sample.total) \(scope)" + (source.more ? " · More available" : ""))
                 .accessibilityIdentifier("data.shape.summary")
             Text("\(sample.fields.count) top-level fields").foregroundStyle(DataLook.mute)
             ForEach(DataJSONShape.Omission.allCases, id: \.self) { reason in
@@ -141,11 +143,13 @@ struct DataJSONShapeView: View {
                         .foregroundStyle(DataLook.mute)
                 }
             }
-            DataJSONFindings(sample: sample, expanded: $showsFindings) { finding in
-                guard showsFindings, current(report, at: level) else { return }
-                request = Request(action: .open(Visit(group: finding.group, finding: finding)))
+            if !level.grid {
+                DataJSONFindings(sample: sample, expanded: $showsFindings) { finding in
+                    guard showsFindings, current(report, at: level) else { return }
+                    request = Request(action: .open(Visit(group: finding.group, finding: finding)))
+                }
+                .disabled(request != nil)
             }
-            .disabled(request != nil)
         }
         if level.finding == nil, count > 0 {
             let shape = DataShapeAttachment(report: report, group: level.group) { id, group in
@@ -155,11 +159,36 @@ struct DataJSONShapeView: View {
                 .id(level.id)
                 .disabled(request != nil)
         }
+        if level.finding == nil, !group.fields.isEmpty {
+            Button(level.grid ? "Back to fields" : "Show type grid", systemImage: level.grid ? "list.bullet" : "tablecells") {
+                guard current(report, at: level) else { return }
+                request = Request(action: .open(Visit(group: level.group, grid: !level.grid)))
+            }
+            .disabled(request != nil)
+            .accessibilityIdentifier("data.shape.grid.toggle")
+        }
+        if level.grid {
+            DataJSONGrid(group: group, selected: report.source.grid.row) {
+                current(report, at: level)
+            } inspect: { row in
+                guard current(report, at: level), group.documents.contains(row) else { return }
+                request = Request(action: .inspect(row))
+            }
+            .id(level.id)
+            .disabled(request != nil)
+        } else {
+            fields(report, at: level)
+        }
+    }
+
+    private func fields(_ report: DataJSONShape.Report, at level: Visit) -> some View {
+        let group = report.shape.groups[level.group]
+        let count = group.documents.count
         let indices = level.finding.map { $0.index..<($0.index + 1) } ?? group.fields.indices
-        LazyVStack(alignment: .leading, spacing: 8) {
+        return LazyVStack(alignment: .leading, spacing: 8) {
             ForEach(indices, id: \.self) { i in
                 let field = group.fields[i]
-                let name = "\"" + RedisStringPreview.escaped(field.name, key: true) + "\""
+                let name = field.quotedName
                 Divider()
                 if level.finding == nil {
                     Text(verbatim: name)
