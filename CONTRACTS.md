@@ -147,6 +147,9 @@ The Rust names are in `engine/core/src/limits.rs`. The Swift names are in `apple
 | `TALK_HOLD_TAIL_MS` | 1,200 ms | Capture after releasing the focused Talk key | CONTRACTS-mac-talk.md §2 |
 | `HABIT_MAX` | 32 | Weekly project reports per host, leaving room for every run and note inside IDEA_LIST_BYTES | CONTRACTS-habits.md |
 | `HABIT_HISTORY` | 6 | Latest reports kept for one habit | CONTRACTS-habits.md |
+| `HABIT_BRIEF_LINES` | 6 | Visible lines before expanding a habit note | CONTRACTS-preview-display.md |
+| `REDIS_SEPARATOR_MAX` | 3 | Characters in a local Redis key separator | CONTRACTS-preview-display.md |
+| `DATA_PREVIEW_MATCHES_MAX` | 10,000 | Counted matches in an inspected text preview | CONTRACTS-preview-display.md |
 | `HABIT_UPCOMING` | 5 | Upcoming weekly slots that can be skipped or restored | CONTRACTS-habits.md |
 | `HABIT_EPOCH_MS` | 367,200,000 ms | First Monday at 06:00 UTC after the Unix epoch | CONTRACTS-habits.md |
 | `HABIT_WEEK_MS` | 604,800,000 ms | Report duration and weekly period | CONTRACTS-habits.md |

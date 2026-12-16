@@ -1043,6 +1043,8 @@ pub const IDEA_LIST_BYTES: usize = 786_432;
 
 // Weekly report bounds and UTC schedule (CONTRACTS-habits.md).
 pub const HABIT_MAX: usize = 32;
+/// Lines of a collapsed habit note (CONTRACTS-preview-display.md).
+pub const HABIT_BRIEF_LINES: usize = 6;
 pub const HABIT_HISTORY: usize = 6;
 pub const HABIT_UPCOMING: usize = 5;
 pub const HABIT_EPOCH_MS: u64 = 367_200_000;
@@ -1288,6 +1290,10 @@ pub const DATA_PAGE_ROWS: usize = 200;
 
 /// Rows of one console result (CONTRACTS-13.md 3.8).
 pub const DATA_QUERY_ROWS_MAX: usize = 1_000;
+/// Characters of the local key separator (CONTRACTS-preview-display.md).
+pub const REDIS_SEPARATOR_MAX: usize = 3;
+/// Matches counted by Find in a loaded preview (CONTRACTS-preview-display.md).
+pub const DATA_PREVIEW_MATCHES_MAX: usize = 10_000;
 
 /// Visual comparison of plan and actual rows per loop (CONTRACTS-13.md).
 pub const DATA_PLAN_ESTIMATE_FACTOR: usize = 4;

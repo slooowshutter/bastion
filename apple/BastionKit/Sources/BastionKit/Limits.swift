@@ -394,6 +394,7 @@ public enum Limits {
 
     // Weekly report bounds and UTC schedule (CONTRACTS-habits.md).
     public static let habitMax = 32
+    public static let habitBriefLines = 6
     public static let habitHistory = 6
     public static let habitUpcoming = 5
     public static let habitEpochMs: UInt64 = 367_200_000
@@ -487,6 +488,8 @@ public enum Limits {
     public static let dataPageRows = 200
     /// Rows of one console result (`DATA_QUERY_ROWS_MAX`).
     public static let dataQueryRowsMax = 1_000
+    public static let redisSeparatorMax = 3
+    public static let dataPreviewMatchesMax = 10_000
     /// PostgreSQL row estimate warning factor (`DATA_PLAN_ESTIMATE_FACTOR`).
     public static let dataPlanEstimateFactor = 4
     /// The text of one cell in a page or a console result, in bytes
