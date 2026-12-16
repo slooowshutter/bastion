@@ -103,8 +103,14 @@ struct HomeProjects<Row: View>: View {
         titleWhenPicked = opened
     }
 
+    private func currentProject(in items: [HomeProjectSummary]) -> AgentsProject.ID? {
+        if let requested = opened ?? selected { return requested }
+        if focus == nil, let preferred = WorkspaceMachineDefault.preferred(in: items, model: model) { return preferred }
+        return items.first?.id
+    }
+
     private func stillSelected(_ item: HomeProjectSummary) -> Bool {
-        guard (opened ?? selected ?? projects.first?.id) == item.id, focus == nil || focus == item.organizationKey else { return false }
+        guard currentProject(in: projects) == item.id, focus == nil || focus == item.organizationKey else { return false }
         return item.current(in: work)
     }
 
@@ -112,10 +118,10 @@ struct HomeProjects<Row: View>: View {
         let notion = model.layout() == .notion
         let showOwners = model.showsProjectOrganizations && (!organizations.isEmpty || focus != nil || (notion && model.owner?.work != nil))
         if !projects.isEmpty || showOwners {
-            let requested = opened ?? selected
             let scope = focus
             let items = projects.filter { scope == nil || $0.organizationKey == scope }
-            let current = requested == nil ? items.first : items.first { $0.id == requested }
+            let requested = currentProject(in: items)
+            let current = items.first { $0.id == requested }
             let wide = width >= M.wideFrom
             let layout = wide ? AnyLayout(HStackLayout(alignment: .top, spacing: M.columnGap))
                 : AnyLayout(VStackLayout(alignment: .leading, spacing: M.groupGap))

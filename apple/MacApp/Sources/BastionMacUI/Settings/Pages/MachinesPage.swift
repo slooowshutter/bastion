@@ -7,9 +7,8 @@ import SwiftUI
 // row: its glyph in a rounded square, its name and its model, what the app
 // knows of it, and its state; then a "…" with the host chip's menu for it,
 // and "Add a phone" and "Add a machine…" under the rows. The rows follow the
-// hosts while the page shows (`MachinesFeed`). The web's rows of "New
-// workspaces" ("Run new workspaces on", "Keep … awake while agents work")
-// are left out: the app has neither behavior. Card A1702: a machine that
+// hosts while the page shows. Card A4491 adds the preferred Mac for
+// unscoped projects in Home. Card A1702: a machine that
 // needs an update says so, with its reason line under its name, and its
 // "…" has "Update…" first (CONTRACTS-17.md 2.4). Card A1903: under each
 // row, the health of its machine, its Keep awake and its restart
@@ -149,6 +148,9 @@ private struct MachinesList: View {
                 }
             }
             MachinesButtons(model: model, feed: feed, found: found)
+            if found == nil, model.app?.chat.defaults != nil {
+                NewWorkspaceMachine(model: model, feed: feed)
+            }
         }
         // The hosts are read again while the rows show (card A951b).
         .onAppear {
@@ -175,6 +177,82 @@ private struct MachinesList: View {
     private func belongsToPage(_ note: Notification) -> Bool {
         guard let window = note.object as? NSWindow else { return false }
         return (window.windowController as? SettingsWindowController)?.model === model
+    }
+}
+
+private struct NewWorkspaceMachine: View {
+    @ObservedObject var model: SettingsModel
+    @ObservedObject var feed: MachinesFeed
+    @State private var anchor = MachinesAnchor()
+    @State private var visit = UUID()
+    @State private var problem: String?
+
+    private func current(_ shown: UUID) -> AppModel? {
+        guard shown == visit, let app = model.app, feed.app === app, model.page == .machines,
+              model.query.isEmpty, !model.confirmingRestore, let window = anchor.view?.window,
+              (window.windowController as? SettingsWindowController)?.model === model,
+              window.attachedSheet == nil, NSApp.modalWindow == nil else { return nil }
+        return app
+    }
+
+    var body: some View {
+        if let app = model.app {
+            let selection = WorkspaceMachineDefault(app)
+            let selected = selection.selected
+            let tokens = model.tokens
+            let shown = visit
+            VStack(alignment: .leading, spacing: SettingsMetrics.rowPadding) {
+                SettingsHeading(title: "New workspaces", tokens: tokens) {
+                    Text("Saved on this Mac only.").foregroundStyle(Color(tokens.soft)).text(tokens, SettingsMetrics.noteFont)
+                }
+                HStack(spacing: SettingsMetrics.rowSpacing) {
+                    Text("Run new workspaces on").foregroundStyle(Color(tokens.text)).text(tokens, SettingsMetrics.labelFont)
+                    Spacer()
+                    ProjectMenuField(id: "machines.newOn", choices: selection.choices, value: selected?.choice.value ?? "",
+                                     label: "Run new workspaces on", tokens: tokens) { value in
+                        guard let owner = current(shown) else { return }
+                        problem = selection.choose(value, in: owner) ? nil : "The machines changed. Choose again."
+                        visit = UUID()
+                    }
+                }
+                if selected == nil, selection.saved != nil {
+                    Text("The preferred Mac is offline or no longer paired. Home uses Automatic. Choose Automatic to clear the preference.")
+                        .foregroundStyle(Color(tokens.soft)).text(tokens, SettingsMetrics.descriptionFont)
+                } else {
+                    Text("Home uses this preference only when no project is selected. Each project stays on its own Mac.")
+                        .foregroundStyle(Color(tokens.soft)).text(tokens, SettingsMetrics.descriptionFont)
+                }
+                if let selected {
+                    MachinesButton(tokens: tokens, title: "New workspace…", on: true) {
+                        guard let owner = current(shown), let main = owner.host.window else { return }
+                        let options = selection.repositories(in: owner)
+                        guard !options.isEmpty else {
+                            problem = "No eligible Git project is available on this Mac."
+                            return
+                        }
+                        problem = nil
+                        let menu = ProjectMenuField.menu(choices: options.map(\.choice), value: nil, tokens: tokens) { value in
+                            guard current(shown) === owner, let target = options.first(where: { $0.choice.value == value }) else { return }
+                            if !selection.review(target, in: owner, window: main) {
+                                problem = "Check the Mac, project and Sidebar selection before opening Home."
+                            }
+                        }
+                        _ = feed.present(menu, anchor.view, true)
+                    }
+                    .help("Choose a project on \(selected.choice.label) to review in Home. Creation needs confirmation.")
+                    .accessibilityIdentifier("machines.newWorkspace")
+                }
+                if let problem {
+                    Text(problem).foregroundStyle(Color(tokens.text)).text(tokens, SettingsMetrics.descriptionFont)
+                }
+            }
+            .fixedSize(horizontal: false, vertical: true)
+            .background(MachinesAnchorView(anchor: anchor))
+            .onDisappear { visit = UUID() }
+            .onReceive(NotificationCenter.default.publisher(for: NSWindow.willCloseNotification)) { note in
+                if let window = note.object as? NSWindow, anchor.view?.window === window { visit = UUID() }
+            }
+        }
     }
 }
 
