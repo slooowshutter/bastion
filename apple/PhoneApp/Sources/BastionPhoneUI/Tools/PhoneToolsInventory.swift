@@ -12,13 +12,17 @@ struct PhoneToolsInventory: View {
     @State private var reader = PhoneToolsInventoryRead()
     @State private var visible = false
     @State private var confirming = false
+    @State private var confirmingCopy = false
 
     private var active: Bool { visible && phase == .active && selected() }
 
     private var readLabel: String {
+        if let progress = reader.copyProgress { return progress }
         if reader.busy { return reader.servers == nil ? "Reading…" : "Updating…" }
         return reader.servers == nil ? "Read" : "Refresh"
     }
+
+    private var unavailable: Bool { reader.busy || reader.review != nil || reader.copyReview != nil }
 
     var body: some View {
         let options = active ? PhoneToolsInventoryRead.options(machine, model: model) : []
@@ -61,7 +65,7 @@ struct PhoneToolsInventory: View {
                     }
                     .frame(minHeight: PhoneTheme.Metric.tap)
                     .foregroundStyle(C.accent)
-                    .disabled(reader.busy || reader.review != nil)
+                    .disabled(unavailable)
                     .accessibilityIdentifier("tools.inventory.read")
                     if let problem = reader.problem { Text(verbatim: problem) }
                     if let text = reader.confirmation {
@@ -75,13 +79,16 @@ struct PhoneToolsInventory: View {
                             }
                     }
                     if let servers = reader.servers {
-                        PhoneToolsInventoryRows(servers: servers, agent: choice.keys.agent) { server in
+                        PhoneToolsInventoryRows(servers: servers, agent: choice.keys.agent, shareable: reader.shareable, copy: { server in
+                            reader.reviewCopy(server, choice: choice, visit: visit, revision: revision,
+                                              on: machine, model: model, selected: { active })
+                        }) { server in
                             if reader.prepare(server, choice: choice, visit: visit, revision: revision,
                                               on: machine, model: model, selected: active) {
                                 confirming = true
                             }
                         }
-                        .disabled(reader.busy || reader.review != nil)
+                        .disabled(unavailable)
                     }
                 }
             }
@@ -96,14 +103,28 @@ struct PhoneToolsInventory: View {
         } message: { target in
             Text(verbatim: target.detail)
         }
+        .alert(Text(verbatim: reader.copyReview?.question ?? ""), isPresented: $confirmingCopy,
+               presenting: reader.copyReview) { proposed in
+            Button("Add to hub") {
+                reader.confirmCopy(proposed, on: machine, model: model, selected: { active })
+            }
+            Button("Cancel", role: .cancel) { reader.cancelCopy(proposed) }
+        } message: { proposed in
+            Text(verbatim: proposed.detail)
+        }
+        .onChange(of: reader.copyReview?.target.id) { _, id in
+            confirmingCopy = active && id != nil
+        }
         .onAppear { visible = true }
         .onDisappear {
             visible = false
             confirming = false
+            confirmingCopy = false
             reader.reset([])
         }
         .onChange(of: options, initial: true) { _, latest in
             confirming = false
+            confirmingCopy = false
             reader.reset(latest)
         }
     }
@@ -112,6 +133,8 @@ struct PhoneToolsInventory: View {
 struct PhoneToolsInventoryRows: View {
     let servers: [BNAgentServer]
     let agent: String
+    var shareable: Set<String> = []
+    var copy: (@MainActor (BNAgentServer) -> Void)? = nil
     var change: (@MainActor (BNAgentServer) -> Void)? = nil
 
     private enum Purpose { case signIn, sharing, other }
@@ -137,9 +160,11 @@ struct PhoneToolsInventoryRows: View {
             ForEach(login, id: \.name) { row($0) }
         }
         if let sharing = groups[.sharing] {
-            heading("Review sharing on Mac")
-            Text("In Settings → Agents → What each agent loads, look for Give to every agent in the server menu.")
-                .accessibilityIdentifier("tools.inventory.sharing")
+            heading(shareable.isEmpty ? "Review sharing on Mac" : "Share in the hub")
+            if sharing.contains(where: { !shareable.contains($0.name) }) {
+                Text("In Settings → Agents → What each agent loads, look for Give to every agent in the server menu.")
+                    .accessibilityIdentifier("tools.inventory.sharing")
+            }
             ForEach(sharing, id: \.name) { row($0) }
         }
         if let other = groups[.other] {
@@ -187,6 +212,14 @@ struct PhoneToolsInventoryRows: View {
                 .accessibilityLabel(Text(verbatim: "Use \(server.name) with \(who)"))
                 .accessibilityHint("Review the change for all accounts and folders on this Mac.")
                 .accessibilityIdentifier("tools.inventory.switch." + server.name)
+            }
+            if let copy, shareable.contains(server.name) {
+                Button("Review hub copy") { copy(server) }
+                    .foregroundStyle(C.accent)
+                    .frame(minHeight: PhoneTheme.Metric.tap)
+                    .accessibilityLabel(Text(verbatim: "Review adding \(server.name) to the hub"))
+                    .accessibilityHint("Checks this server before you confirm. The original stays in place.")
+                    .accessibilityIdentifier("tools.inventory.copy." + server.name)
             }
         }
         .frame(maxWidth: .infinity, alignment: .leading)
