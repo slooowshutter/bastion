@@ -57,6 +57,7 @@ struct AgentsSteps: View {
     @State private var visibleInspector: String?
     @State private var opened: AgentsStepChoice?
     @State private var returning: String?
+    @State private var newestFirstVisit: UUID?
     @FocusState private var focus: String?
     private var look: DashboardLook { model.look }
 
@@ -74,6 +75,11 @@ struct AgentsSteps: View {
         let newestFirst: [AgentsToolCall] = calls.reversed()
         let strip = timeline(newestFirst, selected: call?.id)
         let live = running(call, calls: calls, source: recent?.source)
+        let canSort = visible && detail.steps.count > 1 && link.arming.onScreen && model.page == .agents
+            && !model.needsYou.windowHidden && !model.needsYou.cover.covered
+            && (needsCalls ? recent != nil : link.toolSource(detail.agent).map {
+                $0.state.approvals.isEmpty && $0.state.chat.state != .requiresAction
+            } == true)
         AgentsStepTimes(model: model, clock: live?.clock, calls: live?.calls ?? []) { elapsed in
             VStack(alignment: .leading, spacing: 0) {
                 if detail.request != nil || detail.agent.status == .needsYou {
@@ -85,7 +91,7 @@ struct AgentsSteps: View {
                     if let call {
                         inspector(call, elapsed: elapsed[call.id], in: newestFirst)
                     } else {
-                        list(elapsed, results: results)
+                        list(elapsed, results: results, canSort: canSort)
                     }
                 }
             }
@@ -95,6 +101,7 @@ struct AgentsSteps: View {
             visible = false
             opened = nil
             returning = nil
+            newestFirstVisit = nil
         }
         // A request can arrive between the click and the first inspector draw.
         // In that case the displayed call ID is nil both before and after the click.
@@ -170,13 +177,34 @@ struct AgentsSteps: View {
         }
     }
 
-    private func list(_ elapsed: [String: String], results: [String?]) -> some View {
-        VStack(alignment: .leading, spacing: 0) {
+    private func list(_ elapsed: [String: String], results: [String?], canSort: Bool) -> some View {
+        let visit = link.accessVisit
+        // The inspector, result lines and accessibility IDs use the original indices.
+        let steps = detail.steps.enumerated()
+        let rows = newestFirstVisit == visit ? Array(steps.reversed()) : Array(steps)
+        return VStack(alignment: .leading, spacing: 0) {
             let count = detail.tools.reduce(0) { $0 + $1.calls }
-            Text("Showing \(detail.steps.count) of \(count) loaded \(count == 1 ? "call" : "calls")")
-                .font(look.ui(12)).foregroundStyle(look.muted)
-                .accessibilityIdentifier("dashboard.agents.steps.count")
-            ForEach(Array(detail.steps.enumerated()), id: \.element.id) { index, step in
+            HStack {
+                Text("Showing \(detail.steps.count) of \(count) loaded \(count == 1 ? "call" : "calls")")
+                    .font(look.ui(12)).foregroundStyle(look.muted)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .accessibilityIdentifier("dashboard.agents.steps.count")
+                if canSort {
+                    Spacer(minLength: 0)
+                    Toggle("Newest first", isOn: Binding(
+                        get: { newestFirstVisit == visit },
+                        set: { value in
+                            guard visible, link.accessVisit == visit else { return }
+                            newestFirstVisit = value ? visit : nil
+                        }
+                    ))
+                    .toggleStyle(.checkbox).controlSize(.small)
+                    .fixedSize()
+                    .accessibilityLabel("Newest first")
+                    .accessibilityIdentifier("dashboard.agents.steps.newestFirst")
+                }
+            }
+            ForEach(rows, id: \.element.id) { index, step in
                 let time = elapsed[step.id]
                 let result = results.indices.contains(index) ? results[index] : nil
                 let label = "Inspect \(step.label), \(status(step.activity, elapsed: time))"
@@ -213,10 +241,10 @@ struct AgentsSteps: View {
         }
         .onKeyPress(keys: [.upArrow, .downArrow, .home, .end]) { key in
             guard visible, key.modifiers.intersection([.control, .command, .option, .shift]).isEmpty,
-                  let index = detail.steps.firstIndex(where: { $0.id == focus }),
-                  let next = AgentsToolCall.destination(key.key, current: index, count: detail.steps.count)
+                  let index = rows.firstIndex(where: { $0.element.id == focus }),
+                  let next = AgentsToolCall.destination(key.key, current: index, count: rows.count)
             else { return .ignored }
-            focus = detail.steps[next].id
+            focus = rows[next].element.id
             return .handled
         }
     }
