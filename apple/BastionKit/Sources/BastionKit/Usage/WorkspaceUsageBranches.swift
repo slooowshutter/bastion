@@ -84,6 +84,14 @@ struct WorkspaceUsageBranches {
         members.filter { $0.root == $0.id || !folded.contains($0.root) }
     }
 
+    /// The report walks breadth first, while the rows are ordered by creation time.
+    func matches(_ request: AgentBranchReport.Request) -> Bool {
+        let ids = Set(members.lazy.filter { $0.root == request.rootID }.map(\.id))
+        return ids.count > 1 && ids.count == request.chatIDs.count && links.allSatisfy {
+            !ids.contains($0.request.chatID) || request.contains($0.request, parent: $0.parent)
+        }
+    }
+
     enum Move: Equatable {
         case focus(String)
         case fold(String, Bool)
