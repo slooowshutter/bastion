@@ -6,8 +6,15 @@ import XCTest
         let app = Sim.launch(["--fixture", "--setup-failed", "--fixture-tool-comparison"])
         let home = Sim.element(app, "home.menu")
         let chat = Sim.element(app, "chat.menu")
-        Sim.until(30, "Dashboard or last chat") { home.exists || chat.exists }
-        (home.exists ? home : chat).tap()
+        Sim.until(30, "Dashboard or last chat") { home.isHittable || chat.isHittable }
+        if home.isHittable {
+            // A temporary chat from a previous launch may be gone. Only a chat has the project rail.
+            home.tap()
+            Sim.wait(app, "drawer.workspace.fixture.ws-tie").tap()
+            let composer = Sim.wait(app, "composer.attach")
+            Sim.until(15, "Live chat") { composer.isEnabled && composer.isHittable }
+        }
+        chat.tap()
         Sim.wait(app, "drawer.rail").tap()
         Sim.wait(app, "rail.settings").tap()
         let tools = Sim.wait(app, "settings.tools")
