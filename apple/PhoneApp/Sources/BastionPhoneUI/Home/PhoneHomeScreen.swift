@@ -207,6 +207,8 @@ struct PhoneHomeScreen: View {
             .frame(minHeight: PhoneTheme.ChatsSheet.headHeight)
             if response == nil, let visit = tests, let id = visit.answers.confirmedTest(in: visit.model, homeVisit: visit.id) {
                 NeedsYouResponse.testAnswer(visit.answers, id: id)
+            } else if response == nil, let visit = tests, let id = visit.answers.confirmedChief(in: visit.model, homeVisit: visit.id) {
+                NeedsYouResponse.chiefAnswer(visit.answers, id: id)
             } else {
                 NeedsYouResponse(response: $response)
             }
@@ -334,6 +336,9 @@ struct PhoneHomeScreen: View {
         .onChange(of: shown) { if !shown { library = nil } }
         .onChange(of: phase) { if phase != .active && library == .artifacts { library = nil } }
         .onChange(of: tests != nil) { if tests == nil { leaveTests() } }
+        .onChange(of: tests.flatMap { $0.answers.staleChiefReceipt(in: $0.model) }) { _, id in
+            if let id { testAnswers?.dismissChiefReceipt(id) }
+        }
         .onDisappear { leaveTests() }
         .sheet(item: $library) { page in
             if let memoryModel, shown && library == page {
@@ -395,6 +400,7 @@ struct PhoneHomeScreen: View {
 
     private func leaveTests() {
         testAnswers?.dismissHomeTestReceipt(testVisit)
+        if testAnswers?.chiefSubmission?.homeVisit == testVisit { testAnswers?.dismissChiefReceipt() }
         testVisit = UUID()
     }
 

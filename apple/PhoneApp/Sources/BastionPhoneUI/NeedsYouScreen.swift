@@ -542,7 +542,7 @@ final class NeedsYouAnswers {
             guard home.answer == answer, home.permits(),
                   answer != .doesNotWork || HomeTestAction.validNote(note) else { return }
         }
-        guard canAnswer(test, model: model), let target = test.target,
+        guard state.chiefSending.isEmpty, canAnswer(test, model: model), let target = test.target,
               answer == .doesNotWork || ((answer == .works || answer == .later) && note.isEmpty),
               let connection = model.connection(ofRecord: test.recordID) else { return }
         let key = test.key
@@ -606,6 +606,7 @@ struct NeedsYouActions: Sendable {
     /// Card A3012. An answer to an item of Chief: its choice (empty: the
     /// owner's words alone), and his words.
     var answerChief: @MainActor @Sendable (NeedsYouChief, String, String) -> Void = { _, _, _ in }
+    var submitChief: (@MainActor @Sendable (NeedsYouChief, String, String, @escaping @MainActor () -> Bool) -> Void)?
     /// Card A3012. Opens the workspace that an item of Chief names, on its
     /// Mac. Nil: the item names it, and nothing opens.
     var openWorkspace: (@MainActor @Sendable (_ recordID: String, _ workspaceID: String) -> Void)?
@@ -623,12 +624,12 @@ struct NeedsYouActions: Sendable {
 /// answer of Chief's item that needs the owner's words.
 private enum NeedsYouNoting: Identifiable {
     case test(NeedsYouTest)
-    case chief(NeedsYouChief, choiceID: String)
+    case chief(NeedsYouChief, choiceID: String, visit: UUID?, filter: NeedsYouFilter, id: UUID)
 
     var id: String {
         switch self {
         case .test(let test): "test/" + test.id
-        case .chief(let chief, let choiceID): "chief/" + chief.id + "/" + choiceID
+        case .chief(_, _, _, _, let id): "chief/" + id.uuidString
         }
     }
 }
@@ -729,9 +730,11 @@ struct NeedsYouScreen: View {
         next = answers.flatMap { NeedsYouNextTest(after: test, visible: visible, filter: filter, answers: $0) }.map(Next.test)
     }
 
-    private func answer(_ chief: NeedsYouChief, _ choice: String, note: String = "", visible: [NeedsYouChief]) {
+    private func answer(_ chief: NeedsYouChief, _ choice: String, note: String = "", visible: [NeedsYouChief],
+                        permits: @escaping @MainActor () -> Bool) {
         let previous = answers?.chiefSubmission?.id
-        actions.answerChief(chief, choice, note)
+        if let submit = actions.submitChief { submit(chief, choice, note, permits) }
+        else { actions.answerChief(chief, choice, note) }
         guard answers?.chiefSubmission?.id != previous else { next = nil; return }
         next = answers.flatMap { NeedsYouNextChief(after: chief, visible: visible, filter: filter, answers: $0) }.map(Next.chief)
     }
@@ -854,14 +857,58 @@ struct NeedsYouScreen: View {
                 NeedsYouNoteSheet(words: .doesNotWork(test), available: {
                     phase == .active && (actions.permitsAnswer?(test) ?? test.canAnswer)
                 }) { note in answer(test, .doesNotWork, note: note, visible: matches.visible.tests) }
-            case .chief(let chief, let choiceID):
-                NeedsYouNoteSheet(words: NeedsYouChiefWords.note(chief, choiceID: choiceID)) { note in
-                    answer(chief, choiceID, note: note, visible: matches.visible.chief)
+            case .chief(let chief, let choiceID, let visit, let selection, _):
+                let present: @MainActor () -> Bool = {
+                    guard actions.submitChief != nil else { return true }
+                    guard visit != nil, visit == answers?.listVisit, selection == filter, phase == .active,
+                          let source = approvalSource, NeedsYouChiefReceipt(chief, in: source.model) != nil
+                    else { return false }
+                    return self.noting == nil || self.noting?.id == noting.id
+                }
+                NeedsYouNoteSheet(
+                    words: NeedsYouChiefWords.note(chief, choiceID: choiceID),
+                    available: { self.noting?.id == noting.id && present() },
+                    valid: { !chief.checked || CheckedChiefAnswer.request(chief.item, choiceID: choiceID, note: $0) != nil },
+                    unavailable: "This item is no longer available. Copy your note before closing."
+                ) { note in
+                    guard self.noting?.id == noting.id, present() else { return }
+                    answer(chief, choiceID, note: note, visible: matches.visible.chief, permits: present)
                 }
             }
         }
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier("screen.needsYou")
+    }
+
+    private func chiefCard(_ item: NeedsYouChief, in values: NeedsYouValues) -> some View {
+        let live = actions.submitChief != nil
+        let visit = answers?.listVisit
+        let selection = filter
+        let draw = retryVisit
+        let current: @MainActor () -> Bool = {
+            guard live else { return true }
+            guard phase == .active, noting == nil, visit != nil, answers?.listVisit == visit, retryVisit == draw,
+                  filter == selection, let source = approvalSource, NeedsYouChiefReceipt(item, in: source.model) != nil
+            else { return false }
+            return true
+        }
+        return ChiefAnswerArm(chief: item, visit: live && current() ? draw : nil) { armed in
+            let permits: @MainActor () -> Bool = { !live || (current() && armed()) }
+            return NeedsYouChiefCard(
+                chief: item, manyMachines: values.manyMachines,
+                answer: { choice in
+                    guard permits() else { return }
+                    answer(item, choice, visible: values.chief, permits: permits)
+                },
+                note: { choice in
+                    guard permits() else { return }
+                    noting = .chief(item, choiceID: choice, visit: visit, filter: selection, id: UUID())
+                },
+                openWorkspace: opener(item),
+                openPlan: { phoneChief.showPlan(item.recordID, item.item.planID) },
+                blocked: !permits() || (live && answers?.state.chiefSending.isEmpty != true)
+            )
+        }
     }
 
     @ViewBuilder private func groups(_ values: NeedsYouValues, starts: [PhoneHomeFailedStart], turns: [NeedsYouFailedTurns.Item],
@@ -872,12 +919,7 @@ struct NeedsYouScreen: View {
             NeedsYouChiefHead(count: values.chief.count)
             VStack(spacing: N.cardGap) {
                 ForEach(values.chief) { item in
-                    NeedsYouChiefCard(
-                        chief: item, manyMachines: values.manyMachines, answer: { answer(item, $0, visible: values.chief) },
-                        note: { noting = .chief(item, choiceID: $0) },
-                        openWorkspace: opener(item),
-                        openPlan: { phoneChief.showPlan(item.recordID, item.item.planID) }
-                    )
+                    chiefCard(item, in: values)
                     .id(item.key)
                     .background {
                         if case .chief(let pending) = reveal, pending.key == item.key {
@@ -1609,6 +1651,8 @@ struct NeedsYouNoteWords: Equatable, Sendable {
 struct NeedsYouNoteSheet: View {
     var words: NeedsYouNoteWords
     var available: @MainActor () -> Bool = { true }
+    var valid: @MainActor (String) -> Bool = { _ in true }
+    var unavailable = "This test is no longer available. Copy your note before closing."
     var send: @MainActor (String) -> Void
 
     @Environment(\.dismiss) private var dismiss
@@ -1641,7 +1685,7 @@ struct NeedsYouNoteSheet: View {
                         .padding(.top, N.noteFieldTop)
                         .accessibilityLabel(words.field)
                         .accessibilityIdentifier("needsYou.note.field")
-                    Text(available() ? words.hint : "This test is no longer available. Copy your note before closing.")
+                    Text(available() ? words.hint : unavailable)
                         .phoneFont(N.noteHintSize, lineHeight: N.noteHintLine)
                         .foregroundStyle(C.mute)
                         .fixedSize(horizontal: false, vertical: true)
@@ -1679,8 +1723,9 @@ struct NeedsYouNoteSheet: View {
                 .fixedSize(horizontal: false, vertical: true)
                 .accessibilityAddTraits(.isHeader)
             Spacer(minLength: 0)
+            let shown = note
             Button {
-                guard available() else { return }
+                guard available(), !trimmed.isEmpty, valid(trimmed), shown.utf8.elementsEqual(note.utf8) else { return }
                 send(trimmed)
                 dismiss()
             } label: {
@@ -1694,7 +1739,7 @@ struct NeedsYouNoteSheet: View {
             }
             .buttonStyle(PhonePlainStyle())
             .tapTarget(height: N.noteSendHeight)
-            .disabled(trimmed.isEmpty || !available())
+            .disabled(trimmed.isEmpty || !available() || !valid(trimmed))
             .accessibilityIdentifier("needsYou.note.send")
         }
         .padding(.horizontal, PhoneTheme.Metric.side)

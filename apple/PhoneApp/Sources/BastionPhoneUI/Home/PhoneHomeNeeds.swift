@@ -22,6 +22,7 @@ struct PhoneHomeNeeds: Equatable, Sendable {
         let title: String
         let detail: String
         var test: NeedsYouTest?
+        var chief: NeedsYouChief?
 
         var id: String { kind.rawValue + "/" + key }
     }
@@ -56,9 +57,11 @@ struct PhoneHomeNeeds: Equatable, Sendable {
 
         // Each list already filters out answered or hidden items and keeps its oldest first.
         var rows: [Item] = []
+        let questions = Dictionary(grouping: needs.chief, by: \.id)
         for chief in needs.chief {
             let place = chief.place(manyMachines: many)
-            rows.append(Item(kind: .chief, key: chief.id, title: chief.title, detail: place.isEmpty ? chief.machine.name : place))
+            rows.append(Item(kind: .chief, key: chief.id, title: chief.title, detail: place.isEmpty ? chief.machine.name : place,
+                             chief: chief.checked && chief.item.kind == .question && questions[chief.id]?.count == 1 ? chief : nil))
         }
         let direct = attention.filter { $0.status != .failed }
         var shown: [PhoneChatRef: NeedsYouAsk] = [:]
@@ -164,6 +167,11 @@ struct PhoneHomeNeedsList: View {
         VStack(spacing: 0) {
             ForEach(rows) { item in
                 row(item)
+                if let tests, let chief = item.chief {
+                    PhoneHomeChief(chief: chief, visit: tests, interacted: interacted) {
+                        expanded || needs.items.contains { $0.id == item.id }
+                    }
+                }
                 if let tests, let test = item.test {
                     PhoneHomeTest(test: test, visit: tests, interacted: interacted) {
                         expanded || needs.items.contains { $0.id == item.id }

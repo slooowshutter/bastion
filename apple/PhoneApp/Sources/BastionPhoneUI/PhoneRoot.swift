@@ -1840,9 +1840,10 @@ struct PhoneLiveRoot: View {
             },
             permitsAnswer: permits,
             // Card A3012: an answer to an item of Chief goes to its Mac; the workspace it names opens over this tab.
-            answerChief: { [model, answers] chief, choiceID, note in
-                answers.dismissTestReceipt()
-                answers.answerChief(chief, choiceID: choiceID, note: note, model: model)
+            submitChief: { chief, choiceID, note, displayed in
+                answers.answerChief(chief, choiceID: choiceID, note: note, model: model) {
+                    canConfirmTestAnswer && displayed()
+                }
             },
             openWorkspace: { [model, $needsPath] recordID, workspaceID in
                 guard PhoneRoot.canOpen(workspaceID: workspaceID, recordID: recordID, in: model.hosts) else { return }

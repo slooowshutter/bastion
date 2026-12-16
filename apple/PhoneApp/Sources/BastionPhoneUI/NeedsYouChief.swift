@@ -48,6 +48,34 @@ struct NeedsYouChief: Identifiable, Equatable, Sendable {
     /// Why the last answer was not taken, or nil.
     var failure: String?
     var receiptSource: PhoneMachineLink.ID?
+    var checked = false
+    var workspaceCreated: UInt64?
+    var projectID: String?
+
+    @MainActor func samePlace(on host: PhoneHost) -> Bool {
+        guard PhoneRoot.machine(of: host.record) == machine else { return false }
+        if !item.planID.isEmpty {
+            let current = host.work.chief.plan(item.planID)
+            guard (current?.title ?? "").utf8.elementsEqual(plan.utf8),
+                  (current?.lanes.first(where: { $0.laneID == item.laneID })?.title ?? "").utf8.elementsEqual(lane.utf8)
+            else { return false }
+        }
+        guard !item.workspaceID.isEmpty else { return workspace.isEmpty && project.isEmpty }
+        let spaces = host.work.workspaces.filter { $0.workspaceID == item.workspaceID && PhoneRoot.isListed($0) }
+        guard let space = spaces.first else { return workspaceCreated == nil && workspace.isEmpty }
+        let projects = host.work.projects.filter { $0.projectID == space.projectID }
+        return spaces.count == 1 && projects.count <= 1 && space.createdMs == workspaceCreated && space.projectID == projectID
+            && (space.name.isEmpty ? "New workspace" : space.name).utf8.elementsEqual(workspace.utf8)
+            && (projects.first?.name ?? "").utf8.elementsEqual(project.utf8)
+    }
+
+    func samePresentation(as other: Self) -> Bool {
+        receiptSource == other.receiptSource && checked == other.checked && machine == other.machine
+            && workspaceCreated == other.workspaceCreated && projectID == other.projectID
+            && workspace.utf8.elementsEqual(other.workspace.utf8) && project.utf8.elementsEqual(other.project.utf8)
+            && plan.utf8.elementsEqual(other.plan.utf8) && lane.utf8.elementsEqual(other.lane.utf8)
+            && CheckedChiefAnswer.matches(item, other.item)
+    }
 
     var key: NeedsYouChiefKey { NeedsYouChiefKey(recordID: recordID, itemID: item.itemID) }
     var id: String { key.id }
@@ -192,8 +220,27 @@ enum NeedsYouChiefWords {
 extension NeedsYouAnswers {
     /// Card A3012. `choiceID` (empty: the owner's words alone) and `note`
     /// for `chief`, on the connection of its Mac.
-    func answerChief(_ chief: NeedsYouChief, choiceID: String, note: String, model: PhoneModel) {
-        answerChief(chief, choiceID: choiceID, note: note, model: model, send: nil) { [weak model] in
+    func answerChief(_ chief: NeedsYouChief, choiceID: String, note: String, model: PhoneModel,
+                     home: PhoneHomeTestVisit? = nil, permits: (@MainActor () -> Bool)? = nil) {
+        guard let host = model.hosts.first(where: { $0.id == chief.recordID }),
+              host.work.supportsCheckedChiefAnswers == chief.checked else { return }
+        if home != nil {
+            guard chief.checked, chief.item.kind == .question, !choiceID.isEmpty, note.isEmpty else { return }
+        }
+        let visit = listVisit
+        if chief.checked || permits != nil {
+            if let sent = chiefSubmission, sent.accepted, sent.machine == chief.receiptSource,
+               CheckedChiefAnswer.matches(sent.item, chief.item) { return }
+            guard let permits, permits(), (home?.visible() ?? visiting), (home == nil) == visiting,
+                  interruption == nil, pendingReopen == nil, state.sending.isEmpty, state.chiefSending.isEmpty,
+                  NeedsYouChiefReceipt(chief, in: model, homeVisit: home?.id) != nil else { return }
+            dismissTestReceipt()
+        }
+        answerChief(chief, choiceID: choiceID, note: note, model: model, home: home, permits: {
+            // Legacy submissions are already accepted locally. Leaving retires only their receipt.
+            guard let permits else { return !chief.checked && home == nil }
+            return self.listVisit == visit && home?.visible() != false && permits()
+        }, send: nil) { [weak model] in
             model?.hosts.first { $0.id == chief.recordID }?.work.chief.item(chief.item.itemID) != nil
         }
     }
@@ -203,18 +250,24 @@ extension NeedsYouAnswers {
     /// whether the Mac still lists the item, once it refused the answer.
     func answerChief(
         _ chief: NeedsYouChief, choiceID: String, note: String, model: PhoneModel? = nil,
+        home: PhoneHomeTestVisit? = nil, permits: @escaping @MainActor () -> Bool = { true },
         send: (@Sendable (String, String, String) async throws -> Void)?,
         listed: @escaping @MainActor () -> Bool
     ) {
         let key = chief.key
         guard state.chiefSending[key] == nil, !state.chiefAnswered.contains(key) else { return }
         dismissChiefReceipt()
-        let words = note.trimmingCharacters(in: .whitespacesAndNewlines)
+        let request = chief.checked ? CheckedChiefAnswer.request(chief.item, choiceID: choiceID, note: note) : nil
+        if chief.checked && request == nil { return }
+        let words = request?.answer.note ?? note.trimmingCharacters(in: .whitespacesAndNewlines)
         if NeedsYouChiefWords.needsNote(chief.item, choiceID: choiceID), words.isEmpty {
             state.chiefFailed[key] = NeedsYouChiefWords.noNote(chief.item)
             return
         }
         let connection = model?.connection(ofRecord: chief.recordID)
+        let legacy = model?.hosts.first(where: { $0.id == chief.recordID }).flatMap { host in
+            host.record.firstHostID.map { (id: $0, generation: host.commandGeneration) }
+        }
         guard connection != nil || send != nil else {
             chiefLog.error("answer_chief_item not sent: no connection to its Mac")
             state.chiefFailed[key] = Self.notSent(chief.machine.name)
@@ -227,34 +280,65 @@ extension NeedsYouAnswers {
         state.chiefFailed[key] = nil
         let itemID = chief.item.itemID
         let machine = chief.machine.name
-        let receipt = visiting && interruption == nil ? model.flatMap { NeedsYouChiefReceipt(chief, in: $0) } : nil
+        let receipt = (visiting || home != nil) && interruption == nil
+            ? model.flatMap { NeedsYouChiefReceipt(chief, in: $0, homeVisit: home?.id) } : nil
         chiefSubmission = receipt
+        let origin = listVisit
         Task {
             var failure: String?
+            let unconfirmed = "Answer unconfirmed. Check the current item on this Mac before trying again."
+            defer {
+                self.state.chiefSending[key] = nil
+                if let receipt, self.chiefSubmission?.accepted != true { self.dismissChiefReceipt(receipt.id) }
+            }
+            guard permits() else { return }
             do {
                 if let connection, let model {
-                    let reply = try await connection.answerChiefItem(itemID, choiceID: choiceID, note: words)
-                    if let receipt, receipt.accepts(reply, choiceID: choiceID, note: words),
-                       await connection.chatActionGeneration == receipt.machine.commandGeneration,
-                       self.chiefSubmission?.id == receipt.id, self.staleChiefReceipt(in: model) == nil {
+                    if let receipt {
+                        guard NeedsYouChiefReceipt(chief, in: model, homeVisit: home?.id) != nil,
+                              !chief.checked || self.chiefSubmission?.id == receipt.id else { return }
+                    } else {
+                        guard !chief.checked, chief.receiptSource == nil,
+                              model.hosts.first(where: { $0.id == chief.recordID })?.work.supportsCheckedChiefAnswers == false
+                        else { return }
+                    }
+                    let reply: BNChiefItem
+                    if let request, let source = receipt?.machine {
+                        reply = try await connection.answerCurrentChiefItem(
+                            request, generation: source.commandGeneration, expectedHostID: source.source.hostID)
+                    } else {
+                        guard !chief.checked, let legacy else { return }
+                        var original = BNAnswerChiefItem()
+                        original.itemID = itemID
+                        original.choiceID = choiceID
+                        original.note = words
+                        reply = try await connection.answerChiefItem(
+                            original, generation: legacy.generation, expectedHostID: legacy.id)
+                    }
+                    if let receipt, await connection.chatActionGeneration == receipt.machine.commandGeneration,
+                       self.chiefSubmission?.id == receipt.id, self.staleChiefReceipt(in: model) == nil,
+                       home?.visible() != false, let live = model.hosts.first(where: { $0.id == chief.recordID }),
+                       chief.samePlace(on: live), receipt.accepts(reply, choiceID: choiceID, note: words) {
                         self.chiefSubmission?.accepted = true
+                    } else if chief.checked {
+                        failure = unconfirmed
                     }
                 } else if let send {
                     try await send(itemID, choiceID, words)
                 }
             } catch let refused as CommandError {
-                chiefLog.error("answer_chief_item refused: \(refused.code.rawValue, privacy: .public)")
-                // Answered elsewhere: the Mac refused this answer for that alone, and the item is gone.
-                if listed() { failure = refused.message.isEmpty ? Self.notSent(machine) : "Not taken: \(refused.message)" }
+                chiefLog.error("Chief answer refused: \(refused.code.rawValue, privacy: .public)")
+                if chief.checked { failure = unconfirmed }
+                else if listed() { failure = refused.message.isEmpty ? Self.notSent(machine) : "Not taken: \(refused.message)" }
             } catch {
-                chiefLog.error("answer_chief_item failed: \(String(describing: type(of: error)), privacy: .public)")
-                failure = Self.notSent(machine)
+                chiefLog.error("Chief answer failed: \(String(describing: type(of: error)), privacy: .public)")
+                failure = chief.checked ? unconfirmed : Self.notSent(machine)
             }
-            if let receipt, self.chiefSubmission?.accepted != true { self.dismissChiefReceipt(receipt.id) }
-            self.state.chiefSending[key] = nil
             if let failure {
-                self.state.chiefFailed[key] = failure
-            } else {
+                if !chief.checked { self.state.chiefFailed[key] = failure }
+                else if let home { home.report(failure) }
+                else if origin != nil && origin == self.listVisit { self.interruption = failure }
+            } else if !chief.checked {
                 self.state.chiefAnswered.insert(key)
             }
         }
@@ -284,7 +368,8 @@ extension NeedsYouValues {
                     project: space.flatMap { space in work.projects.first { $0.projectID == space.projectID }?.name } ?? "",
                     plan: plan?.title ?? "", lane: plan?.lanes.first { $0.laneID == item.laneID }?.title ?? "", machine: machine,
                     age: PhoneFormat.age(seconds: Int((nowMs > item.createdMs ? nowMs - item.createdMs : 0) / 1000)),
-                    sending: answers.chiefSending[key]?.choiceID, failure: answers.chiefFailed[key], receiptSource: source)
+                    sending: answers.chiefSending[key]?.choiceID, failure: answers.chiefFailed[key], receiptSource: source,
+                    checked: work.supportsCheckedChiefAnswers, workspaceCreated: space?.createdMs, projectID: space?.projectID)
                 made.append((index, chief))
             }
         }
