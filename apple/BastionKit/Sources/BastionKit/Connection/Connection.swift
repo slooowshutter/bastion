@@ -885,6 +885,29 @@ public actor Connection {
         return result
     }
 
+    /// This private history belongs to one checked pairing, never to a replacement connection.
+    public func chiefAnswers(
+        _ window: ChiefAnswerReport.Window, generation: Int, expectedHostID: String
+    ) async throws -> ChiefAnswerReport {
+        try Task.checkCancellation()
+        try checkTarget(generation, expectedHostID)
+        guard BastionID.isValid(expectedHostID), verifiedOffset != nil else { throw ConnectionError.stopped }
+        let id = BastionID.make()
+        let reply = try await enqueue(.readChiefAnswers(window.request), id: id, boundTo: generation)
+        try Task.checkCancellation()
+        try checkTarget(generation, expectedHostID)
+        guard reply.commandID == id, reply.unknownFields.data.isEmpty else { throw Self.otherKind }
+        if case .error(let error) = reply.result {
+            guard error.unknownFields.data.isEmpty, error.code != .unspecified else { throw Self.otherKind }
+            if case .UNRECOGNIZED = error.code { throw Self.otherKind }
+            throw CommandError(code: error.code, message: "This Mac could not read Chief answers.")
+        }
+        guard case .chiefAnswers(let answers) = reply.result, let report = ChiefAnswerReport(answers, window: window) else {
+            throw Self.otherKind
+        }
+        return report
+    }
+
     /// A single observation on the selected Mac. The tap time stays on this device.
     public func projectMergeReport(
         project: BNProject, organization: BNOrganization, fromMs: UInt64, throughMs: UInt64,
@@ -1135,6 +1158,24 @@ public actor Connection {
 
     /// Read peers once on the selected host. A reconnect needs a new request.
     public func tailnetMacs(generation: Int, expectedHostID: String) async throws -> [BNTailnetDevice] {
+        let report = try await tailnetReport(generation, expectedHostID)
+        guard let peers = report.selectableMacs(endpoint: dialer.endpoint) else {
+            throw CommandError(code: .failedPrecondition, message: "This Mac could not verify its tailnet list.")
+        }
+        return peers
+    }
+
+    /// An explicit read of connected apps, without speed tests or peer probes.
+    public func tailnetApps(generation: Int, expectedHostID: String) async throws -> TailnetApps {
+        guard BastionID.isValid(expectedHostID) else { throw ConnectionError.stopped }
+        let report = try await tailnetReport(generation, expectedHostID)
+        guard let apps = TailnetApps(report, endpoint: dialer.endpoint) else {
+            throw CommandError(code: .failedPrecondition, message: "This Mac could not verify its connected apps.")
+        }
+        return apps
+    }
+
+    private func tailnetReport(_ generation: Int, _ expectedHostID: String) async throws -> BNTailnet {
         try checkTarget(generation, expectedHostID)
         let reply = try await enqueue(.readTailnet(BNReadTailnet()), id: BastionID.make(), boundTo: generation)
         try Task.checkCancellation()
@@ -1142,11 +1183,10 @@ public actor Connection {
         if case .error(let error) = reply.result {
             throw CommandError(code: error.code, message: "This Mac could not list devices on its tailnet.")
         }
-        guard case .tailnet(let report) = reply.result,
-              let peers = report.selectableMacs(endpoint: dialer.endpoint) else {
+        guard case .tailnet(let report) = reply.result else {
             throw CommandError(code: .failedPrecondition, message: "This Mac could not verify its tailnet list.")
         }
-        return peers
+        return report
     }
 
     /// One explicit read on the Mac that supplied this welcome.
@@ -2430,7 +2470,11 @@ public actor Connection {
     public static func verifiedHostClockOffset(hostTimeMs: UInt64, now: Date) -> TimeInterval? {
         guard hostTimeMs > 0 else { return nil }
         let offset = Double(hostTimeMs) / 1000 - now.timeIntervalSince1970
-        return offset.isFinite && abs(offset) <= 86_400 ? offset : nil
+        return validHostClockOffset(offset) ? offset : nil
+    }
+
+    static func validHostClockOffset(_ offset: TimeInterval) -> Bool {
+        offset.isFinite && abs(offset) <= 86_400
     }
 
     /// Synchronous on this actor. A pending replay, even of a single event, invalidates the displayed time.
@@ -2499,6 +2543,8 @@ public actor Connection {
             throw CommandError(code: .failedPrecondition, message: "Recent turns require the current Mac connection.")
         case .readProjectMerges:
             throw CommandError(code: .failedPrecondition, message: "GitHub merges require the current Mac connection.")
+        case .readChiefAnswers:
+            throw CommandError(code: .failedPrecondition, message: "Chief answers require the current Mac connection.")
         case .readProjectPrompt, .setProjectPrompt:
             throw CommandError(code: .failedPrecondition, message: "Project instructions require the current Mac connection.")
         case .readClaudeNewChatMode, .setClaudeNewChatMode:
