@@ -19,7 +19,7 @@ struct FeedDayReport {
     private static func story(day: WorkspaceFeed.Day, calendar: Calendar, history: BranchHistory?) -> String? {
         guard let start = day.id, let interval = calendar.dateInterval(of: .day, for: start) else { return nil }
         var rows = Set<String>()
-        var starts = 0, answers = 0
+        var starts = 0, answers = 0, checks = 0, pushes = 0, opened = 0, changesOfStage = 0
         var turns = Set<Int>()
         var chats = Set<String>()
         var commits = [BNBranchCommit]()
@@ -30,6 +30,14 @@ struct FeedDayReport {
             case .chatStart: starts += 1
             case .answeredTest: answers += 1
             case .ambiguous: return nil
+            case .observed(let kind):
+                switch kind {
+                case .stageChanged: changesOfStage += 1
+                case .pushed: pushes += 1
+                case .openedRequest: opened += 1
+                case .checkPassed: checks += 1
+                case .unspecified, .UNRECOGNIZED: return nil
+                }
             case .commit:
                 guard let record = event.checkedCommit(in: history) else { return nil }
                 commits.append(record)
@@ -53,6 +61,14 @@ struct FeedDayReport {
         }
         if answers > 0 {
             sentences.append("\(answers) \(answers == 1 ? "test received an answer" : "tests received answers").")
+        }
+        var observed = [String]()
+        if changesOfStage > 0 { observed.append("\(changesOfStage) stage \(changesOfStage == 1 ? "change" : "changes")") }
+        if pushes > 0 { observed.append("\(pushes) \(pushes == 1 ? "push" : "pushes")") }
+        if opened > 0 { observed.append("\(opened) new \(opened == 1 ? "request" : "requests")") }
+        if checks > 0 { observed.append("\(checks) successful local \(checks == 1 ? "check" : "checks")") }
+        if !observed.isEmpty {
+            sentences.append("The Mac reported \(observed.formatted(.list(type: .and))).")
         }
         return sentences.isEmpty ? nil : sentences.joined(separator: " ")
     }

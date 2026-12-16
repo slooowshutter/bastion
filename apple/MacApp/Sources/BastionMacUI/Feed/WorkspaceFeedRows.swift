@@ -274,6 +274,8 @@ struct FeedDay: View {
     @ViewBuilder private func row(_ event: WorkspaceFeed.Event) -> some View {
         if let open = event.commitChanges(in: commits) {
             FeedCommitLink(event: event, calendar: calendar, open: open) { contents(event) }
+        } else if event.observed {
+            contents(event).modifier(FeedActivityLabel(event: event, calendar: calendar))
         } else {
             contents(event)
         }

@@ -1,14 +1,13 @@
 import BastionKit
 import SwiftUI
 
-private func shortSHA(_ sha: String) -> String { String(sha.prefix(7)) }
-
 private func commitCount(_ count: Int) -> String {
     "\(count) \(count == 1 ? "commit" : "commits")"
 }
 
 extension BNBranchCommit {
-    var feedShortSHA: String { shortSHA(sha) }
+    static func feedShortSHA(_ sha: String) -> String { String(sha.prefix(7)) }
+    var feedShortSHA: String { Self.feedShortSHA(sha) }
 
     var feedFiles: String {
         "\(files) \(files == 1 ? "file" : "files")  +\(linesAdded) −\(linesRemoved)"
@@ -52,7 +51,7 @@ struct FeedCommitHeader: View {
     private static func source(_ report: BranchHistory) -> String {
         let base = report.remoteBase ? "origin tracking base" : "local base"
         let name = ToolCallText.safe(report.request.target.baseBranch)
-        return "Checked head \(shortSHA(report.head)) · \(base) \(shortSHA(report.base)) (\(name))"
+        return "Checked head \(BNBranchCommit.feedShortSHA(report.head)) · \(base) \(BNBranchCommit.feedShortSHA(report.base)) (\(name))"
     }
 
     var body: some View {

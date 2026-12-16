@@ -330,6 +330,8 @@ private struct FeedStrip: View {
         Group {
             if let open = event.commitChanges(in: commits) {
                 FeedCommitLink(event: event, calendar: calendar, open: open) { contents(event) }
+            } else if event.observed {
+                contents(event).modifier(FeedActivityLabel(event: event, calendar: calendar)).focusable()
             } else {
                 contents(event).focusable()
             }
