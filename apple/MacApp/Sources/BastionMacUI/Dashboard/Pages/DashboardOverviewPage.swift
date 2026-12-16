@@ -680,6 +680,7 @@ struct OverviewLeadKeys {
     private let generation: Int?
     private let epoch: UInt32?
     private let project: AgentsProject.ID?
+    private let chosenLead: String?
 
     init(_ lead: DashboardAgent, in model: DashboardModel) {
         self.lead = lead
@@ -692,6 +693,7 @@ struct OverviewLeadKeys {
         generation = app?.dashboardGeneration(lead.hostID)
         epoch = app?.hosts[lead.hostID]?.state.epoch
         project = model.needsYou.projectID
+        chosenLead = model.chosenLead
     }
 
     func handle(_ key: KeyEquivalent, modifiers: EventModifiers, phase: KeyPress.Phases,
@@ -709,8 +711,28 @@ struct OverviewLeadKeys {
     }
 
     func canReview(_ follow: NeedsYouFollow, visible: Bool) -> Bool {
+        canReview(lead, follow: follow, visible: visible)
+    }
+
+    func canReviewChild(_ child: DashboardAgent, parent: DashboardAgentTarget,
+                        follow: NeedsYouFollow, visible: Bool) -> Bool {
+        // The fleet flattens nested children under the lead. The immediate caller
+        // can be another child, including one hidden by the current filter.
+        guard visible, model.chosenLead == chosenLead, model.openLead == lead,
+              model.subAgents(of: lead).filter({ $0.id == child.id }) == [child],
+              let caller = child.parentID, caller.utf8.elementsEqual(parent.shown.chatID.utf8),
+              child.hostID == lead.hostID, child.workspaceID == lead.workspaceID,
+              parent.shown.hostID == lead.hostID, parent.shown.workspaceID == lead.workspaceID,
+              model.destination(for: child) == follow.source.route,
+              model.agentTargets[caller] == parent else { return false }
+        let live = model.agentDestinations()
+        guard live[caller] == parent, live[child.id] == follow.source.route else { return false }
+        return canReview(child, follow: follow, visible: visible)
+    }
+
+    private func canReview(_ agent: DashboardAgent, follow: NeedsYouFollow, visible: Bool) -> Bool {
         guard !model.isFixture, model.artifacts == nil, model.needsYou.projectID == project,
-              let item = model.inboxApproval(for: lead), item.follow == follow,
+              let item = model.inboxApproval(for: agent), item.follow == follow,
               let key = item.frontKey, !model.needsYouAnswer(key).sending,
               let state = current(visible: visible) else { return false }
         return state.asks.filter { $0.id == item.id } == [item]
@@ -835,6 +857,8 @@ private struct SubCard: View {
     let agent: DashboardAgent
     let stopped: Bool
     let turn: DashboardRunningTurn?
+    @Environment(OverviewReviews.self) private var reviews
+    @State private var reviewVisible = false
 
     var body: some View {
         let look = model.look
@@ -844,10 +868,27 @@ private struct SubCard: View {
             HStack(spacing: 8) {
                 header.timing(turn, in: model)
                 Spacer(minLength: 0)
-                if agent.status.needsOwner {
-                    DashboardSmallButton(title: agent.status == .needsYou ? "Answer" : "Resolve", look: look) { [visit = model.overviewVisit] in
-                        if model.acceptsOverviewAction(visit) { model.openChat(agent) }
+                if !model.isFixture, let caller = agent.parentID, let parent = model.agentTargets[caller],
+                   let lead = model.openLead, model.destination(for: lead) != nil,
+                   let item = model.inboxApproval(for: agent), let follow = item.follow,
+                   let key = item.frontKey, !model.needsYouAnswer(key).sending {
+                    let keys = OverviewLeadKeys(lead, in: model)
+                    DashboardSmallButton(title: "Review", look: look) {
+                        guard keys.canReviewChild(agent, parent: parent, follow: follow, visible: reviewVisible) else { return }
+                        reviews.expanded.insert(follow.visit)
+                        reviews.reveal = follow.visit
                     }
+                    .accessibilityLabel("Review request from \(agent.name)")
+                    .accessibilityIdentifier("dashboard.sub.review.\(agent.id)")
+                    .help("Review request in Needs you")
+                    .onGeometryChange(for: Bool.self) { proxy in
+                        guard let page = proxy.bounds(of: .named(NeedsYouScroll<EmptyView>.viewport)) else { return false }
+                        return page.intersects(CGRect(origin: .zero, size: proxy.size))
+                    } action: { reviewVisible = $0 }
+                    .onDisappear { reviewVisible = false }
+                    openChat("Open chat")
+                } else if agent.status.needsOwner {
+                    openChat(agent.status == .needsYou ? "Answer" : "Resolve")
                 }
             }
             .padding(.leading, 10)
@@ -859,6 +900,12 @@ private struct SubCard: View {
         .overlay { DashboardCurveAccent(agent: agent, look: look) }
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier("dashboard.sub.\(agent.id)")
+    }
+
+    private func openChat(_ title: String) -> some View {
+        DashboardSmallButton(title: title, look: model.look) { [visit = model.overviewVisit] in
+            if model.acceptsOverviewAction(visit) { model.openChat(agent) }
+        }
     }
 }
 
