@@ -100,6 +100,12 @@ struct AgentLoadsSection<Bastion: View>: View {
                 .id(keys)
             }
         }
+        .onReceive(NotificationCenter.default.publisher(for: NSApplication.willResignActiveNotification)) { _ in
+            loads.retireCopy()
+        }
+        .onReceive(NotificationCenter.default.publisher(for: NSWindow.didResignKeyNotification)) { note in
+            if (note.object as? NSWindow)?.windowController is SettingsWindowController { loads.retireCopy() }
+        }
     }
 }
 
@@ -337,6 +343,8 @@ private struct AgentLoadsServerRow: View {
         let row = "server:\(server.id)"
         let signIn = loads.signIn.flatMap { $0.server == server.id && $0.keys == keys ? $0 : nil }
         let busy = loads.busy[row]
+        let visit = loads.copyVisit
+        let checked = server.canGive && loads.needsCheckedCopy(server.id, shown: keys)
         VStack(alignment: .leading, spacing: 0) {
             HStack(alignment: .top, spacing: SettingsMetrics.rowSpacing) {
                 VStack(alignment: .leading, spacing: 0) {
@@ -376,8 +384,18 @@ private struct AgentLoadsServerRow: View {
                     }
                 }
                 .frame(maxWidth: .infinity, alignment: .leading)
-                trailing(signIn: signIn, busy: busy)
+                if checked, busy == nil, signIn == nil, !server.canSignIn, !server.canReconnect, loads.copyReview == nil,
+                   loads.canReviewCopy(server.id, shown: keys, visit: visit) {
+                    AgentsButton(title: "Review copy…", small: true, tokens: tokens) {
+                        loads.reviewCopy(server.id, shown: keys, visit: visit)
+                    }
+                    .accessibilityLabel("Review copying \(server.name) to the hub")
+                    .accessibilityIdentifier("agentLoads.copy.review")
                     .padding(.top, AgentsMetrics.centered(AgentsMetrics.smallButtonHeight))
+                } else {
+                    trailing(signIn: signIn, busy: busy)
+                        .padding(.top, AgentsMetrics.centered(AgentsMetrics.smallButtonHeight))
+                }
                 AgentsMoreMenu(label: "Actions for \(server.name)", tokens: tokens) {
                     if server.canSignIn {
                         Button("Sign in") { loads.beginSignIn(server: server.id, urlHost: server.urlHost, shown: keys) }.disabled(loads.signIn != nil)
@@ -385,10 +403,13 @@ private struct AgentLoadsServerRow: View {
                     if server.canReconnect {
                         Button("Reconnect") { loads.perform(.reconnect(server.id), shown: keys) }
                     }
-                    if server.canGive {
-                        Button("Give to every agent") { loads.perform(.giveToEveryAgent(server.id), shown: keys) }
+                    if server.canGive && !checked {
+                        Button("Give to every agent") {
+                            guard visit == loads.copyVisit, revision == loads.switchRevision else { return }
+                            loads.perform(.giveToEveryAgent(server.id), shown: keys)
+                        }
                     }
-                    if server.canSignIn || server.canReconnect || server.canGive {
+                    if server.canSignIn || server.canReconnect || (server.canGive && !checked) {
                         Divider()
                     }
                     // A choice holds for every account of the agent (CONTRACTS-12.md
@@ -407,6 +428,17 @@ private struct AgentLoadsServerRow: View {
                 .padding(.top, AgentsMetrics.centered(AgentsMetrics.more))
                 .padding(.leading, AgentsMetrics.buttonSpacing - SettingsMetrics.rowSpacing)
                 .padding(.trailing, -AgentsMetrics.moreTuck)
+            }
+            if let review = loads.copyReview, review.checked.request.name == server.id {
+                AgentServerCopyConfirmation(review: review, tokens: tokens, loads: loads)
+            }
+            if let receipt = loads.copyReceipt, receipt.row == row {
+                Text(verbatim: receipt.message)
+                    .foregroundStyle(Color(tokens.text))
+                    .text(tokens, SettingsMetrics.descriptionFont)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .padding(.leading, AgentsMetrics.dot + AgentsMetrics.dotSpacing)
+                    .padding(.top, SettingsMetrics.descriptionGap)
             }
             if let signIn, signIn.paste {
                 AgentLoadsPaste(tokens: tokens, loads: loads, server: server.name, finishing: signIn.finishing, error: loads.rowErrors[row])
