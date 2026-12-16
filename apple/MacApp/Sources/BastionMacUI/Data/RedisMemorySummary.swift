@@ -27,14 +27,14 @@ struct RedisMemorySummary {
     let missing: Int
     let unreported: Int
 
-    init(_ measurements: [Data: BNRedisMeasurement]) {
+    init(_ measurements: [Data: BNRedisMeasurement], separator: RedisKeySeparator = .init()) {
         var sized: [Key] = []
         var groups: [Data: Prefix] = [:]
         var absent = 0
         for (name, row) in measurements {
             if row.kind == "none" { absent += 1; continue }
             guard row.hasMemoryBytes else { continue }
-            let prefix = name.firstIndex(of: UInt8(ascii: ":")).map { Data(name[...$0]) } ?? Data()
+            let prefix = separator.first(in: name).map { Data(name[..<$0.upperBound]) } ?? Data()
             sized.append(Key(id: name, prefix: prefix, reading: row))
             groups[prefix, default: Prefix(id: prefix)].count += 1
             // Even three valid Redis sizes can exceed UInt64. Decimal holds

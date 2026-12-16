@@ -17,6 +17,9 @@ struct RedisServerView: View {
                 if model.busy {
                     Button("Stop waiting") { model.stop(revision: revision) }
                         .accessibilityIdentifier("data.redis.server.stop")
+                } else if model.slowLog != nil {
+                    Button("Refresh log", systemImage: "arrow.clockwise") { model.readSlowLog(revision: revision) }
+                        .accessibilityIdentifier("data.redis.slow.refresh")
                 } else {
                     Button { model.readServer(revision: revision) } label: {
                         Label("Refresh", systemImage: "arrow.clockwise")
@@ -39,12 +42,24 @@ struct RedisServerView: View {
                 Text("This browser only sends read commands to Redis.")
                     .foregroundStyle(DataLook.soft).fixedSize(horizontal: false, vertical: true)
                     .accessibilityIdentifier("data.redis.server.policy")
-                if !model.busy {
+                if model.slowLog != nil {
+                    Button("Server figures", systemImage: "chevron.left") {
+                        model.closeSlowLog(revision: revision)
+                    }
+                    .accessibilityIdentifier("data.redis.slow.back")
+                } else if !model.busy {
+                    Button("Slow log", systemImage: "clock") { model.readSlowLog(revision: revision) }
+                        .help("Read the most recent slow request timings across this server")
+                        .accessibilityIdentifier("data.redis.slow.read")
                     measuredKeys(source, revision: revision)
                 }
             }
             Divider()
-            if model.busy {
+            if let log = model.slowLog {
+                RedisSlowLogView(log: log) { id in
+                    Task { await model.toggleSlowEntry(id, revision: revision) }
+                }
+            } else if model.busy {
                 Text(verbatim: model.progress ?? "Reading server figures…")
                     .accessibilityIdentifier("data.redis.server.status")
             } else if let error = model.error {
@@ -71,6 +86,7 @@ struct RedisServerView: View {
         .padding(12)
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
         .font(DataLook.ui()).foregroundStyle(DataLook.text)
+        .onDisappear { model.closeSlowLog(revision: revision) }
     }
 
     private func measuredKeys(_ source: BNRedisSource, revision: UUID) -> some View {
@@ -82,7 +98,7 @@ struct RedisServerView: View {
                     .foregroundStyle(DataLook.soft).fixedSize(horizontal: false, vertical: true)
                     .accessibilityIdentifier("data.redis.server.measureHelp")
             } else {
-                Text(verbatim: RedisMemorySummary(model.measurements).coverage)
+                Text(verbatim: RedisMemorySummary(model.measurements, separator: model.separator).coverage)
                     .fixedSize(horizontal: false, vertical: true)
                     .accessibilityIdentifier("data.redis.server.measured")
                 Button("View measured memory") {

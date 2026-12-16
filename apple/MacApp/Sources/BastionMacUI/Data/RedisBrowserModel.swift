@@ -14,13 +14,15 @@ final class RedisBrowserModel: ObservableObject {
     private let current: @MainActor () -> Bool
     private var generation: Int?
     private var closed = false
-    private enum Read { case sources, first, more, metadata, key, entries, stream, server }
+    private enum Read { case sources, first, more, metadata, key, entries, stream, server, slowLog }
     private var reading: Read?
     private var pending: Task<Void, Never>?
 
     @Published private(set) var revision = UUID()
     @Published private(set) var pattern = ""
     private(set) var kind = ""
+    private(set) var separator = RedisKeySeparator()
+    private(set) var groupingID = UUID()
     private(set) var discovered = false
     private(set) var sources: [BNRedisSource] = []
     private(set) var cut = false
@@ -28,6 +30,12 @@ final class RedisBrowserModel: ObservableObject {
     private(set) var showingServer = false
     private(set) var serverFacts: BNRedisServerFacts?
     private(set) var serverReadAt: Date?
+    enum SlowLog {
+        case reading
+        case failed(String)
+        case snapshot(BNRedisSlowLog, Date, expanded: UInt64?)
+    }
+    private(set) var slowLog: SlowLog?
     private(set) var keys: [Data] = []
     private(set) var firstSeen: [Data: Date] = [:]
     private(set) var missingKeys = Set<Data>()
@@ -106,6 +114,7 @@ final class RedisBrowserModel: ObservableObject {
         switch reading {
         case .sources: return "Finding Redis sources…"
         case .server: return "Reading server figures…"
+        case .slowLog: return "Reading slow log timings…"
         case .first: return "Reading the first batch…"
         case .more: return "Reading the next batch…"
         case .metadata: return "Measuring loaded keys…"
@@ -176,6 +185,7 @@ final class RedisBrowserModel: ObservableObject {
         showingServer = false
         serverFacts = nil
         serverReadAt = nil
+        slowLog = nil
         clearDetail()
         cursor = nil
         noNewKeys = false
@@ -196,6 +206,8 @@ final class RedisBrowserModel: ObservableObject {
 
     private func clearSources() {
         clearScan()
+        separator = RedisKeySeparator()
+        groupingID = UUID()
         selected = nil
         kind = ""
         pattern = ""
@@ -234,11 +246,29 @@ final class RedisBrowserModel: ObservableObject {
     func select(_ id: String, revision: UUID) {
         guard accepts(revision), discovered, selected?.sourceID != id else { return }
         clearScan()
+        separator = RedisKeySeparator()
+        groupingID = UUID()
         kind = ""
         pattern = ""
         let choices = sources.filter { $0.sourceID.utf8.elementsEqual(id.utf8) }
         selected = choices.count == 1 ? choices.first : nil
         if selected == nil, !id.isEmpty { error = "Choose a source from the current list." }
+        self.revision = UUID()
+    }
+
+    func setSeparator(_ value: String, revision: UUID) {
+        guard accepts(revision), selected != nil, !showingServer else { return }
+        let next = RedisKeySeparator(value)
+        guard next != separator else { return }
+        // Keep the walk and completed measurements. A pending read may belong
+        // to a folder or key that no longer exists in the new grouping.
+        if busy {
+            cancelRead()
+            error = "Stopped waiting. The server may finish the read."
+        }
+        if detail != nil { clearDetail() }
+        separator = next
+        groupingID = UUID()
         self.revision = UUID()
     }
 
@@ -360,7 +390,7 @@ final class RedisBrowserModel: ObservableObject {
     }
 
     func measureFolder(prefix: Data, revision: UUID, inScope: @escaping @MainActor () -> Bool) {
-        guard accepts(revision), measureCount > 0, prefix.last == UInt8(ascii: ":"), inScope() else { return }
+        guard accepts(revision), measureCount > 0, separator.isFolder(prefix), inScope() else { return }
         do {
             if let request = try measurementBatch(prefix: prefix) {
                 measure(request, inScope: inScope)
@@ -402,6 +432,7 @@ final class RedisBrowserModel: ObservableObject {
     func readServer(revision: UUID) {
         guard accepts(revision), !busy, detail == nil, let selected else { return }
         showingServer = true
+        slowLog = nil
         serverFacts = nil
         serverReadAt = nil
         let request = target(selected)
@@ -419,12 +450,39 @@ final class RedisBrowserModel: ObservableObject {
         showingServer = false
         serverFacts = nil
         serverReadAt = nil
+        slowLog = nil
         error = errorForFilter
         self.revision = UUID()
     }
 
+    func readSlowLog(revision: UUID) {
+        guard accepts(revision), showingServer, !busy, let selected else { return }
+        let request = target(selected)
+        slowLog = .reading
+        start(.slowLog) { connection, generation, host in
+            try await connection.readRedisSlowLog(request, generation: generation, expectedHostID: host)
+        } receive: { model, report in
+            model.slowLog = .snapshot(report, Date(), expanded: nil)
+        }
+    }
+
+    func toggleSlowEntry(_ id: UInt64, revision: UUID) async {
+        guard await acceptsServerAction(revision), let selected,
+              case .snapshot(let report, let date, let expanded) = slowLog,
+              report.target == target(selected), report.entries.contains(where: { $0.id == id }) else { return }
+        slowLog = .snapshot(report, date, expanded: expanded == id ? nil : id)
+        self.revision = UUID()
+    }
+
+    func closeSlowLog(revision: UUID) {
+        guard slowLog != nil, accepts(revision), showingServer else { return }
+        cancelRead()
+        slowLog = nil
+        self.revision = UUID()
+    }
+
     var serverSources: [BNRedisSource] {
-        guard showingServer, !busy, error == nil, let selected, let facts = serverFacts,
+        guard showingServer, slowLog == nil, !busy, error == nil, let selected, let facts = serverFacts,
               serverReadAt != nil, facts.target == target(selected) else { return [] }
         let reported = Set(facts.databases.map(\.database))
         let matches = sources.filter {
@@ -456,7 +514,7 @@ final class RedisBrowserModel: ObservableObject {
     }
 
     func returnToMeasurements(for source: BNRedisSource, revision: UUID) async -> Bool {
-        guard await acceptsServerAction(revision), selected == source, !measurements.isEmpty else { return false }
+        guard await acceptsServerAction(revision), slowLog == nil, selected == source, !measurements.isEmpty else { return false }
         closeServer(revision: revision)
         return true
     }
@@ -494,6 +552,12 @@ final class RedisBrowserModel: ObservableObject {
 
     func stop(revision: UUID) {
         guard accepts(revision), busy else { return }
+        if reading == .slowLog {
+            cancelRead()
+            slowLog = .failed("Stopped waiting. The server may finish the read.")
+            self.revision = UUID()
+            return
+        }
         if reading == .server || reading == .metadata {
             cancelRead()
         } else if reading == .entries || reading == .stream {
@@ -787,7 +851,8 @@ final class RedisBrowserModel: ObservableObject {
         receive: @escaping @MainActor (RedisBrowserModel, Value) -> Void
     ) {
         let attempt = UUID()
-        error = nil
+        // Closing the slow log restores the previous INFO snapshot or its own refusal.
+        if operation != .slowLog { error = nil }
         reading = operation
         revision = attempt
         pending = Task { [weak self, connection, expectedHostID] in
@@ -827,6 +892,15 @@ final class RedisBrowserModel: ObservableObject {
                     } else {
                         self.error = "Couldn’t measure these keys. Try again."
                     }
+                    revision = UUID()
+                    return
+                }
+                if operation == .slowLog, let code = (error as? CommandError)?.code,
+                   code == .toolFailed || code == .limitExceeded {
+                    reading = nil
+                    slowLog = .failed(code == .toolFailed
+                        ? "Couldn’t read the slow log. Check the server’s permissions."
+                        : "The slow log exceeded the data limit.")
                     revision = UUID()
                     return
                 }

@@ -8,11 +8,21 @@ struct RedisKeyGrid: Hashable {
     var column: Column = .name
     var descending = false
     private(set) var prefix = Data()
+    private(set) var separator: RedisKeySeparator
     private var parents: [Int] = []
     // Re-entering the same folder must not revive a delayed key action.
     private var visit = UUID()
 
     var parent: Data { Data(prefix.prefix(parents.last ?? 0)) }
+
+    init(separator: RedisKeySeparator = .init()) {
+        self.separator = separator
+    }
+
+    mutating func regroup(_ separator: RedisKeySeparator) {
+        self.separator = separator
+        move(to: Data())
+    }
 
     mutating func move(to next: Data) {
         if next.isEmpty {
@@ -20,7 +30,7 @@ struct RedisKeyGrid: Hashable {
         } else if next == parent {
             parents.removeLast()
         } else {
-            guard next.count > prefix.count, next.starts(with: prefix), next.last == UInt8(ascii: ":") else { return }
+            guard next.count > prefix.count, next.starts(with: prefix), separator.isFolder(next) else { return }
             // Tree rows compress single-folder chains. Return to the actual previous level.
             parents.append(prefix.count)
         }
@@ -189,7 +199,7 @@ struct RedisGridFolders<Content: View>: View {
 
     private var buttons: some View {
         ForEach(folders) { folder in
-            let label = RedisKeyDetail.label(Data(folder.id.dropFirst(grid.prefix.count).dropLast()))
+            let label = grid.separator.folderLabel(folder.id, under: grid.prefix)
             Button { select(folder.id) } label: {
                 HStack(spacing: 6) {
                     Image(systemName: "folder").foregroundStyle(DataLook.soft)

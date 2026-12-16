@@ -45,9 +45,10 @@ struct RedisKeyDetail: View {
         return String(decoding: escaped, as: UTF8.self)
     }
 
+    private var separator: RedisKeySeparator { browser?.separator ?? .init() }
+
     var hierarchy: String {
-        key.request.key.split(separator: UInt8(ascii: ":"), omittingEmptySubsequences: false)
-            .map { Self.label(Data($0)) }.joined(separator: "  ›  ")
+        separator.components(of: key.request.key).map(Self.label).joined(separator: "  ›  ")
     }
 
     var missing: Bool { key.kind == "none" || (key.hasTtlMs && key.ttlMs == -2) }
@@ -75,7 +76,7 @@ struct RedisKeyDetail: View {
     var body: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 12) {
-                if key.request.key.contains(UInt8(ascii: ":")) {
+                if separator.first(in: key.request.key) != nil {
                     line(hierarchy, name: "Hierarchy", id: "path")
                         .font(DataLook.ui()).foregroundStyle(DataLook.mute)
                 }
@@ -274,7 +275,7 @@ struct RedisStringInspector: View {
                 if preview.bytes.isEmpty {
                     Text("Empty string")
                 } else {
-                    navigation(bytes: preview.bytes.count)
+                    RedisPreviewSections(bytes: preview.bytes.count, prefix: prefix, section: $section)
                     ScrollView(.horizontal) {
                         Text(verbatim: preview.hex(section: section))
                             .fixedSize().font(DataLook.mono())
@@ -284,24 +285,35 @@ struct RedisStringInspector: View {
             case .text:
                 if let text = preview.text {
                     if text.isEmpty { Text("Empty string") }
-                    else { content(RedisStringPreview.escaped(text, key: false)) }
+                    else { content(RedisStringPreview.escaped(text, key: false), choice: choice) }
                 } else {
                     Text("This preview isn’t valid UTF-8. Choose Hex to inspect the bytes.")
                 }
             case .json:
                 if preview.cut { Text("JSON requires the complete value.") }
-                else if let json = json ?? preview.json { content(json) }
+                else if let json = json ?? preview.json { content(json, choice: choice) }
                 else { Text("This value isn’t valid JSON.") }
             case .number:
                 if preview.cut { Text("Number requires the complete value.") }
-                else if let number = preview.number { content(number, number: true) }
+                else if let number = preview.number { content(number, choice: choice, number: true) }
                 else { Text("This value isn’t a number.") }
             }
         }
         .fixedSize(horizontal: false, vertical: true)
     }
 
-    @ViewBuilder private func navigation(bytes: Int) -> some View {
+    private func content(_ value: String, choice: Choice, number: Bool = false) -> some View {
+        DataTextPreview(value: value, prefix: prefix, number: number)
+            .id(choice).id(prefix).id(preview.bytes).id(preview.cut)
+    }
+}
+
+struct RedisPreviewSections: View {
+    let bytes: Int
+    let prefix: String
+    @Binding var section: Int
+
+    var body: some View {
         let count = (bytes + Limits.dataCellMaxBytes - 1) / Limits.dataCellMaxBytes
         if count > 1 {
             HStack {
@@ -316,17 +328,5 @@ struct RedisStringInspector: View {
                 }
             }
         }
-    }
-
-    @ViewBuilder private func content(_ value: String, number: Bool = false) -> some View {
-        navigation(bytes: value.utf8.count)
-        Text(verbatim: RedisStringPreview.section(value, at: section))
-            .font(DataLook.mono(number ? 24 : 12))
-            .foregroundStyle(DataLook.text)
-            .fixedSize(horizontal: false, vertical: true)
-            .frame(maxWidth: .infinity, alignment: .leading)
-            .padding(10)
-            .background(DataLook.wash, in: RoundedRectangle(cornerRadius: 8))
-            .accessibilityIdentifier(prefix + ".content")
     }
 }

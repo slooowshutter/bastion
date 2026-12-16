@@ -21,6 +21,7 @@ struct RedisBrowserView: View {
                 Spacer(minLength: 0)
                 Label("Read only", systemImage: "lock").foregroundStyle(DataLook.soft)
                 Button {
+                    guard model.revision == revision else { return }
                     folders = []
                     model.discover(revision: revision)
                 } label: {
@@ -66,6 +67,7 @@ struct RedisBrowserView: View {
                                 .accessibilityIdentifier("data.redis.server")
                             }
                             filters(revision)
+                            RedisKeySeparatorField(model: model, revision: revision)
                         }
                     }
                     if model.cut {
@@ -89,7 +91,7 @@ struct RedisBrowserView: View {
                                 Button(grid == nil ? "Grid" : "Tree") {
                                     guard model.revision == revision, grid == order, !showingMemory else { return }
                                     searching = false
-                                    grid = grid == nil ? RedisKeyGrid() : nil
+                                    grid = grid == nil ? RedisKeyGrid(separator: model.separator) : nil
                                 }
                                 .fixedSize()
                                 .help(grid == nil ? "Sort all loaded keys" : "Return to the key tree")
@@ -123,11 +125,12 @@ struct RedisBrowserView: View {
                             .foregroundStyle(DataLook.soft).padding(12)
                     }
                 } else if showingMemory && !model.measurements.isEmpty {
-                    RedisMemoryView(summary: RedisMemorySummary(model.measurements), canOpen: model.canOpen) { key in
+                    let summary = RedisMemorySummary(model.measurements, separator: model.separator)
+                    RedisMemoryView(summary: summary, canOpen: model.canOpen) { key in
                         guard showingMemory, model.measurements[key]?.hasMemoryBytes == true else { return }
                         model.open(key, revision: revision)
                     }
-                    .id(model.selected?.sourceID)
+                    .id(model.groupingID)
                 } else {
                     keys(revision)
                 }
@@ -142,9 +145,10 @@ struct RedisBrowserView: View {
         .onChange(of: model.measurements.isEmpty) { _, empty in
             if empty { showingMemory = false }
         }
-        .onChange(of: model.selected?.sourceID) {
+        .onChange(of: model.selected?.sourceID) { grid = nil }
+        .onChange(of: model.groupingID) {
             folders = []
-            grid = nil
+            grid?.regroup(model.separator)
             showingMemory = false
         }
         .onChange(of: model.keys.first.flatMap { model.firstSeen[$0] }) {
@@ -205,6 +209,7 @@ struct RedisBrowserView: View {
                     .keyboardShortcut("f", modifiers: .command)
                     .accessibilityLabel("Find Redis keys")
                 TextField("Filter keys", text: Binding(get: { model.pattern }, set: {
+                    guard model.revision == revision else { return }
                     folders = []
                     model.setPattern($0, revision: revision)
                 }))
@@ -212,6 +217,7 @@ struct RedisBrowserView: View {
                 .focused($searching)
                 .accessibilityIdentifier("data.redis.pattern")
                 Picker("Type", selection: Binding(get: { model.kind }, set: {
+                    guard model.revision == revision else { return }
                     folders = []
                     model.setKind($0, revision: revision)
                 })) {
@@ -230,7 +236,7 @@ struct RedisBrowserView: View {
                 Spacer(minLength: 0)
                 if !model.busy {
                     Button("Run") {
-                        guard match.utf8.elementsEqual(model.match.utf8) else { return }
+                        guard model.revision == revision, match.utf8.elementsEqual(model.match.utf8) else { return }
                         folders = []
                         searching = false
                         model.run(revision: revision)
@@ -267,10 +273,10 @@ struct RedisBrowserView: View {
         let order = grid
         let prefix = order == nil ? folders.last ?? Data() : Data()
         let rows = order?.rows(keys: model.keys, measurements: model.measurements)
-            ?? RedisKeyTree(keys: model.keys, prefix: prefix).rows
+            ?? RedisKeyTree(keys: model.keys, prefix: prefix, separator: model.separator).rows
         let list = keyList(rows, order: order, prefix: prefix, revision: revision)
         if let order {
-            let children = RedisKeyTree(keys: model.keys, prefix: order.prefix).folders
+            let children = RedisKeyTree(keys: model.keys, prefix: order.prefix, separator: order.separator).folders
             let table = VStack(alignment: .leading, spacing: 0) {
                 order.controls { column in
                     guard model.revision == revision, !model.keys.isEmpty, !showingMemory, grid == order else { return }
@@ -286,7 +292,7 @@ struct RedisBrowserView: View {
             VStack(alignment: .leading, spacing: 0) {
                 if !folders.isEmpty {
                     Button {
-                        if grid == nil, !showingMemory, folders.last == prefix { folders.removeLast() }
+                        if model.revision == revision, grid == nil, !showingMemory, folders.last == prefix { folders.removeLast() }
                     } label: {
                         Label(RedisKeyDetail.label(prefix), systemImage: "chevron.left")
                             .font(DataLook.mono()).lineLimit(1).truncationMode(.middle)
@@ -313,7 +319,7 @@ struct RedisBrowserView: View {
                 ForEach(rows) { row in
                     switch row {
                     case .folder(let name, let count):
-                        let label = RedisKeyDetail.label(Data(name.dropFirst(prefix.count).dropLast()))
+                        let label = model.separator.folderLabel(name, under: prefix)
                         Button {
                             guard model.revision == revision, grid == nil, !showingMemory,
                                   (folders.last ?? Data()) == prefix else { return }
