@@ -1036,14 +1036,19 @@ struct PhoneLiveRoot: View {
             let home = homeValues()
             return PhoneHomeOverview(home, details: agentControls.details(in: home), available: true).active
         }
+        func hasFailedStart() -> Bool {
+            !model.previousStarts.isEmpty || model.watchedRetry() != nil
+        }
+        func hasFailedTurn() -> Bool {
+            rows.contains { $0.chats.contains { $0.failureSetAside == false } }
+        }
         func failedStarts() -> NeedsYouFailedStarts? {
-            guard canReviewAgentFailures, !model.previousStarts.isEmpty || model.watchedRetry() != nil else { return nil }
+            guard canReviewAgentFailures, hasFailedStart() else { return nil }
             return NeedsYouFailedStarts(home: homeValues(), controls: agentControls, answers: answers,
                                         available: { canReviewAgentFailures }, inspect: inspectFailure)
         }
         func failedTurns() -> NeedsYouFailedTurns? {
-            guard canReviewAgentFailures, rows.contains(where: { $0.chats.contains { $0.failureSetAside == false } })
-            else { return nil }
+            guard canReviewAgentFailures, hasFailedTurn() else { return nil }
             let route = PhoneAgentApproval.Route(notifier: notifier) { canReviewAgentFailures }
             return NeedsYouFailedTurns(home: homeValues(), controls: agentControls, answers: answers,
                                        route: route, inspect: inspectFailure)
@@ -1069,8 +1074,12 @@ struct PhoneLiveRoot: View {
         }
         // Card A3011: a thread of Chief works on a Mac: the mark of Chief's row in the drawer twinkles.
         let working = PhoneRoot.chiefWorking(model.hosts)
-        let usage = PhoneDrawerUsage(shown: drawer == .menu && scenePhase == .active && showing == nil, model: model)
-        let contents = drawerValues(rows: rows, needs: needs, chiefWorking: working, shipping: shipping, usage: usage)
+        let menuShown = drawer == .menu && scenePhase == .active && showing == nil
+        let usage = PhoneDrawerUsage(shown: menuShown, model: model)
+        let failedChats = menuShown && loaded && !needs.stale && (hasFailedStart() || hasFailedTurn())
+            ? NeedsYouFailedTurns.drawerCount(in: homeValues(), controls: agentControls, hosts: model.hosts) : 0
+        let contents = drawerValues(rows: rows, needs: needs, failedChats: failedChats, chiefWorking: working,
+                                    shipping: shipping, usage: usage)
         let rail = rail(for: contents, needs: needs, home: homeValues)
         let project = selectedProject(in: rail)
         let railOpen = drawer == .rail || rail?.hasPanel == true
@@ -1463,14 +1472,14 @@ struct PhoneLiveRoot: View {
     }
 
     /// What the drawer shows, with the place in front.
-    private func drawerValues(rows: [PhoneDrawerRow], needs: NeedsYouValues, chiefWorking: Bool,
+    private func drawerValues(rows: [PhoneDrawerRow], needs: NeedsYouValues, failedChats: Int, chiefWorking: Bool,
                               shipping: [PhoneGitKey: NeedsYouShipping], usage: PhoneDrawerUsage?) -> PhoneDrawerValues {
         let place = drawerPlace
         let account = PhoneRoot.drawerAccount(hosts: model.hosts, usage: usage)
         var contents = PhoneDrawerValues(
             rows: rows, place: place, needsYou: needs.count,
             needsDetail: needs.stale ? "\(NeedsYouValues.notUpToDate) · \(needs.summary)" : needs.summary,
-            shippingNote: needs.shippingNote, chiefWorking: chiefWorking, ideasNotSent: ideas.pending.count,
+            shippingNote: needs.shippingNote, failedChats: failedChats, chiefWorking: chiefWorking, ideasNotSent: ideas.pending.count,
             talking: talk.phase != .idle,
             bookmarksUnread: ideas.x.unread, accountName: account.name, accountDetail: account.detail, usage: nil,
             machines: values.machines, archivedCount: model.hosts.reduce(0) { $0 + PhoneArchiveTarget.archived(on: $1).count },

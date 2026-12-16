@@ -26,8 +26,26 @@ struct NeedsYouFailedTurns {
 
     var items: [Item] {
         guard route.visible() else { return [] }
-        let details = controls.details(in: home)
         let pairings = Dictionary(grouping: route.notifier.model.hosts, by: { $0.record.firstHostID })
+        return Self.eligible(in: home, details: controls.details(in: home), pairings: pairings)
+    }
+
+    /// The drawer only reads the current snapshot. It never opens a Needs you visit.
+    static func drawerCount(in home: PhoneHomeValues, controls: PhoneAgentControls, hosts: [PhoneHost]) -> Int {
+        guard home.waiting?.stale == false else { return 0 }
+        let details = controls.details(in: home)
+        let pairings = Dictionary(grouping: hosts, by: { $0.record.firstHostID })
+        let turns = eligible(in: home, details: details, pairings: pairings)
+        var chats = Set(turns.map { $0.failure.ref })
+        for start in PhoneHomeFailedStart.visible(in: home, details: details, controls: controls, available: true)
+            where pairings[start.id.pairing]?.count == 1 && !start.turn.source.deviceID.isEmpty {
+            chats.insert(start.turn.ref)
+        }
+        return chats.count
+    }
+
+    private static func eligible(in home: PhoneHomeValues, details: PhoneAgentDetails,
+                                 pairings: [String?: [PhoneHost]]) -> [Item] {
         return home.rows.flatMap { row in
             details.agents(row).compactMap { agent -> Item? in
                 guard let failure = agent.failure, agent.target.start == nil,

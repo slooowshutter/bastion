@@ -140,6 +140,8 @@ struct PhoneDrawerValues: Equatable, Sendable {
     var needsYou = 0
     var needsDetail: String?
     var shippingNote: String?
+    var failedChats = 0
+    var failureNote: String? { failedChats > 0 ? "\(failedChats) failed" : nil }
     /// Card A3011: a thread of Chief works on a Mac: the mark of its row twinkles.
     var chiefWorking = false
     /// Ideas this phone keeps until a Mac takes them.
@@ -680,9 +682,12 @@ struct PhoneDrawer: View {
 
     // MARK: The places
 
-    static func placeLabel(_ title: String, badge: Int, note: String?) -> String {
-        if badge > 0, let note { return "\(title), \(badge) to answer, \(note)" }
-        return badge > 0 ? "\(title), \(badge)" : note.map { "\(title), \($0)" } ?? title
+    static func placeLabel(_ title: String, badge: Int, note: String?, failureNote: String? = nil) -> String {
+        var parts = [title]
+        if badge > 0 { parts.append(note == nil && failureNote == nil ? "\(badge)" : "\(badge) to answer") }
+        if let note { parts.append(note) }
+        if let failureNote { parts.append(failureNote) }
+        return parts.joined(separator: ", ")
     }
 
     private var places: some View {
@@ -694,7 +699,7 @@ struct PhoneDrawer: View {
                 id: "chief", note: values.chiefWorking ? "Working" : nil, action: actions.openChief)
             place(
                 "Needs you", symbol: "hand.raised", on: values.place == .needsYou, id: "needsYou",
-                badge: values.needsYou, note: values.shippingNote, action: actions.openNeedsYou)
+                badge: values.needsYou, note: values.shippingNote, failureNote: values.failureNote, action: actions.openNeedsYou)
             place(
                 "Talk", symbol: "waveform", on: false, id: "talk", note: values.talking ? "Talking" : nil, hint: "Starts a talk with your voice agent",
                 action: actions.talk)
@@ -710,17 +715,19 @@ struct PhoneDrawer: View {
     }
 
     private func place(
-        _ title: String, symbol: String, on: Bool, id: String, badge: Int = 0, note: String? = nil, hint: String = "",
+        _ title: String, symbol: String, on: Bool, id: String, badge: Int = 0, note: String? = nil,
+        failureNote: String? = nil, hint: String = "",
         action: @escaping @MainActor () -> Void
     ) -> some View {
         place(
             title, icon: Image(systemName: symbol).phoneFont(D.placeIcon).foregroundStyle(C.text), on: on, id: id, badge: badge, note: note,
-            hint: hint, action: action)
+            failureNote: failureNote, hint: hint, action: action)
     }
 
     /// A place with an icon of its own: Chief's mark.
     private func place<Icon: View>(
-        _ title: String, icon: Icon, on: Bool, id: String, badge: Int = 0, note: String? = nil, hint: String = "",
+        _ title: String, icon: Icon, on: Bool, id: String, badge: Int = 0, note: String? = nil,
+        failureNote: String? = nil, hint: String = "",
         action: @escaping @MainActor () -> Void
     ) -> some View {
         Button(action: action) {
@@ -732,7 +739,14 @@ struct PhoneDrawer: View {
                     .phoneFont(D.placeSize, .medium)
                     .foregroundStyle(C.text)
                 Spacer(minLength: 0)
-                if let note {
+                if let failureNote {
+                    VStack(alignment: .trailing, spacing: 0) {
+                        if let note { Text(note).foregroundStyle(C.accent) }
+                        Text(failureNote).foregroundStyle(C.del)
+                    }
+                    .phoneFont(D.noteSize)
+                    .fixedSize(horizontal: false, vertical: true)
+                } else if let note {
                     Text(note).phoneFont(D.noteSize).foregroundStyle(C.accent)
                 }
                 if badge > 0 {
@@ -751,7 +765,7 @@ struct PhoneDrawer: View {
             .contentShape(Rectangle())
         }
         .buttonStyle(PhonePlainStyle())
-        .accessibilityLabel(Self.placeLabel(title, badge: badge, note: note))
+        .accessibilityLabel(Self.placeLabel(title, badge: badge, note: note, failureNote: failureNote))
         .accessibilityHint(hint)
         .accessibilityAddTraits(on ? [.isSelected] : [])
         .accessibilityIdentifier("drawer.\(id)")
