@@ -62,7 +62,7 @@ extension View {
 private enum CodeSample {
     /// What colors a run: plain text, a function's name, or a kind of code.
     enum Ink {
-        case plain, function
+        case plain, function, addition
         case kind(CodeKind)
     }
 
@@ -83,7 +83,7 @@ private enum CodeSample {
             ],
             [
                 ("    ", t), ("return", k), (" ", t), ("{", p), (" ", t), ("rank", r), (":", p), (" ", t), ("above", n), (".", p), ("length", r),
-                (" ", t), ("+", s), (" ", t), ("1", d), (",", p), (" ", t), ("tied", r), (":", p), (" ", t), ("true", c), (",", p), (" ", t),
+                (" ", t), ("+", .addition), (" ", t), ("1", d), (",", p), (" ", t), ("tied", r), (":", p), (" ", t), ("true", c), (",", p), (" ", t),
                 ("label", r), (":", p), (" ", t), ("\"tie\"", q), (" ", t), ("};", p),
             ],
             [("}", p)],
@@ -96,6 +96,7 @@ private enum CodeSample {
             switch part.1 {
             case .plain: color = code[CodeRole.text]
             case .function: color = code[CodeRole.functions]
+            case .addition: color = code.custom[.operators] ?? code[CodeKind.storage]
             case .kind(let kind): color = code[kind]
             }
             return sum + Text(part.0).foregroundStyle(Color(color))

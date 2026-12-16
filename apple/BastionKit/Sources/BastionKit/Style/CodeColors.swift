@@ -185,10 +185,9 @@ public struct CodeColors: Sendable, Hashable {
         custom[role] ?? preset.apply(role.vitesse)
     }
 
-    /// Only an explicit Functions color paints a call name. Ordinary syntax and the default
-    /// text color stay independent of this preference, including for incremental line edits.
+    /// Call names and operator symbols stay plain unless the owner colors their roles.
     public func highlights(in text: String, language: CodeLanguage?, rules: [ColoredSpan]) -> (kinds: [CodeSpan], functions: [Range<Int>]) {
-        CodeKind.scan(in: text, language: language, rules: rules, functions: custom[.functions] != nil)
+        CodeKind.scan(in: text, language: language, rules: rules, functions: custom[.functions] != nil, operators: custom[.operators] != nil)
     }
 
     /// The color of a kind: the owner's color of its role, else the preset's color of the kind.
@@ -240,13 +239,15 @@ extension CodeKind {
         scan(in: text, language: language, rules: rules, functions: false).kinds
     }
 
-    fileprivate static func scan(in text: String, language: CodeLanguage?, rules: [ColoredSpan], functions: Bool)
+    fileprivate static func scan(in text: String, language: CodeLanguage?, rules: [ColoredSpan], functions: Bool, operators: Bool = false)
         -> (kinds: [CodeSpan], functions: [Range<Int>])
     {
         guard !rules.isEmpty || language != nil else { return ([], []) }
         let units = Array(text.utf16)
         let words = language.map(CodeWords.of) ?? CodeWords()
-        var scan = KindScan(units: units, words: words, functions: functions, rust: language == .rust)
+        // In markup, configuration, CSS and shell the same symbols often belong to paths, URLs or names.
+        var scan = KindScan(units: units, words: words, functions: functions, operators: operators && (words.names || language == .sql),
+                            rust: language == .rust)
         var next = 0
         var i = 0
         while i < units.count {
@@ -358,17 +359,20 @@ private struct KindScan {
     private var cssStart = true
 
     private let functions: Bool
+    private let operators: Bool
     private let rust: Bool
     private(set) var calls: [Range<Int>] = []
 
-    init(units: [UInt16], words: CodeWords, functions: Bool, rust: Bool) {
+    init(units: [UInt16], words: CodeWords, functions: Bool, operators: Bool, rust: Bool) {
         self.functions = functions
+        self.operators = operators
         self.rust = rust
         self.units = units
         self.words = words
     }
 
     private static let newline: UInt16 = 0x0A
+    private static let operatorSymbols = Set("!%&*+-/<=>?^|~".utf16)
 
     /// A span of `SyntaxRules` from `start` to `end`.
     mutating func rule(_ color: CodeColor, from start: Int, to end: Int) {
@@ -468,7 +472,7 @@ private struct KindScan {
             case 0x2C, 0x3B, 0x2E, 0x3A:  // , ; . :
                 add(i, i + 1, .punctuation)
             default:
-                break
+                if operators && Self.operatorSymbols.contains(unit) { add(i, i + 1, .punctuation) }
             }
         }
         return i + 1
