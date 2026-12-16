@@ -127,6 +127,10 @@ struct NeedsYouDoneToday: View {
         if let answers, let visit = answers.listVisit {
             NeedsYouReopenTest(model: model, answers: answers, visit: visit, filter: filter, reviews: reviews, presented: presented)
                 .id(visit)
+            if !filter.isActive {
+                NeedsYouChiefHistory(model: model, answers: answers, visit: visit, presented: presented)
+                    .id(visit)
+            }
         }
     }
 
