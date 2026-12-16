@@ -7,7 +7,12 @@ struct PhoneWorkspaceProject: Equatable, Identifiable {
     struct ID: Hashable {
         let recordID: String
         let pairedID: String
+        let deviceID: String
         let projectID: String
+        let organizationID: String
+        let createdMs: UInt64
+        // Git can distinguish paths that Swift compares as the same Unicode string.
+        let origin: Data
     }
 
     let id: ID
@@ -27,7 +32,9 @@ struct PhoneWorkspaceProject: Equatable, Identifiable {
         let projects = host.work.projects.filter { $0.projectID == choice.projectID }
         guard projects.count == 1, let project = projects.first, project.kind == .git, !project.chief,
             project.name == choice.name else { return nil }
-        id = ID(recordID: host.id, pairedID: paired, projectID: project.projectID)
+        id = ID(recordID: host.id, pairedID: paired, deviceID: host.record.deviceID,
+                projectID: project.projectID, organizationID: project.organizationID,
+                createdMs: project.createdMs, origin: Data(project.originURL.utf8))
         self.choice = choice
         self.project = project
         self.connection = ObjectIdentifier(connection)
