@@ -89,6 +89,32 @@ struct PhoneChangesPreview {
     }
 }
 
+/// The Mac counts text changes before cutting the list. Neither the visible
+/// rows nor the shorter chat preview can be used to reconstruct that total.
+struct PhoneChangesList: Sendable {
+    let diff: BNWorkspaceDiff
+    let totals: (added: UInt64, removed: UInt64)?
+    let notes: [String]
+
+    init(_ diff: BNWorkspaceDiff) {
+        self.diff = diff
+        let unknown = diff.files.contains { !$0.binary && (!$0.hasAdded || !$0.hasRemoved) }
+        let countedBeyondCut = diff.cut && (diff.added > 0 || diff.removed > 0)
+        let measured = countedBeyondCut || diff.files.contains(where: { !$0.binary })
+        totals = !unknown && measured ? (diff.added, diff.removed) : nil
+        var details = [String]()
+        if diff.cut {
+            details.append(totals == nil ? "Partial list" : "Partial list. Totals cover listed and unlisted text files")
+        }
+        if !diff.skipped.isEmpty {
+            details.append("\(diff.skipped.count) skipped" + (totals == nil ? "" : " and excluded from totals"))
+        }
+        if diff.files.contains(where: \.binary) { details.append("Binary files excluded from line totals") }
+        if unknown { details.append("Line totals unavailable") }
+        notes = details
+    }
+}
+
 struct PhoneChangesSummary: Sendable {
     struct Row: Sendable {
         static let boxes = 5
@@ -136,15 +162,11 @@ struct PhoneChangesSummary: Sendable {
         let noun = count == 1 ? "file" : "files"
         title = count == 0 ? "Workspace changes" : "\(count) \(noun) " + (partial ? "listed" : "changed")
         rows = diff.files.prefix(PhoneTheme.Steps.blockLines).map(Row.init)
-        var details = [String]()
-        if count > rows.count { details.append("\(count - rows.count) more listed") }
-        if diff.cut { details.append("Partial list") }
-        if !diff.skipped.isEmpty { details.append("\(diff.skipped.count) skipped") }
-        if diff.files.contains(where: \.binary) { details.append("Binary files excluded from line totals") }
-        let unknown = diff.files.contains { !$0.binary && (!$0.hasAdded || !$0.hasRemoved) }
-        if unknown { details.append("Line totals unavailable") }
+        let list = PhoneChangesList(diff)
+        totals = list.totals
+        var details = list.notes
+        if count > rows.count { details.insert("\(count - rows.count) more listed", at: 0) }
         notes = details.joined(separator: " · ")
-        totals = !unknown && diff.files.contains(where: { !$0.binary }) ? (diff.added, diff.removed) : nil
         var labels = ["Workspace changes"]
         if count > 0 { labels.append(title) }
         if let totals { labels.append("\(totals.added) added, \(totals.removed) removed") }

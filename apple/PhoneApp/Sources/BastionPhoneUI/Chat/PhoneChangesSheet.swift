@@ -69,8 +69,8 @@ struct PhoneChangesSheet: View {
                 .id(step.id)
                 .id(refresh)
             } else if let source, source.key == entry?.id {
-                PhoneChangesRead(machine: source.machine, read: source.list) { diff in
-                    PhoneChangedFiles(source: source, diff: diff)
+                PhoneChangesRead(machine: source.machine, read: { try await PhoneChangesList(source.list()) }) { list in
+                    PhoneChangedFiles(source: source, list: list)
                 }
                 .id(source.key)
                 .id(source.connectionID)
@@ -136,7 +136,8 @@ private struct PhoneChangesRead<Value: Sendable, Content: View>: View {
 
 private struct PhoneChangedFiles: View {
     let source: PhoneChangesSource
-    let diff: BNWorkspaceDiff
+    let list: PhoneChangesList
+    private var diff: BNWorkspaceDiff { list.diff }
     @State private var open: Int?
 
     var body: some View {
@@ -168,10 +169,13 @@ private struct PhoneChangedFiles: View {
                         Text(verbatim: diff.base.isEmpty ? "Workspace" : "Against " + diff.base)
                             .phoneFont(S.subSize).foregroundStyle(C.soft)
                         Spacer(minLength: 0)
-                        PhoneChangeCounts(added: diff.added, removed: diff.removed)
+                        if let totals = list.totals {
+                            PhoneChangeCounts(added: totals.added, removed: totals.removed)
+                                .accessibilityIdentifier("changes.totals")
+                        }
                     }
-                    if diff.cut {
-                        note("Only part of the list is shown. Totals include all changed files.")
+                    if !list.notes.isEmpty {
+                        note(list.notes.joined(separator: " · ")).accessibilityIdentifier("changes.scope")
                     } else if diff.files.isEmpty && diff.skipped.isEmpty {
                         note("No changes in this workspace.")
                     }
