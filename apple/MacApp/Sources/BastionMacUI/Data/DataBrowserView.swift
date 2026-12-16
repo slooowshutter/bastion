@@ -219,7 +219,7 @@ struct DataBrowserPopover: View {
         Group {
             switch panel {
             case .tables(let search):
-                DataSidebar(model: model, focusSearch: search) { presented = false }
+                DataSidebar(model: model, focusSearch: search, presented: $presented) { presented = false }
                     .frame(width: DataLook.sidebar, height: 440)
             case .cell:
                 DataCellInspector(model: model).frame(width: 300, height: 440)
@@ -233,7 +233,9 @@ struct DataBrowserPopover: View {
 private struct DataSidebar: View {
     @ObservedObject var model: DataModel
     @Binding var focusSearch: Bool
+    var presented: Binding<Bool> = .constant(true)
     let close: () -> Void
+    @State private var visit = UUID()
     @State private var search = ""
     @State private var expanded: Set<[String]> = []
     @State private var collapsed: Set<[String]> = []
@@ -259,9 +261,9 @@ private struct DataSidebar: View {
             }
             DataSearchField(prompt: "Filter by name…", text: $search, focusRequest: $focusSearch)
                 .accessibilityIdentifier("data.table.filter")
-                .onSubmit { [grid = model.gridID, revision = model.structureID] in
+                .onSubmit { [pick] in
                     guard !model.busy, let target = firstDisplayed else { return }
-                    if model.showTable(namespace: target.namespace, name: target.name, grid: grid, revision: revision) { close() }
+                    pick(target.namespace, target.name)
                 }
                 .onExitCommand { if search.isEmpty { close() } else { search = "" } }
             ScrollView {
@@ -279,6 +281,24 @@ private struct DataSidebar: View {
             }
         }
         .padding([.top, .horizontal], 8)
+        .onDisappear { visit = UUID() }
+    }
+
+    // A retained click or Return belongs to the list that displayed its target.
+    private var pick: (String, String) -> Void {
+        let grid = model.gridID, revision = model.structureID
+        return { [visit, search, expanded, collapsed] namespace, name in
+            guard presented.wrappedValue, visit == self.visit, search.utf8.elementsEqual(self.search.utf8),
+                  expanded == self.expanded, collapsed == self.collapsed else { return }
+            if model.page == .structure {
+                guard !model.busy, model.currentNavigation(grid: grid, revision: revision),
+                      model.catalogTable(namespace: namespace, name: name, in: model.browserNamespaces) != nil else { return }
+                model.showStructure(namespace: namespace, name: name, part: .columns, revision: revision)
+                close()
+            } else if model.showTable(namespace: namespace, name: name, grid: grid, revision: revision) {
+                close()
+            }
+        }
     }
 
     private struct Listed {
@@ -392,8 +412,8 @@ private struct DataSidebar: View {
         let revision = model.structureID
         let grid = model.gridID
         return HStack(spacing: 0) {
-            Button {
-                if model.showTable(namespace: namespace, name: object.name, grid: grid, revision: revision) { close() }
+            Button { [pick] in
+                pick(namespace, object.name)
             } label: {
                 HStack(spacing: 8) {
                     Image(systemName: icon).foregroundStyle(DataLook.mute).frame(width: 14)
