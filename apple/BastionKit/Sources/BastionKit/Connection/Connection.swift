@@ -2101,7 +2101,7 @@ public actor Connection {
             && terminal.createdMs > 0
     }
 
-    /// An iPhone machine visit ends at disconnect, even if the same host comes back.
+    /// A terminal action ends at disconnect, even if the same host comes back.
     private func checkMachineTerminal(_ generation: Int, host: String) throws {
         try Task.checkCancellation()
         try checkTarget(generation, host)
@@ -2115,6 +2115,30 @@ public actor Connection {
         let info = try await openMachineTerminal(generation: generation)
         try checkMachineTerminal(generation, host: expectedHostID)
         return info
+    }
+
+    /// Run belongs to one review and one connection. A lost reply never triggers a second launch.
+    public func runWorkspaceCommand(
+        _ request: WorkspaceRunRequest, generation: Int, expectedHostID: String
+    ) async throws -> BNTerminalInfo {
+        guard BastionID.isValid(expectedHostID) else { throw ConnectionError.stopped }
+        try checkMachineTerminal(generation, host: expectedHostID)
+        let reply = try await enqueue(.runWorkspaceCommand(request.target), id: BastionID.make(), boundTo: generation)
+        try checkMachineTerminal(generation, host: expectedHostID)
+        let message = "Run could not be confirmed. Check Terminals before trying again."
+        if case .error(let error) = reply.result {
+            throw CommandError(code: error.code, message: message)
+        }
+        let sizes = Limits.minTerminalSize...Limits.maxTerminalSize
+        guard reply.unknownFields.data.isEmpty, case .terminal(let terminal) = reply.result,
+              terminal.unknownFields.data.isEmpty, BastionID.isValid(terminal.terminalID),
+              terminal.workspaceID == request.target.target.workspaceID, terminal.name == "Run",
+              terminal.state == .running, terminal.folder.isEmpty, !terminal.hasExit, terminal.restarts == 0,
+              terminal.epoch == 1, BranchHistory.validTime(terminal.createdMs),
+              sizes.contains(Int(terminal.cols)), sizes.contains(Int(terminal.rows)) else {
+            throw CommandError(code: .internal, message: message)
+        }
+        return terminal
     }
 
     public func watchMachineTerminal(_ terminal: BNTerminalInfo, generation: Int, expectedHostID: String, visit: UUID) throws {
@@ -2254,6 +2278,8 @@ public actor Connection {
             throw CommandError(code: .failedPrecondition, message: "Recent turns require the current Mac connection.")
         case .readProjectMerges:
             throw CommandError(code: .failedPrecondition, message: "GitHub merges require the current Mac connection.")
+        case .runWorkspaceCommand:
+            throw CommandError(code: .failedPrecondition, message: "Review Run on the current Mac connection.")
         case .readHabitActivity:
             throw CommandError(code: .failedPrecondition, message: "Activity requires the current Mac connection.")
         case .listRedisSources, .scanRedis, .readRedisKey, .readRedisEntries, .readRedisStream, .readRedisServer, .readRedisMetadata:

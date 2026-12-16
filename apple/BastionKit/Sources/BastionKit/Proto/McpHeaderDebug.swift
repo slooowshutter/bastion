@@ -39,7 +39,7 @@ extension BNMcpHeaderList {
 extension BNCommand {
     fileprivate var containsSecret: Bool {
         switch body {
-        case .mcpHeaderKeys?, .setMcpSecret?: true
+        case .mcpHeaderKeys?, .setMcpSecret?, .runWorkspaceCommand?: true
         case .setVaultKey?, .setVoiceKey?, .setVoiceProvider?, .changeVaultPool?: true
         default: false
         }
