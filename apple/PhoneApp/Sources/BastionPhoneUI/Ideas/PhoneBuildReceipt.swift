@@ -24,6 +24,7 @@ struct PhoneBuildReceipt {
         let created: Int64
         let workspace: String
         let chat: String
+        var arrival: PhoneAskTarget.Arrival?
 
         func matches(_ ask: BNAsk) -> Bool {
             guard created > 0, ask.createdMs == created, ask.askID == askID,
@@ -95,6 +96,14 @@ struct PhoneBuildReceipt {
         let asks = ideas.x.asks.filter { $0.askID == receipt.askID }
         guard asks.count == 1, let known = asks.first, receipt.matches(known),
               known.state == "starting" || known.state == "started" else { return false }
+        if let pinned = receipt.arrival {
+            guard let live = PhoneAskTarget(model, store: ideas.x, receipt: true),
+                  live.arrival(known, after: pinned) != nil else { return false }
+            if let reported {
+                guard reported.state == "started", reported.workspaceID == pinned.workspaceID,
+                      reported.chatID == pinned.chatID else { return false }
+            }
+        }
         // A concurrent Asks refresh may already have learned the destination.
         guard let reported else { return true }
         return (known.state != "started" || reported.state == "started")
@@ -115,10 +124,10 @@ struct PhoneBuildReceipt {
         func current(_ reported: BNAsk? = nil) -> Bool {
             !Task.isCancelled && shown.wrappedValue == checking && isCurrent(receipt, reported: reported)
         }
-        func explain(_ message: String, stillStarting: Bool = false) {
+        func explain(_ message: String, retry: Confirmed? = nil) {
             guard shown.wrappedValue == checking else { return }
             var result = note
-            if !stillStarting { result.receipt = nil }
+            result.receipt = retry
             result.message = message
             BuildStartedNote.show(result, in: shown)
         }
@@ -133,13 +142,22 @@ struct PhoneBuildReceipt {
                   let ask = asks.first(where: { $0.askID == receipt.askID }),
                   receipt.matches(ask), current(ask) else { return explain(unavailable) }
             if ask.state == "starting" {
-                return explain("Still starting. Tap Open chat again in a moment or check Asks.", stillStarting: true)
+                return explain("Still starting. Tap Open chat again in a moment or check Asks.", retry: receipt)
             }
             let rows = PhoneRoot.drawerRows(hosts: model.hosts, facts: model.chatFacts, now: Date())
-            guard let choice = before.selection(receipt.askID, rows: rows, model: model, store: ideas.x, reported: asks)
-            else { return explain(unavailable) }
-            shown.wrappedValue = nil
-            openChat(choice.row, choice.chatID)
+            if let choice = before.selection(receipt.askID, rows: rows, model: model, store: ideas.x, reported: asks) {
+                shown.wrappedValue = nil
+                openChat(choice.row, choice.chatID)
+                return
+            }
+            // Even a chat that arrived during this read needs a fresh tap
+            // so its identity can be checked on both sides of the next read.
+            guard ask.state == "started", let first = before.arrival(ask, after: receipt.arrival), !first.complete,
+                  let live = PhoneAskTarget(model, store: ideas.x, receipt: true),
+                  let arrival = live.arrival(ask, after: first) else { return explain(unavailable) }
+            var waiting = receipt
+            waiting.arrival = arrival
+            explain("The chat is syncing. Tap Open chat again or check Asks.", retry: waiting)
         } catch {
             ideasLog.error("Build it list_asks failed: \(String(describing: error), privacy: .private)")
             explain("Couldn’t check the chat. Open Asks.")
