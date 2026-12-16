@@ -20,6 +20,14 @@ final class ChatPaneSlot {
     var model: ChatModel?
     /// Even an identical request must be reviewed again after a replay or handoff.
     var approvalVisit = UUID()
+    var sentData: SentDataChips?
+
+    func forgetDataChips() {
+        guard sentData != nil else { return }
+        sentData = nil
+        pane.list.clearDataChips()
+    }
+
     /// The rows of the list are older than the state.
     var rowsAreStale = true
     /// The nested runs from the records that the rows of the list were made with.
@@ -81,6 +89,7 @@ extension ChatController {
     func syncSlots() {
         let wanted = wantedChats()
         for (chatID, slot) in slots where !wanted.contains(slot.chat) {
+            slot.forgetDataChips()
             slots[chatID] = nil
             if slot.model != nil, let connection = connection(slot.chat.hostID) {
                 inOrder { await connection.unwatchChat(chatID) }

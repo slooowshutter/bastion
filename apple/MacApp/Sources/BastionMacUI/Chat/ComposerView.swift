@@ -26,10 +26,22 @@ public struct ComposerAttachment: Equatable, Sendable, Identifiable {
     public var isImage: Bool
     public var state: State
     private(set) var dataDisclosure: String?
+    private(set) var dataSymbol: String?
+    private(set) var dataMediaType: String?
+
+    var dataDescription: String? {
+        dataDisclosure.map { "Database · \(name). \($0)" }
+    }
 
     init(id: String, database file: DataAgentFile) {
         self.init(id: id, name: file.label, bytes: UInt64(file.text.utf8.count), isImage: false, state: .uploading(0))
         dataDisclosure = file.disclosure
+        dataMediaType = file.mediaType
+        dataSymbol = switch file.label {
+        case "Redis key": "key"
+        case "JSON shape": "curlybraces"
+        default: "tablecells"
+        }
     }
 
     public init(id: String, name: String, bytes: UInt64, isImage: Bool, state: State) {
@@ -2750,9 +2762,8 @@ private final class ChipView: NSView {
         layer?.cornerRadius = Look.chipRadius
         identifier = NSUserInterfaceItemIdentifier(ComposerID.attachment(attachment.id))
 
-        let symbol = attachment.dataDisclosure == nil ? (attachment.isImage ? "photo" : "doc") : "cylinder"
-        if let disclosure = attachment.dataDisclosure {
-            let description = "Database · \(attachment.name). \(disclosure)"
+        let symbol = attachment.dataSymbol ?? (attachment.isImage ? "photo" : "doc")
+        if let description = attachment.dataDescription {
             toolTip = description
             setAccessibilityLabel(description)
             closeButton.setAccessibilityLabel("Remove \(attachment.name) from the message")

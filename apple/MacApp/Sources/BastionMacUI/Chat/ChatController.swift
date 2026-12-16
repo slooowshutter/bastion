@@ -761,6 +761,7 @@ public final class ChatController {
         let host = chip(ofHost: shown.hostID)
 
         let list = pane.list
+        if slot.sentData?.current(slot, in: self) == false { slot.forgetDataChips() }
         if list.host?.id != host?.id { slot.rowsAreStale = true }
         if list.host != host { list.host = host }
         if list.chatID != shown.chatID { list.chatID = shown.chatID }
@@ -815,7 +816,8 @@ public final class ChatController {
                 guard let self, let slot, !slot.rowsAreStale else { return }
                 reference.open(path, from: slot, in: self)
             }
-            list.setRows(rows, hasOlder: state.hasOlder && slot.model != nil, state: state, chat: shown, artifacts: artifacts)
+            list.setRows(rows, hasOlder: state.hasOlder && slot.model != nil, state: state, chat: shown, artifacts: artifacts,
+                         dataChips: slot.sentData?.displayed(in: state) ?? [:])
         }
         pane.parent = parentLink(of: record, in: shown)
         // The list draws at the next display frame. With no window on the
@@ -1127,6 +1129,7 @@ public final class ChatController {
         switch event {
         case .streamFailed(let id, _, let message):
             if let slot = slots[id], slot.chat.hostID == hostID {
+                slot.forgetDataChips()
                 fail("The stream of this chat stopped", message, in: slot.chat)
             } else {
                 receiveFollowed(event, from: hostID)
@@ -1136,6 +1139,7 @@ public final class ChatController {
             // The Mac shows no "catching up" mark for a chat. Card A966b:
             // answers from outside its card wait for it, and a followed
             // chat draws once at the end of a replay.
+            if behind, let slot = slots[id], slot.chat.hostID == hostID { slot.forgetDataChips() }
             noteCatchingUp(id, behind, from: hostID)
             return
         case .reset(let id, _), .event(let id, _):
@@ -1148,9 +1152,15 @@ public final class ChatController {
         }
         let dotChanged = inOnePass { () -> Bool in
             let before = shellKey(slot)
-            if case .reset = event { slot.approvalVisit = UUID() }
+            if case .reset = event {
+                slot.forgetDataChips()
+                slot.approvalVisit = UUID()
+            }
             model.receive(event)
-            if case .event(_, let event) = event, event.seq > 0, case .prompt(let prompt)? = event.body { endSend(prompt.promptID) }
+            if case .event(_, let event) = event, event.seq > 0, case .prompt(let prompt)? = event.body {
+                endSend(prompt.promptID)
+                if prompt.state == .cancelled { slot.sentData?.cancel(prompt.promptID) }
+            }
             noteEdits(event, of: slot)
             return paneChanged(slot, from: before)
         }
@@ -1982,12 +1992,19 @@ public final class ChatController {
         // It shows as "Sending" once it leaves, before the host answers.
         let sent: Task<Void, any Error>
         if let data, let consent = dataTargets[data.id] {
+            let receipt = slots[chat.chatID].flatMap {
+                SentDataChips.begin(promptID, in: self, slot: $0, link: connection, generation: consent.generation)
+            }
             // Repeat after older commands have left the queue. An account change can be ahead of us.
             sent = enqueue(through: model, on: connection, ofHost: chat.hostID) { [blocks] model in
+                defer { receipt?.finish(promptID) }
                 guard case .ready = data.state, self.uploaded[data.id] != nil,
                       self.dataTargets[data.id]?.target == consent.target, self.dataTarget() == consent.target,
                       consent.target.chat == chat, self.slots[chat.chatID]?.model === model else { throw Unsent() }
                 try await model.sendWithDataAttachment(blocks, promptID: promptID, steer: steer, on: connection, generation: consent.generation)
+                if let receipt, let chip = SentDataChip(data, uploaded: self.uploaded[data.id]) {
+                    await receipt.confirm(chip, promptID: promptID)
+                }
             }
         } else {
             sent = enqueue(blocks, through: model, on: connection, ofHost: chat.hostID, promptID: promptID, steer: steer)
