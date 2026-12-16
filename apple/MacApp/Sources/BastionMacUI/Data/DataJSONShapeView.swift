@@ -9,16 +9,18 @@ struct DataJSONShapeView: View {
     @State private var selection = Set<Match>()
     @State private var showsFindings = false
     @State private var visit = Visit(group: 0)
+    @State private var folds = Set<DataJSONShape.Fold>()
 
     private struct Visit: Equatable {
+        enum Display: String { case fields, grid, cards }
         let id = UUID()
         let group: Int
         var finding: DataJSONShape.Finding?
-        var grid = false
+        var display = Display.fields
     }
 
     private struct Request: Equatable {
-        enum Action: Equatable { case analyze, open(Visit), inspect(Int) }
+        enum Action: Equatable { case analyze, open(Visit), inspect(Int), fold(DataJSONShape.Fold) }
         let id = UUID()
         let action: Action
     }
@@ -66,6 +68,7 @@ struct DataJSONShapeView: View {
         report = nil
         message = nil
         selection = []
+        folds = []
         showsFindings = false
         visit = Visit(group: 0)
     }
@@ -77,10 +80,15 @@ struct DataJSONShapeView: View {
             case .inspect(let target):
                 guard let report else { throw DataJSONShape.Failure.changed }
                 try await model.inspectDocument(target, in: report)
+            case .fold(let fold):
+                guard let report, try await report.current(model) else { throw DataJSONShape.Failure.changed }
+                guard pending == request, !Task.isCancelled else { return }
+                if !folds.insert(fold).inserted { folds.remove(fold) }
             case .open(let next):
                 guard let report, try await report.current(model) else { throw DataJSONShape.Failure.changed }
                 guard pending == request, !Task.isCancelled else { return }
                 selection = []
+                folds = []
                 if let finding = next.finding {
                     selection = Set(finding.kinds.map { Match(index: finding.index, kind: $0) })
                 }
@@ -132,7 +140,7 @@ struct DataJSONShapeView: View {
                 .accessibilityIdentifier("data.shape.scope")
             if group.fields.isEmpty { Text("No fields in this object").foregroundStyle(DataLook.mute) }
         }
-        if level.finding == nil, group.parent == nil || level.grid {
+        if level.finding == nil, group.parent == nil || level.display != .fields {
             let scope = source.filtered ? "loaded, filtered rows" : "loaded rows"
             Text(verbatim: "\(sample.documents.count) documents in \(sample.total) \(scope)" + (source.more ? " · More available" : ""))
                 .accessibilityIdentifier("data.shape.summary")
@@ -143,7 +151,7 @@ struct DataJSONShapeView: View {
                         .foregroundStyle(DataLook.mute)
                 }
             }
-            if !level.grid {
+            if level.display == .fields {
                 DataJSONFindings(sample: sample, expanded: $showsFindings) { finding in
                     guard showsFindings, current(report, at: level) else { return }
                     request = Request(action: .open(Visit(group: finding.group, finding: finding)))
@@ -158,16 +166,17 @@ struct DataJSONShapeView: View {
             DataAgentBar(model: model, result: nil, shape: shape)
                 .id(level.id)
                 .disabled(request != nil)
-        }
-        if level.finding == nil, !group.fields.isEmpty {
-            Button(level.grid ? "Back to fields" : "Show type grid", systemImage: level.grid ? "list.bullet" : "tablecells") {
-                guard current(report, at: level) else { return }
-                request = Request(action: .open(Visit(group: level.group, grid: !level.grid)))
+            HStack {
+                if !group.fields.isEmpty {
+                    mode(.grid, "Show type grid", "tablecells", report, at: level)
+                }
+                mode(.cards, "Cards", "rectangle.stack", report, at: level)
             }
+            .controlSize(.small)
             .disabled(request != nil)
-            .accessibilityIdentifier("data.shape.grid.toggle")
         }
-        if level.grid {
+        switch level.display {
+        case .grid:
             DataJSONGrid(group: group, selected: report.source.grid.row) {
                 current(report, at: level)
             } inspect: { row in
@@ -176,9 +185,30 @@ struct DataJSONShapeView: View {
             }
             .id(level.id)
             .disabled(request != nil)
-        } else {
+        case .cards:
+            let open = folds
+            DataJSONCards(sample: sample, group: level.group, selected: report.source.grid.row, folds: open) { fold in
+                guard current(report, at: level), open == folds else { return }
+                request = Request(action: .fold(fold))
+            } inspect: { row in
+                guard current(report, at: level), group.documents.contains(row) else { return }
+                request = Request(action: .inspect(row))
+            }
+            .id(level.id)
+            .disabled(request != nil)
+        case .fields:
             fields(report, at: level)
         }
+    }
+
+    private func mode(_ display: Visit.Display, _ title: String, _ icon: String,
+                      _ report: DataJSONShape.Report, at level: Visit) -> some View {
+        let back = display == level.display
+        return Button(back ? "Back to fields" : title, systemImage: back ? "list.bullet" : icon) {
+            guard current(report, at: level) else { return }
+            request = Request(action: .open(Visit(group: level.group, display: back ? .fields : display)))
+        }
+        .accessibilityIdentifier("data.shape.\(display.rawValue).toggle")
     }
 
     private func fields(_ report: DataJSONShape.Report, at level: Visit) -> some View {
