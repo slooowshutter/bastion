@@ -152,7 +152,7 @@ final class DataModel: ObservableObject {
 
     private var pending: Task<Void, Never>?
     private var drafts: [String: String] = [:]
-    private var requestedSort: (column: String, descending: Bool)?
+    private var requestedSort: (column: String, descending: Bool, offset: UInt64)?
     private var ticket = 0
     private var runID: String?
     private var readingCell = false
@@ -594,7 +594,7 @@ final class DataModel: ObservableObject {
     }
 
     func sort(_ column: String) {
-        let current = requestedSort ?? (column: sortColumn, descending: descending)
+        let current = requestedSort ?? (column: sortColumn, descending: descending, offset: 0)
         let same = current.column.utf8.elementsEqual(column.utf8)
         readRows(sort: same && current.descending ? "" : column, descending: same && !current.descending)
     }
@@ -632,6 +632,20 @@ final class DataModel: ObservableObject {
     func more() {
         guard !busy, rows?.more == true, let amount = rows?.rows.count, amount > 0 else { return }
         readRows(offset: UInt64(amount))
+    }
+
+    /// Only the returned page knows if more rows follow. Even a short page can hit the byte limit.
+    var rowProgress: String? {
+        guard page == .rows, tableInCurrentSchema, currentNavigation(grid: gridID, revision: structureID),
+              connectionState(selectedID) == .open, let rows, !rows.hasError, !rows.rows.isEmpty
+        else { return nil }
+        let count = rows.rows.count
+        let noun = filters.isEmpty ? "row" : "matching row"
+        let loaded = "\(count.formatted()) \(noun)\(count == 1 ? "" : "s") loaded"
+        if rows.more, requestedSort?.offset == UInt64(count) { return loaded + " · Reading the next page…" }
+        guard requestedSort == nil, error == nil, !cut, schema?.cut == false,
+              rowColumns?.isEmpty == false, rows.notice.isEmpty else { return loaded }
+        return loaded + (rows.more ? " · More available" : " · End of results")
     }
 
     var keySelection: DataKeySelection? {
@@ -1026,7 +1040,7 @@ final class DataModel: ObservableObject {
         }
         if case .runDataQuery = body, page == .rows || page == .structure { counting = true }
         if case .readDataCell = body { readingCell = true }
-        if case .readDataRows(let page) = body { requestedSort = (page.sortColumn, page.descending) }
+        if case .readDataRows(let page) = body { requestedSort = (page.sortColumn, page.descending, page.offset) }
         let protectedRead = relatedFilter && requestedSort != nil
         runID = run
         busy = true

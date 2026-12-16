@@ -43,8 +43,28 @@ struct DataResultGrid: View {
     }
 
     var body: some View {
+        if let model {
+            VStack(spacing: 0) {
+                grid
+                if let progress = model.rowProgress {
+                    Text(verbatim: progress)
+                        .font(DataLook.ui(12)).monospacedDigit().foregroundStyle(DataLook.mute)
+                        .lineLimit(1).help(Text(verbatim: progress))
+                        .padding(.horizontal, 12)
+                        .frame(maxWidth: .infinity, minHeight: DataLook.row, alignment: .leading)
+                        .accessibilityIdentifier("data.rows.progress")
+                }
+            }
+            // Keep the enclosing Rows identifier from replacing the footer's identifier.
+            .accessibilityElement(children: .contain)
+        } else {
+            grid
+        }
+    }
+
+    private var grid: some View {
         let space = viewport
-        GeometryReader { box in
+        return GeometryReader { box in
             let width = max(box.size.width, CGFloat(result.columns.count) * DataLook.column + DataGridKeys.leading)
             ScrollView([.horizontal, .vertical]) {
                 LazyVStack(alignment: .leading, spacing: 0, pinnedViews: [.sectionHeaders]) {
