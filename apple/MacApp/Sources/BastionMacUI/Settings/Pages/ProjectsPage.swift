@@ -449,6 +449,10 @@ private struct ProjectsBody: View {
                             ProjectRunSection(model: model, setting: run, defaults: defaults)
                                 .id(run.identity)
                         }
+                        if let check = ProjectRunSetting(scope, app: app, check: true) {
+                            ProjectRunSection(model: model, setting: check, defaults: defaults)
+                                .id(check.identity)
+                        }
                         ProjectPreviewSection(model: model, scope: scope, defaults: defaults)
                             .id(scope.key)
                     }

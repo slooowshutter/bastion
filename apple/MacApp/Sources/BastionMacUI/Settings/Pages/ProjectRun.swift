@@ -6,13 +6,20 @@ import SwiftUI
 struct ProjectRunSetting: Equatable {
     let scope: ProjectPreferenceScope
     private let origin: String
-    private var key: String { "settings.projects.run." + scope.key }
+    let check: Bool
+    var key: String { (check ? Self.checkPrefix(scope.ref) : "settings.projects.run.") + scope.key }
+    // When the live pairing cannot be verified we must still distinguish a configured project.
+    static func checkPrefix(_ ref: ProjectSettingsRef) -> String {
+        let id = WorkspaceRunRequest.originDigest(ref.hostID + "\0" + ref.projectID)
+        return "settings.projects.check." + id.base64EncodedString() + "."
+    }
     var identity: String { key + "." + origin }
 
-    init?(_ scope: ProjectPreferenceScope, app: AppModel) {
+    init?(_ scope: ProjectPreferenceScope, app: AppModel, check: Bool = false) {
         guard let project = app.hosts[scope.ref.hostID]?.work.projects.first(where: { $0.projectID == scope.ref.projectID }),
               project.kind == .git else { return nil }
         self.scope = scope
+        self.check = check
         origin = WorkspaceRunRequest.originDigest(project.originURL).base64EncodedString()
     }
 
@@ -42,7 +49,7 @@ struct ProjectRunSection: View {
         let ref = setting.scope.ref
         guard visible, model.page == .projects, model.query.isEmpty, !model.confirmingRestore,
               let app = model.app, app.chat.defaults === defaults, app.work.settingsProject == ref,
-              let scope = ProjectPreferenceScope(ref, app: app), ProjectRunSetting(scope, app: app) == setting,
+              let scope = ProjectPreferenceScope(ref, app: app), ProjectRunSetting(scope, app: app, check: setting.check) == setting,
               setting.saved(in: defaults)?.revision == revision else { return }
         setting.save(command, in: defaults)
         draft = command == nil ? "" : nil
@@ -51,28 +58,34 @@ struct ProjectRunSection: View {
     var body: some View {
         let tokens = model.tokens
         let saved = setting.saved(in: defaults)
+        let title = setting.check ? "Check" : "Run"
+        let row = setting.check ? "project.check" : "project.run"
+        let invalid = setting.check && saved == nil && defaults.object(forKey: setting.key) != nil
+        let hint = setting.check
+            ? "Create PR asks before checking a clean workspace in a shell. A check can change files. Leave secrets out."
+            : "Right-click the selected workspace and choose Review run… The new shell gets BASTION_PORT and may save command history. Leave secrets out."
         let text = draft ?? saved?.command ?? ""
         let valid = WorkspaceRunRequest.validCommand(text)
         let changed = saved?.command.utf8.elementsEqual(text.utf8) != true
         VStack(alignment: .leading, spacing: SettingsMetrics.rowPadding) {
-            SettingsHeading(title: "Run", tokens: tokens) {
+            SettingsHeading(title: title, tokens: tokens) {
                 Text("Saved on this Mac only.").foregroundStyle(Color(tokens.soft)).text(tokens, SettingsMetrics.noteFont)
             }
             HStack(spacing: SettingsMetrics.rowSpacing) {
-                Text("Run command").foregroundStyle(Color(tokens.text)).text(tokens, SettingsMetrics.labelFont)
+                Text(title + " command").foregroundStyle(Color(tokens.text)).text(tokens, SettingsMetrics.labelFont)
                 Spacer()
-                AccountDraftField(id: "project.run.command", text: Binding(get: { text }, set: { draft = $0 }),
-                                  placeholder: "Shell command", label: "Run command", tokens: tokens) {}
-                AccountButton(id: "project.run.save", title: "Save", enabled: valid && changed, tokens: tokens) {
+                AccountDraftField(id: row + ".command", text: Binding(get: { text }, set: { draft = $0 }),
+                                  placeholder: "Shell command", label: title + " command", tokens: tokens) {}
+                AccountButton(id: row + ".save", title: "Save", enabled: valid && changed, tokens: tokens) {
                     save(text, replacing: saved?.revision)
                 }
-                AccountButton(id: "project.run.clear", title: "Clear", enabled: saved != nil, tokens: tokens) {
+                AccountButton(id: row + ".clear", title: "Clear", enabled: saved != nil || invalid, tokens: tokens) {
                     save(nil, replacing: saved?.revision)
                 }
             }
             Text(!text.isEmpty && !valid
                  ? "Enter one line without secrets, leading or trailing spaces, up to \(Limits.deviceCommandMaxBytes) bytes."
-                 : "Right-click the selected workspace and choose Review run… The new shell gets BASTION_PORT and may save command history. Leave secrets out.")
+                 : invalid ? "The saved Check could not be verified. Clear it or save a new command before creating a PR." : hint)
                 .foregroundStyle(Color(tokens.soft)).text(tokens, SettingsMetrics.descriptionFont)
                 .fixedSize(horizontal: false, vertical: true)
         }
@@ -84,7 +97,7 @@ struct ProjectRunSection: View {
 
 @MainActor
 final class ProjectRun {
-    private struct Target: Equatable {
+    struct Target: Equatable {
         let scope: ProjectPreferenceScope
         let request: WorkspaceRunRequest
         let revision: UUID
@@ -94,8 +107,8 @@ final class ProjectRun {
         let terminal: String?
         let chat: ShownChat?
 
-        @MainActor init?(_ app: AppModel) {
-            guard let owner = (app.host as? DockAppHost)?.controller, app.canUseWorkspaceMenu(in: owner),
+        @MainActor init?(_ app: AppModel, check: Bool = false) {
+            guard let owner = (app.host as? DockAppHost)?.controller, check || app.canUseWorkspaceMenu(in: owner),
                   let panel = owner.workShell?.view.list as? WorkPanelView, let selected = app.work.selected,
                   let defaults = app.chat.defaults, let project = selected.project else { return nil }
             let id = selected.hostID
@@ -103,15 +116,15 @@ final class ProjectRun {
             let key = ReviewController.Key(hostID: id, workspaceID: space.workspaceID)
             let ref = ProjectSettingsRef(hostID: id, projectID: space.projectID)
             guard app.work.currentHostID == id, app.review.key == key, app.review.movedReason(key) == nil,
-                  let host = app.hosts[id], host.features.contains("terminals"),
+                  let host = app.hosts[id], check || host.features.contains("terminals"),
                   app.pairing.protocolVersion(ofHost: id) == Limits.protocolVersion,
                   let scope = ProjectPreferenceScope(ref, app: app), BastionID.isValid(scope.machine.welcome),
                   app.review.connection(id) === scope.machine.connection,
                   host.work.workspaces.filter({ $0.workspaceID == space.workspaceID }) == [space],
                   !app.hosts.contains(where: { $0.key != id && $0.value.work.workspaces.contains { $0.workspaceID == space.workspaceID } }),
-                  let setting = ProjectRunSetting(scope, app: app), let saved = setting.saved(in: defaults),
+                  let setting = ProjectRunSetting(scope, app: app, check: check), let saved = setting.saved(in: defaults),
                   let request = WorkspaceRunRequest(workspace: space, project: project, organization: scope.organization, command: saved.command),
-                  [project.name, scope.machine.record.name, space.branch].allSatisfy({ name in
+                  ([project.name, scope.machine.record.name, space.branch] + (check ? [space.name, project.settings.baseBranch] : [])).allSatisfy({ name in
                       !name.isEmpty && !ToolCallText.sensitive(name) && !name.unicodeScalars.contains {
                           $0.properties.isBidiControl || [.control, .lineSeparator, .paragraphSeparator].contains($0.properties.generalCategory)
                       }
@@ -127,8 +140,8 @@ final class ProjectRun {
         }
 
         @MainActor func alert() -> NSAlert? {
-            let alert = NSAlert()
             let command = request.target
+            guard let alert = Self.review(command.command, label: "Run command", action: "Run") else { return nil }
             alert.messageText = "Run this command in a new shell?"
             alert.informativeText = """
                 Project   \(projectName)
@@ -138,6 +151,11 @@ final class ProjectRun {
 
                 Review the entire command. Your shell may keep it in its history.
                 """
+            return alert
+        }
+
+        @MainActor static func review(_ content: String, label: String, action: String) -> NSAlert? {
+            let alert = NSAlert()
             let scroll = NSTextView.scrollableTextView()
             scroll.frame.size = NSSize(width: SettingsMetrics.descriptionWidth, height: SettingsMetrics.side)
             guard let text = scroll.documentView as? NSTextView else { return nil }
@@ -146,11 +164,11 @@ final class ProjectRun {
             text.isHorizontallyResizable = false
             text.textContainer?.widthTracksTextView = true
             text.font = .monospacedSystemFont(ofSize: SettingsMetrics.labelFont, weight: .regular)
-            text.string = command.command
-            text.setAccessibilityLabel("Run command")
+            text.string = content
+            text.setAccessibilityLabel(label)
             alert.accessoryView = scroll
             alert.addButton(withTitle: "Cancel").keyEquivalent = "\r"
-            alert.addButton(withTitle: "Run").keyEquivalent = ""
+            alert.addButton(withTitle: action).keyEquivalent = ""
             return alert
         }
     }

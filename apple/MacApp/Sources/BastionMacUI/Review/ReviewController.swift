@@ -69,6 +69,7 @@ public final class ReviewController {
     /// card A28c's action button). It answers when the prompt was sent or
     /// refused.
     var sendPrompt: @MainActor (_ text: String, _ selection: WorkSelection) async -> Void = { _, _ in }
+    var prepareCheck: @MainActor (WorkSelection, String) -> ProjectCheck.Preflight? = { _, _ in nil }
     weak var reviewChat: ChatController?
     var openReviewChat: @MainActor (String, String) -> Void = { _, _ in }
     /// Card A28c. "Archive" of the action button: the archive sheet of the
@@ -181,6 +182,7 @@ public final class ReviewController {
     weak var feedApp: AppModel?
     private var feedSource: FeedReview.Source?
     private var feedRevision = UUID()
+    private var checkVisit = UUID()
 
     public private(set) var listing: FileListing? {
         didSet {
@@ -369,7 +371,13 @@ public final class ReviewController {
             guard let key, key == Key(hostID: hostID, workspaceID: workspaceID) else { return }
             let source = fileSource(key)
             let origin = ready.flatMap { FeedReview.Source($0, in: feedApp) }
-            guard git != state || pageGitSource != source || feedSource != origin else { return }
+            let newSource = pageGitSource != source || feedSource != origin
+            let newBranch = git?.branch.utf8.elementsEqual(state.branch.utf8) != true
+            guard newSource || newBranch || git != state else { return }
+            // A background fetch and the later line counts do not change what the owner approved.
+            if newSource || newBranch || git.map(Self.checkState) != Self.checkState(state) {
+                checkVisit = UUID()
+            }
             pageGitSource = source
             feedSource = origin
             feedRevision = UUID()
@@ -1931,6 +1939,23 @@ public final class ReviewController {
         openURL(address)
     }
 
+    private nonisolated static func checkState(_ git: BNGitState) -> BNGitState {
+        var state = git
+        state.fetchedMs = 0
+        state.clearLinesAdded()
+        state.clearLinesRemoved()
+        return state
+    }
+
+    /// A change away from Create PR and back invalidates a pending Check.
+    func checkRevision(_ selection: WorkSelection) -> UUID? {
+        guard let key, ready == selection, sample == nil, let git, gitEnded.isEmpty, git.prError.isEmpty,
+              let pageGitSource, pageGitSource == fileSource(key),
+              git.branch.utf8.elementsEqual(selection.workspace.branch.utf8),
+              nextAction(selection) == .createPullRequest else { return nil }
+        return checkVisit
+    }
+
     func send(_ action: PullRequestBarAction) {
         // Card A945c: only a `READY` workspace (`ready`) has the header; one
         // that moves or moved sends nothing (CONTRACTS-8.md 7.12).
@@ -1952,12 +1977,18 @@ public final class ReviewController {
                 let prompt = step.prompt(base: Self.baseBranch(selection), number: git.pullRequest.number)
             else { return }
             sendingAction.insert(key)
+            let check = step == .createPullRequest ? prepareCheck(selection, prompt) : nil
             Task {
-                // The button is off while the prompt is on its way.
+                defer {
+                    self.sendingAction.remove(key)
+                    self.changed()
+                }
                 self.renderHeader()
-                await self.sendPrompt(prompt, selection)
-                self.sendingAction.remove(key)
-                self.changed()
+                if let check {
+                    await check()
+                } else {
+                    await self.sendPrompt(prompt, selection)
+                }
             }
         }
     }

@@ -209,6 +209,7 @@ public final class AppModel {
     /// A terminal that this app just opened, until its tab exists.
     private var openedTabID: String?
     let projectRun = ProjectRun()
+    let projectCheck = ProjectCheck()
     private var drawer: DrawerKind?
     /// True from the start of `stop`: nothing starts the engine again.
     var stopping = false
@@ -291,6 +292,10 @@ public final class AppModel {
         review.forwardTarget = { [weak self] hostID, workspaceID, port in self?.forwardTarget(hostID, workspaceID, port) }
         review.reviewChat = chat
         review.openReviewChat = { [weak self] chatID, workspaceID in self?.showChat(chatID, inWorkspace: workspaceID) }
+        review.prepareCheck = { [weak self] selection, prompt in
+            guard let self else { return {} }
+            return self.projectCheck.prepare(in: self, selection: selection, prompt: prompt)
+        }
         review.sendPrompt = { [weak self] text, selection in
             _ = await self?.chat.sendPrompt(text, inWorkspace: selection.workspace.workspaceID, onHost: selection.hostID)
         }
