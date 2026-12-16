@@ -135,7 +135,7 @@ struct RedisKeyDetail: View {
                     if key.hasValue {
                         DataImageButton(source: .redis(key))
                             .id(readAt).id(browser?.revision)
-                        RedisStringInspector(preview: RedisStringPreview(key), totalKnown: key.hasStringBytes)
+                        RedisStringInspector(preview: RedisStringPreview(key), totalKnown: key.hasStringBytes, offersDetection: true)
                             .id(key.request.key)
                             .id(readAt)
                     } else {
@@ -187,39 +187,59 @@ struct RedisStringInspector: View {
         case number = "Number"
     }
 
+    private enum Choice: Hashable {
+        case detected
+        case explicit(Mode)
+    }
+
     private let preview: RedisStringPreview
     private let formatted: String?
     private let prefix: String
     private let partialCount: String?
-    @State private var selected: Mode?
+    private let offersDetection: Bool
+    @State private var selected: Choice?
     @State private var section = 0
 
-    init(preview: RedisStringPreview, detectJSON: Bool = false, prefix: String = "data.redis", totalKnown: Bool = false) {
+    init(
+        preview: RedisStringPreview, detectJSON: Bool = false, prefix: String = "data.redis",
+        totalKnown: Bool = false, offersDetection: Bool = false
+    ) {
         self.preview = preview
+        self.offersDetection = offersDetection
         partialCount = preview.cut && totalKnown ? "Partial string · \(preview.bytes.count) bytes received" : nil
         self.prefix = prefix
         formatted = detectJSON ? preview.json : nil
     }
 
-    private var mode: Mode {
-        if let selected { return selected }
-        if preview.number != nil { return .number }
-        if formatted != nil { return .json }
-        return preview.text == nil ? .hex : .text
+    private var presentation: (mode: Mode, json: String?) {
+        if case .explicit(let mode) = selected { return (mode, formatted) }
+        if preview.number != nil { return (.number, nil) }
+        // A Redis string stays raw until the owner asks for detection or JSON.
+        if let json = selected == .detected ? preview.json : formatted { return (.json, json) }
+        return (preview.text == nil ? .hex : .text, nil)
     }
 
     var body: some View {
+        let (mode, json) = presentation
+        let choice = selected ?? .explicit(mode)
         VStack(alignment: .leading, spacing: 10) {
             Text(verbatim: partialCount ?? preview.size)
                 .monospacedDigit()
                 .foregroundStyle(preview.cut ? DataLook.amber : DataLook.soft)
                 .fixedSize(horizontal: false, vertical: true)
                 .accessibilityIdentifier(prefix + (partialCount == nil ? ".size" : ".prefixSize"))
-            Picker("View as", selection: Binding(get: { mode }, set: { selected = $0; section = 0 })) {
-                ForEach(Mode.allCases, id: \.self) { Text(verbatim: $0.rawValue).tag($0) }
+            Picker("View as", selection: Binding(get: { choice }, set: { selected = $0; section = 0 })) {
+                if offersDetection {
+                    Text("Detected").tag(Choice.detected)
+                }
+                ForEach(Mode.allCases, id: \.self) { Text(verbatim: $0.rawValue).tag(Choice.explicit($0)) }
             }
             .pickerStyle(.menu)
             .accessibilityIdentifier(prefix + ".mode")
+            if choice == .detected {
+                Text("Showing \(mode.rawValue)")
+                    .accessibilityIdentifier(prefix + ".detected")
+            }
             switch mode {
             case .hex:
                 if preview.bytes.isEmpty {
@@ -241,11 +261,11 @@ struct RedisStringInspector: View {
                 }
             case .json:
                 if preview.cut { Text("JSON requires the complete value.") }
-                else if let json = formatted ?? preview.json { content(json) }
+                else if let json = json ?? preview.json { content(json) }
                 else { Text("This value isn’t valid JSON.") }
             case .number:
                 if preview.cut { Text("Number requires the complete value.") }
-                else if let number = preview.number { content(number) }
+                else if let number = preview.number { content(number, number: true) }
                 else { Text("This value isn’t a number.") }
             }
         }
@@ -269,10 +289,10 @@ struct RedisStringInspector: View {
         }
     }
 
-    @ViewBuilder private func content(_ value: String) -> some View {
+    @ViewBuilder private func content(_ value: String, number: Bool = false) -> some View {
         navigation(bytes: value.utf8.count)
         Text(verbatim: RedisStringPreview.section(value, at: section))
-            .font(DataLook.mono(mode == .number ? 24 : 12))
+            .font(DataLook.mono(number ? 24 : 12))
             .foregroundStyle(DataLook.text)
             .fixedSize(horizontal: false, vertical: true)
             .frame(maxWidth: .infinity, alignment: .leading)
