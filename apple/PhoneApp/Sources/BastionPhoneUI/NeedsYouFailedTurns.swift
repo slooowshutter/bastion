@@ -44,8 +44,8 @@ struct NeedsYouFailedTurns {
         return chats.count
     }
 
-    private static func eligible(in home: PhoneHomeValues, details: PhoneAgentDetails,
-                                 pairings: [String?: [PhoneHost]]) -> [Item] {
+    static func eligible(in home: PhoneHomeValues, details: PhoneAgentDetails,
+                         pairings: [String?: [PhoneHost]]) -> [Item] {
         return home.rows.flatMap { row in
             details.agents(row).compactMap { agent -> Item? in
                 guard let failure = agent.failure, agent.target.start == nil,
@@ -59,16 +59,21 @@ struct NeedsYouFailedTurns {
     }
 
     func open(_ item: Item) {
+        guard Self.canOpen(item, in: home, controls: controls, route: route) else { return }
+        inspect(item.agent.target)
+    }
+
+    static func canOpen(_ item: Item, in home: PhoneHomeValues, controls: PhoneAgentControls,
+                        route: PhoneAgentApproval.Route) -> Bool {
         let target = item.agent.target
-        guard !Task.isCancelled, route.visible(), controls.currentDashboardRow(item.agent.row, in: home) else { return }
+        guard !Task.isCancelled, route.visible(), controls.currentDashboardRow(item.agent.row, in: home) else { return false }
         let details = controls.details(in: home)
         guard let current = details.current(target)?.failure, current.id == item.id,
               current.expected == item.failure.expected, current.workspace == item.failure.workspace,
               current.source == item.failure.source,
               let family = PhoneAgentFamily(target, in: details),
-              let access = controls.toolAccess(family.id, in: home, selected: route.visible),
-              controls.canSetAside(item.failure, access: access, route: route) else { return }
-        inspect(target)
+              let access = controls.toolAccess(family.id, in: home, selected: route.visible) else { return false }
+        return controls.canSetAside(item.failure, access: access, route: route)
     }
 }
 

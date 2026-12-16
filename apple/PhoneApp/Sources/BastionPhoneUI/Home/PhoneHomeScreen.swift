@@ -240,6 +240,7 @@ struct PhoneHomeScreen: View {
                             PhoneCommandCard()
                             talk
                             waitingChats(clear: overview.clear && failures.isEmpty)
+                            additionalFailures(details)
                             if let controls, !failures.isEmpty {
                                 heading("Couldn’t start")
                                 PhoneHomeFailedStarts(starts: failures, controls: controls) { agent in
@@ -509,6 +510,20 @@ struct PhoneHomeScreen: View {
         if let waiting = values.waiting, !waiting.items.isEmpty || waiting.more > 0 {
             PhoneHomeNeedsList(needs: waiting, expandInPlace: true, interacted: actions.interacted, tests: tests,
                                open: actions.openNeedsYou ?? {})
+        }
+    }
+
+    @ViewBuilder private func additionalFailures(_ details: PhoneAgentDetails) -> some View {
+        if let controls, let approvalSource, available, phase == .active, testAnswers == nil || showTests() {
+            let items = PhoneHomeFailedTurns.hidden(in: values, details: details, model: approvalSource.model)
+            if !items.isEmpty {
+                let selection = selectedAgent
+                let route = PhoneAgentApproval.Route(notifier: approvalSource) {
+                    available && phase == .active && selectedAgent == selection && (testAnswers == nil || showTests())
+                }
+                PhoneHomeFailedTurns(items: items, home: values, controls: controls, route: route,
+                                     interacted: actions.interacted) { inspect($0, workingOnly: false) }
+            }
         }
     }
 
