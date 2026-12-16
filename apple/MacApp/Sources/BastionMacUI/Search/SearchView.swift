@@ -88,7 +88,6 @@ final class SearchView: NSView, NSTextFieldDelegate {
         ring.isHidden = true
         addSubview(ring)
         box.wantsLayer = true
-        box.layer?.cornerRadius = Theme.Review.filterRadius
         addSubview(box)
         glyph.glyph = .search
         glyph.size = Theme.Review.filterIcon
@@ -102,7 +101,6 @@ final class SearchView: NSView, NSTextFieldDelegate {
         field.isEditable = true
         field.isSelectable = true
         field.focusRingType = .none
-        field.font = Theme.Font.ui(Theme.Search.fieldTextSize)
         field.cell?.usesSingleLineMode = true
         field.cell?.isScrollable = true
         field.lineBreakMode = .byClipping
@@ -141,6 +139,7 @@ final class SearchView: NSView, NSTextFieldDelegate {
         quietLabel(quiet, detail: false)
         quiet.isHidden = true
         addSubview(quiet)
+        NotificationCenter.default.addObserver(self, selector: #selector(applyColors), name: AppearanceSettings.layoutDidChange, object: nil)
         applyColors()
     }
 
@@ -206,17 +205,24 @@ final class SearchView: NSView, NSTextFieldDelegate {
         return true
     }
 
-    /// The colors of the theme in front, which `Theme.style` holds.
-    func applyColors() {
-        box.layer?.backgroundColor = Theme.Color.raised.cgColor
-        ring.layer?.borderColor = Theme.Search.ring.cgColor
-        glyph.color = Theme.Review.mute
-        clear.contentTintColor = Theme.Review.mute
+    /// Repaint the current results in place so changing layout keeps the editor, folds and selection.
+    @objc func applyColors() {
+        let notion = AppearanceSettings.current.layout == .notion
+        let secondary = notion ? Theme.Color.soft : Theme.Review.mute
+        let font = Theme.Font.ui(notion ? NotionMetrics.rowFont : Theme.Search.fieldTextSize)
+        box.layer?.cornerRadius = notion ? CGFloat(ShapeSpec.of(.notion).buttonRadius) : Theme.Review.filterRadius
+        box.layer?.backgroundColor = (notion ? Theme.Color.hoverWash : Theme.Color.raised).cgColor
+        ring.layer?.borderColor = (notion ? Theme.Color.blue : Theme.Search.ring).cgColor
+        glyph.color = secondary
+        clear.contentTintColor = secondary
+        field.font = font
         field.textColor = Theme.Color.text
         field.placeholderAttributedString = NSAttributedString(
-            string: "Search in all files", attributes: [.font: Theme.Font.ui(Theme.Search.fieldTextSize), .foregroundColor: Theme.Review.mute])
-        status.textColor = Theme.Review.mute
+            string: "Search in all files", attributes: [.font: font, .foregroundColor: notion ? Theme.Color.mute : Theme.Review.mute])
+        status.font = Theme.Font.ui(notion ? NotionMetrics.smallFont : Theme.Search.statusSize)
+        status.textColor = secondary
         quiet.textColor = Theme.Color.soft
+        list.notion = notion
         list.needsDisplay = true
         // Another theme can stand the field elsewhere under the tab bar.
         needsLayout = true
@@ -240,7 +246,7 @@ final class SearchView: NSView, NSTextFieldDelegate {
         let width = bounds.width
         box.frame = NSRect(x: review.filterInset, y: top, width: max(0, width - 2 * review.filterInset), height: review.filterHeight)
         ring.frame = box.frame.insetBy(dx: -look.ringWidth, dy: -look.ringWidth)
-        ring.layer?.cornerRadius = review.filterRadius + look.ringWidth
+        ring.layer?.cornerRadius = (box.layer?.cornerRadius ?? review.filterRadius) + look.ringWidth
         glyph.frame = NSRect(x: review.filterPaddingX, y: (review.filterHeight - review.filterIcon) / 2, width: review.filterIcon, height: review.filterIcon)
         let fieldX = review.filterPaddingX + review.filterIcon + review.filterGap
         let fieldHeight = fittedSize(field).height
@@ -304,6 +310,7 @@ final class SearchListView: NSView {
     private(set) var rows: [(row: Row, y: CGFloat, height: CGFloat)] = []
     private(set) var folded = Set<Int>()
     private(set) var opened: Row?
+    fileprivate var notion = false
     private var accessibleRows: [SearchRowElement]?
     private var layoutNumber = 0
     private var hovered: Int?
@@ -413,7 +420,7 @@ final class SearchListView: NSView {
         paragraph.maximumLineHeight = Theme.Search.statusLineHeight
         return NSAttributedString(
             string: "\(SearchController.count(more)) more lines match. Type more to narrow the search.",
-            attributes: [.font: Theme.Font.ui(Theme.Search.noteSize), .foregroundColor: Theme.Review.mute, .paragraphStyle: paragraph])
+            attributes: [.font: Theme.Font.ui(Theme.Search.noteSize), .foregroundColor: notion ? Theme.Color.soft : Theme.Review.mute, .paragraphStyle: paragraph])
     }
 
     /// The text that a line shows and its matches (the web's `MatchText`):
@@ -459,7 +466,8 @@ final class SearchListView: NSView {
             guard rect.intersects(dirtyRect) else { continue }
             if opened == item.row || index == hovered {
                 (opened == item.row ? Theme.Color.hover : Theme.Color.hoverWash).setFill()
-                NSBezierPath(roundedRect: rect, xRadius: Theme.Search.lineRadius, yRadius: Theme.Search.lineRadius).fill()
+                let radius = notion ? CGFloat(ShapeSpec.of(.notion).buttonRadius) : Theme.Search.lineRadius
+                NSBezierPath(roundedRect: rect, xRadius: radius, yRadius: radius).fill()
             }
             switch item.row {
             case .file(let file): drawFile(file, in: rect)
@@ -479,11 +487,14 @@ final class SearchListView: NSView {
         let arrowSize = Theme.Review.chevron
         let arrow = CGRect(x: look.filePaddingX, y: rect.midY - arrowSize / 2, width: arrowSize, height: arrowSize)
         let chevron: ReviewGlyph = folded.contains(file) ? .chevronRight : .chevronDown
-        chevron.draw(in: arrow, size: arrowSize, stroke: Theme.Review.iconStroke, color: Theme.Review.mute)
+        let faint = notion ? Theme.Color.mute : Theme.Review.mute
+        let folderFont = Theme.Font.ui(notion ? NotionMetrics.smallFont : look.folderSize)
+        let countFont = notion ? NSFont.monospacedDigitSystemFont(ofSize: NotionMetrics.smallFont, weight: .regular) : folderFont
+        chevron.draw(in: arrow, size: arrowSize, stroke: Theme.Review.iconStroke, color: faint)
         var x = arrow.maxX + look.fileGap
         let count = NSAttributedString(
             string: SearchController.count(files[file].lines.count),
-            attributes: [.font: Theme.Font.ui(look.folderSize), .foregroundColor: Theme.Review.mute])
+            attributes: [.font: countFont, .foregroundColor: faint])
         let countWidth = ceil(count.size().width)
         let countX = rect.maxX - look.filePaddingX - countWidth
         guard countX >= x else { return }
@@ -492,16 +503,17 @@ final class SearchListView: NSView {
         let glyphSize = Theme.Review.glyph
         if right - x >= glyphSize + look.fileGap + look.numberMinWidth {
             let box = CGRect(x: x, y: rect.midY - glyphSize / 2, width: glyphSize, height: glyphSize)
-            ReviewGlyph.file(name).draw(in: box, size: glyphSize, stroke: Theme.Review.glyphStroke, color: Theme.Review.mute)
+            ReviewGlyph.file(name).draw(in: box, size: glyphSize, stroke: Theme.Review.glyphStroke, color: notion ? Theme.Color.soft : Theme.Review.mute)
             x = box.maxX + look.fileGap
         }
+        let nameFont = notion ? Theme.Font.ui(NotionMetrics.rowFont, .medium) : Theme.Font.ui(look.nameSize)
         let nameWidth = Self.drawText(
-            NSAttributedString(string: name, attributes: [.font: Theme.Font.ui(look.nameSize), .foregroundColor: Theme.Color.text]),
+            NSAttributedString(string: name, attributes: [.font: nameFont, .foregroundColor: Theme.Color.text]),
             at: x, middle: rect.midY, width: right - x)
         x += nameWidth + look.fileGap
         guard !folder.isEmpty, right - x > 0 else { return }
         Self.drawText(
-            NSAttributedString(string: folder, attributes: [.font: Theme.Font.ui(look.folderSize), .foregroundColor: Theme.Review.mute]),
+            NSAttributedString(string: folder, attributes: [.font: folderFont, .foregroundColor: faint]),
             at: x, middle: rect.midY, width: right - x)
     }
 
@@ -510,7 +522,7 @@ final class SearchListView: NSView {
         let item = shown[file][line]
         let numbers = numberWidth(file)
         let number = NSAttributedString(
-            string: item.number, attributes: [.font: Theme.Font.mono(look.numberSize), .foregroundColor: Theme.Review.faint])
+            string: item.number, attributes: [.font: Theme.Font.mono(look.numberSize), .foregroundColor: notion ? Theme.Color.mute : Theme.Review.faint])
         let numberLine = CTLineCreateWithAttributedString(number)
         let numberRight = look.linePaddingX + numbers
         Self.drawText(number, at: numberRight - CGFloat(CTLineGetTypographicBounds(numberLine, nil, nil, nil)), middle: rect.midY, width: numbers)
@@ -518,7 +530,7 @@ final class SearchListView: NSView {
         let x = numberRight + look.lineGap
         let width = rect.maxX - look.linePaddingX - x
         guard width > 0 else { return }
-        let font = Theme.Font.mono(look.codeSize)
+        let font = Theme.Font.mono(notion ? NotionMetrics.codeFont : look.codeSize)
         let text = NSMutableAttributedString(string: item.text, attributes: [.font: font, .foregroundColor: Theme.Color.soft])
         for mark in item.marks where NSMaxRange(mark) <= text.length {
             text.addAttribute(.foregroundColor, value: Theme.Color.text, range: mark)
@@ -529,7 +541,8 @@ final class SearchListView: NSView {
         let ascent = font.ascender
         let descent = -font.descender
         let top = (rect.midY - (ascent + descent) / 2).rounded()
-        Theme.Search.markWash.setFill()
+        let markWash = notion ? Theme.style.accent.color(Theme.Search.markAlpha) : Theme.Search.markWash
+        markWash.setFill()
         for mark in item.marks where NSMaxRange(mark) <= text.length {
             let from = CTLineGetOffsetForStringIndex(whole, mark.location, nil)
             let to = min(CTLineGetOffsetForStringIndex(whole, NSMaxRange(mark), nil), visible)
