@@ -124,6 +124,7 @@ private struct DashboardMachinesBody: View {
         // Card A974: read on appearing and on the minute's tick (below), never at each draw.
         let room = machines.contains(where: \.isLocal) ? source.cachedRoom : nil
         let shown = machines.first { $0.id == chosen } ?? DashboardMachinesActions.firstShown(machines)
+        let power = shown.flatMap { load.powerReport(for: $0.id) }
         let preference = source.app.map { WorkspaceMachineDefault($0) }
         let preferred = DashboardWorkspaceChoice.preferredID(preference, in: source)
         let choice = shown.flatMap { DashboardWorkspaceChoice($0.id, preference: preference, source: source) }
@@ -142,7 +143,7 @@ private struct DashboardMachinesBody: View {
                                 .accessibilityIdentifier("dashboard.machines.summary")
                                 .padding(.bottom, DashboardMetrics.gap)
                         }
-                        DashboardMachinesGrid(machines: machines, room: room, chosen: shown?.id, preferred: preferred,
+                        DashboardMachinesGrid(machines: machines, room: room, chosen: shown?.id, power: power, preferred: preferred,
                                               columns: Self.columns(inner), width: inner, look: look, source: source, choose: selectMachine)
                         DashboardMachinesActionsLine(look: look, source: source)
                             .padding(.top, 12)
@@ -278,6 +279,7 @@ private struct DashboardMachinesGrid: View {
     let machines: [DashboardMachine]
     let room: DashboardMachinesRoom?
     let chosen: String?
+    let power: MachineFacts?
     let preferred: String?
     let columns: Int
     /// The width of the grid: a narrow card keeps the room of its words, as the web's.
@@ -310,6 +312,7 @@ private struct DashboardMachinesGrid: View {
                         case .machine(let machine):
                             DashboardMachineCard(
                                 machine: machine, room: machine.isLocal ? room : nil, selected: machine.id == chosen,
+                                power: chosen?.utf8.elementsEqual(machine.id.utf8) == true ? power : nil,
                                 preferred: preferred?.utf8.elementsEqual(machine.id.utf8) == true,
                                 marks: (width - CGFloat(columns - 1) * DashboardMetrics.gap) / CGFloat(columns) < DashboardMachinesMetrics.narrowCard ? 3 : DashboardMachinesMetrics.marks,
                                 look: look, source: source
@@ -414,6 +417,7 @@ private struct DashboardMachineCard: View {
     let machine: DashboardMachine
     let room: DashboardMachinesRoom?
     let selected: Bool
+    let power: MachineFacts?
     let preferred: Bool
     /// The marks it has room for.
     let marks: Int
@@ -477,6 +481,18 @@ private struct DashboardMachineCard: View {
                     DashboardReportedDisk(row: row, look: look, summary: true)
                 } else {
                     DashboardMachinesRoomView(room: room, look: look)
+                }
+                if let power {
+                    let source = power.onBattery == nil ? "Power source unknown" : nil
+                    let measured = power.measured.formatted(date: .abbreviated, time: .shortened)
+                    let line = [source, power.power, "Measured \(measured)"].compactMap { $0 }.joined(separator: " · ")
+                    Text(verbatim: line)
+                        .font(look.ui(DashboardMetrics.smallFont)).monospacedDigit()
+                        .foregroundStyle(power.onBattery == true ? look.amber : look.soft)
+                        .fixedSize(horizontal: false, vertical: true)
+                        .accessibilityElement(children: .ignore)
+                        .accessibilityLabel(Text(verbatim: "\(machine.name), \(line)"))
+                        .accessibilityIdentifier("dashboard.machines.power.\(machine.id)")
                 }
                 if selected { DashboardMachineMeters(machine: machine, look: look, load: source.load) }
             }

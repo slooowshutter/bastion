@@ -221,6 +221,17 @@ final class DashboardMachineLoad: ObservableObject {
         return (reading, reading.at.addingTimeInterval(-target.clockOffset), dates)
     }
 
+    func powerReport(for id: String) -> MachineFacts? {
+        guard case .report(let facts) = details, let (target, _, _) = checked(id),
+              let model = source?.owner, !model.showingProjects, !model.needsYou.windowHidden,
+              !model.needsYou.cover.covered, model.owner?.chief.isOn == false,
+              let board = model.owner?.dashboard, board.canOpenWindow, board.allowsPresentationAction,
+              board.presentationWindow != nil, !board.view.isHiddenOrHasHiddenAncestor,
+              let host = LiveMachineTarget.resolve(id, in: app),
+              host.welcome.utf8.elementsEqual(target.welcome.utf8) else { return nil }
+        return facts
+    }
+
     func detailsState(for id: String) -> Details {
         state(for: id) == .unavailable ? .unavailable : details
     }
