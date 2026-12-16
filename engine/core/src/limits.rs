@@ -1266,6 +1266,9 @@ pub const DATA_SQLITE_FILES_MAX: usize = 50;
 /// (CONTRACTS-13.md 3.5).
 pub const DATA_SCHEMA_OBJECTS_MAX: usize = 5_000;
 
+/// Inclusive percentage for missing and null findings in a loaded JSON sample (CONTRACTS-13.md §1).
+pub const DATA_FINDING_PERCENT: usize = 10;
+
 /// Encoded connections, namespaces, structure or rows of one answer (768
 /// KiB, as `SEARCH_RESULT_BYTES`): it fits in a message frame
 /// (CONTRACTS-13.md 3.1 rule 7).

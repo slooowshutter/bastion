@@ -6,21 +6,23 @@ struct DataJSONShapeView: View {
     @State private var request: Request?
     @State private var report: DataJSONShape.Report?
     @State private var message: String?
-    @State private var selection: Match?
+    @State private var selection = Set<Match>()
+    @State private var showsFindings = false
     @State private var visit = Visit(group: 0)
 
     private struct Visit: Equatable {
         let id = UUID()
         let group: Int
+        var finding: DataJSONShape.Finding?
     }
 
     private struct Request: Equatable {
-        enum Action: Equatable { case analyze, open(Int), inspect(Int) }
+        enum Action: Equatable { case analyze, open(Visit), inspect(Int) }
         let id = UUID()
         let action: Action
     }
 
-    private struct Match: Equatable {
+    private struct Match: Hashable {
         let index: Int
         let kind: DataJSONShape.Kind
     }
@@ -62,7 +64,8 @@ struct DataJSONShapeView: View {
         request = nil
         report = nil
         message = nil
-        selection = nil
+        selection = []
+        showsFindings = false
         visit = Visit(group: 0)
     }
 
@@ -73,11 +76,14 @@ struct DataJSONShapeView: View {
             case .inspect(let target):
                 guard let report else { throw DataJSONShape.Failure.changed }
                 try await model.inspectDocument(target, in: report)
-            case .open(let group):
+            case .open(let next):
                 guard let report, try await report.current(model) else { throw DataJSONShape.Failure.changed }
                 guard pending == request, !Task.isCancelled else { return }
-                selection = nil
-                visit = Visit(group: group)
+                selection = []
+                if let finding = next.finding {
+                    selection = Set(finding.kinds.map { Match(index: finding.index, kind: $0) })
+                }
+                visit = next
             case .analyze:
                 let ready = try await DataJSONShape.Report(model: model, source: source)
                 guard !Task.isCancelled, pending == request, source == model.documentSource else { return }
@@ -99,10 +105,22 @@ struct DataJSONShapeView: View {
         let sample = report.shape
         let group = sample.groups[level.group]
         let count = group.documents.count
-        if let parent = group.parent {
+        if let finding = level.finding {
+            Button("Back to findings", systemImage: "chevron.left") {
+                guard current(report, at: level) else { return }
+                request = Request(action: .open(Visit(group: 0)))
+            }
+            .disabled(request != nil)
+            .accessibilityIdentifier("data.shape.finding.back")
+            Text(verbatim: finding.path(in: sample)).font(DataLook.mono())
+                .fixedSize(horizontal: false, vertical: true)
+                .accessibilityIdentifier("data.shape.path")
+            Text(verbatim: "\(finding.category.rawValue) · \(finding.count) of \(count) loaded objects")
+                .accessibilityIdentifier("data.shape.scope")
+        } else if let parent = group.parent {
             Button("Back", systemImage: "chevron.left") {
                 guard current(report, at: level) else { return }
-                request = Request(action: .open(parent))
+                request = Request(action: .open(Visit(group: parent)))
             }
             .disabled(request != nil)
             .accessibilityIdentifier("data.shape.back")
@@ -123,29 +141,37 @@ struct DataJSONShapeView: View {
                         .foregroundStyle(DataLook.mute)
                 }
             }
+            DataJSONFindings(sample: sample, expanded: $showsFindings) { finding in
+                guard showsFindings, current(report, at: level) else { return }
+                request = Request(action: .open(Visit(group: finding.group, finding: finding)))
+            }
+            .disabled(request != nil)
         }
+        let indices = level.finding.map { $0.index..<($0.index + 1) } ?? group.fields.indices
         LazyVStack(alignment: .leading, spacing: 8) {
-            ForEach(group.fields.indices, id: \.self) { i in
+            ForEach(indices, id: \.self) { i in
                 let field = group.fields[i]
                 let name = "\"" + RedisStringPreview.escaped(field.name, key: true) + "\""
                 Divider()
-                Text(verbatim: name)
-                    .font(DataLook.mono())
-                    .fixedSize(horizontal: false, vertical: true)
-                    .accessibilityIdentifier("data.shape.field.\(i)")
-                if field.mixed {
+                if level.finding == nil {
+                    Text(verbatim: name)
+                        .font(DataLook.mono())
+                        .fixedSize(horizontal: false, vertical: true)
+                        .accessibilityIdentifier("data.shape.field.\(i)")
+                }
+                if field.mixed && level.finding == nil {
                     Text("Mixed types").foregroundStyle(DataLook.amber)
                         .accessibilityIdentifier("data.shape.mixed.\(i)")
                 }
-                if let child = field.children {
+                if let child = field.children, level.finding == nil {
                     Button("Open fields", systemImage: "chevron.right") {
                         guard current(report, at: level) else { return }
-                        request = Request(action: .open(child))
+                        request = Request(action: .open(Visit(group: child)))
                     }
                     .accessibilityLabel(Text(verbatim: "Open fields of " + name))
                     .accessibilityIdentifier("data.shape.open.\(i)")
                 }
-                ForEach(DataJSONShape.Kind.allCases, id: \.self) { kind in
+                ForEach(level.finding?.kinds ?? DataJSONShape.Kind.allCases, id: \.self) { kind in
                     let matches = field.matches(kind, in: group.documents)
                     if !matches.isEmpty {
                         matchButtons(report, at: level, Match(index: i, kind: kind), rows: matches)
@@ -162,13 +188,14 @@ struct DataJSONShapeView: View {
         let count = owner.shape.groups[level.group].documents.count
         Button {
             guard current(owner, at: level) else { return }
-            selection = selection == match ? nil : match
+            if level.finding == nil { selection = selection.contains(match) ? [] : [match] }
+            else if !selection.insert(match).inserted { selection.remove(match) }
         } label: {
             HStack {
                 Text(verbatim: match.kind.rawValue)
                 Spacer()
                 Text(verbatim: rows.count.formatted()).monospacedDigit()
-                Image(systemName: selection == match ? "chevron.up" : "chevron.down")
+                Image(systemName: selection.contains(match) ? "chevron.up" : "chevron.down")
             }
             .padding(6).contentShape(Rectangle())
             .background {
@@ -180,10 +207,10 @@ struct DataJSONShapeView: View {
         .buttonStyle(.plain)
         .accessibilityIdentifier(prefix)
         .accessibilityHint("Show or hide matching rows")
-        if selection == match {
+        if selection.contains(match) {
             ForEach(Array(rows), id: \.self) { row in
                 Button("Inspect row \(row + 1)") {
-                    guard current(owner, at: level), selection == match else { return }
+                    guard current(owner, at: level), selection.contains(match) else { return }
                     request = Request(action: .inspect(row))
                 }
                 .accessibilityIdentifier(prefix + ".row.\(row)")

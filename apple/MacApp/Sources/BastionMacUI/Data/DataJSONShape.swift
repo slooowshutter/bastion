@@ -1,7 +1,7 @@
 import BastionKit
 import Foundation
 
-/// Only field names and row numbers outlive the scan.
+/// Only field names, row numbers and aggregate facts outlive the scan.
 struct DataJSONShape: Sendable {
     enum Failure: String, Error {
         case changed = "The table or selection changed. Select the column again."
@@ -48,9 +48,16 @@ struct DataJSONShape: Sendable {
         var fields: [Field] = []
     }
 
+    // JSON numbers can be larger than a native numeric type. Compare their
+    // spellings exactly, and compare decoded strings without Unicode folding.
+    private enum Scalar: Hashable {
+        case string(Data), number(Data), boolean(Bool)
+    }
+
     let total: Int
     private(set) var omitted: [Omission: Int] = [:]
     private(set) var groups = [Group(parent: nil, name: "")]
+    private(set) var findings: [Finding.Category: [Finding]] = [:]
     var documents: IndexSet { groups[0].documents }
     var fields: [Field] { groups[0].fields }
 
@@ -68,6 +75,7 @@ struct DataJSONShape: Sendable {
         guard cells.count <= Limits.dataPageRows else { throw Failure.limit }
         total = cells.count
         var positions = [[Data: Int]()]
+        var scalars = [[Int: Set<Scalar>]()]
         var bytes = Limits.dataResultBytes
         var nodes = Limits.dataSchemaObjectsMax
         for (row, cell) in cells.enumerated() {
@@ -79,7 +87,7 @@ struct DataJSONShape: Sendable {
                 let found = try Self.scan(cell, nodes: &nodes)
                 groups[0].documents.insert(row)
                 var trail = [0]
-                for (depth, name, kind) in found {
+                for (depth, name, kind, value) in found {
                     while trail.count > depth { trail.removeLast() }
                     // Only objects extend the trail. Fields inside arrays are
                     // validated but do not count as fields of the document.
@@ -92,12 +100,14 @@ struct DataJSONShape: Sendable {
                         groups[parent].fields.append(Field(name: name))
                     }
                     groups[parent].fields[position].rows[kind, default: []].insert(row)
+                    if let value { scalars[parent][position, default: []].insert(value) }
                     if kind == .object {
                         let child = groups[parent].fields[position].children ?? groups.count
                         if child == groups.count {
                             groups[parent].fields[position].children = child
                             groups.append(Group(parent: parent, name: name))
                             positions.append([:])
+                            scalars.append([:])
                         }
                         groups[child].documents.insert(row)
                         trail.append(child)
@@ -107,6 +117,21 @@ struct DataJSONShape: Sendable {
                 omitted[reason, default: 0] += 1
             }
         }
+        // Parents precede their children. Carry the missing-ancestor flag
+        // along exact object edges, never by comparing rendered path prefixes.
+        var suppressed = Set<Int>()
+        for (level, group) in groups.enumerated() {
+            try Task.checkCancellation()
+            for (index, field) in group.fields.enumerated() {
+                let found = Finding.classify(field, group: level, index: index, total: group.documents.count,
+                                              distinct: scalars[level][index]?.count ?? 0,
+                                              suppressMissing: suppressed.contains(level))
+                if let child = field.children, suppressed.contains(level) || found.contains(where: { $0.category == .missing }) {
+                    suppressed.insert(child)
+                }
+                for item in found { findings[item.category, default: []].append(item) }
+            }
+        }
     }
 
     private static func masked(_ text: String) -> Bool {
@@ -114,7 +139,7 @@ struct DataJSONShape: Sendable {
             || text.contains(/(?i)\[(?:hidden|redacted|masked|omitted)\]|•••|\*\*\*/)
     }
 
-    private static func scan(_ cell: BNDataCell, nodes: inout Int) throws -> [(Int, String, Kind)] {
+    private static func scan(_ cell: BNDataCell, nodes: inout Int) throws -> [(Int, String, Kind, Scalar?)] {
         if cell.isNull { throw Omission.sqlNull }
         if cell.cut { throw Omission.cut }
         guard cell.bytes == cell.text.utf8.count else { throw Omission.invalid }
@@ -130,19 +155,30 @@ struct DataJSONShape: Sendable {
             catch { throw Omission.invalid }
         }
         var parents = [Set<Data>]()
-        var fields = [(Int, String, Kind)]()
+        var fields = [(Int, String, Kind, Scalar?)]()
         for item in tree.rows {
+            try Task.checkCancellation()
             // Validate every object, including objects nested inside arrays.
             while parents.count > item.depth { parents.removeLast() }
+            let kind = Kind(token: item.value)
+            let scalar: Scalar?
+            switch kind {
+            case .string:
+                let text = try decode(item.value)
+                guard !masked(text) else { throw Omission.masked }
+                scalar = .string(Data(text.utf8))
+            case .number: scalar = .number(Data(item.value.utf8))
+            case .boolean: scalar = .boolean(item.value == "true")
+            case .object, .array, .null, .missing: scalar = nil
+            }
             if let raw = item.name, raw.first == "\"" {
                 let name = try decode(raw)
                 let parent = item.depth - 1
                 guard parents.indices.contains(parent), parents[parent].insert(Data(name.utf8)).inserted else { throw Omission.duplicate }
                 guard !masked(name), !ToolCallText.sensitive(name), !DataExport.isPrivate(.with { $0.name = name })
                 else { throw Omission.masked }
-                fields.append((item.depth, name, Kind(token: item.value)))
+                fields.append((item.depth, name, kind, scalar))
             }
-            if item.value.first == "\"", masked(try decode(item.value)) { throw Omission.masked }
             if item.children > 0 { parents.append([]) }
         }
         return fields

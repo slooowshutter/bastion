@@ -25,6 +25,7 @@ Written once in `engine/core/src/limits.rs` and once in `apple/BastionKit/Source
 | `DATA_ENV_FILES_MAX` | 50 | env files that the finder reads in one workspace |
 | `DATA_SQLITE_FILES_MAX` | 50 | SQLite files that the finder keeps in one workspace |
 | `DATA_SCHEMA_OBJECTS_MAX` | 5000 | tables, views and materialized views in one `data_schema` |
+| `DATA_FINDING_PERCENT` | 10 | inclusive lower percentage for Often missing and Often null among the eligible parent objects of a loaded JSON field (Documents, Shape design D) |
 | `DATA_RESULT_BYTES` | 786432 | encoded connections, namespaces, structure or rows of one answer (as `SEARCH_RESULT_BYTES`) |
 | `DATA_PAGE_ROWS` | 200 | rows of one `read_data_rows` page |
 | `DATA_QUERY_ROWS_MAX` | 1000 | rows of one console result |

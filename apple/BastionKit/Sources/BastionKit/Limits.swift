@@ -467,6 +467,8 @@ public enum Limits {
     /// Tables, views and materialized views in one `data_schema`
     /// (`DATA_SCHEMA_OBJECTS_MAX`).
     public static let dataSchemaObjectsMax = 5_000
+    /// Inclusive percentage for missing and null findings in a loaded JSON sample (DATA_FINDING_PERCENT).
+    public static let dataFindingPercent = 10
     /// Encoded connections, namespaces, structure or rows of one answer, in
     /// bytes (768 KiB, `DATA_RESULT_BYTES`).
     public static let dataResultBytes = 786_432
