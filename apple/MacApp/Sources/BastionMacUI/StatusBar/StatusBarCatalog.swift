@@ -112,8 +112,8 @@ enum StatusBarCatalog {
             id: .reset, short: "Reset", group: .usage, side: .right, name: "Next reset", description: "When the 5-hour window starts again.",
             on: false),
         StatusBarEntry(
-            id: .cost, short: "Week", group: .usage, side: .right, name: "Worth this week",
-            description: "What this workspace used this week, at API prices.", on: false),
+            id: .cost, short: "Cost", group: .usage, side: .right, name: "Cost over the last 7 days",
+            description: "Only reported costs for this workspace are included. A click opens Usage.", on: false),
         StatusBarEntry(
             id: .update, short: "Update", group: .app, side: .right, name: "Update", description: "A new version of Bastion, ready after a restart.",
             on: true),
