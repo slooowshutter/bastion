@@ -7,10 +7,31 @@ struct RedisKeyGrid: Hashable {
 
     var column: Column = .name
     var descending = false
+    private(set) var prefix = Data()
+    private var parents: [Int] = []
+    // Re-entering the same folder must not revive a delayed key action.
+    private var visit = UUID()
+
+    var parent: Data { Data(prefix.prefix(parents.last ?? 0)) }
+
+    mutating func move(to next: Data) {
+        if next.isEmpty {
+            parents.removeAll()
+        } else if next == parent {
+            parents.removeLast()
+        } else {
+            guard next.count > prefix.count, next.starts(with: prefix), next.last == UInt8(ascii: ":") else { return }
+            // Tree rows compress single-folder chains. Return to the actual previous level.
+            parents.append(prefix.count)
+        }
+        prefix = next
+        visit = UUID()
+    }
 
     mutating func select(_ next: Column) {
         descending = next == column && !descending
         column = next
+        visit = UUID()
     }
 
     // Unknowns stay last in either direction. A tie always uses the raw name,
@@ -22,7 +43,7 @@ struct RedisKeyGrid: Hashable {
     }
 
     @MainActor func rows(keys: [Data], measurements: [Data: BNRedisMeasurement]) -> [RedisKeyTree.Row] {
-        let names = Set(keys)
+        let names = Set(keys.filter { $0.starts(with: prefix) })
         func sorted<T: Comparable>(_ value: (BNRedisMeasurement) -> T?) -> [RedisKeyTree.Row] {
             let entries = names.map { key in
                 (key, measurements[key].flatMap { $0.kind == "none" ? nil : value($0) })
@@ -73,5 +94,119 @@ struct RedisKeyGrid: Hashable {
         }
         .fixedSize(horizontal: false, vertical: true)
         .background(DataLook.wash)
+    }
+}
+
+struct RedisGridFolders<Content: View>: View {
+    let grid: RedisKeyGrid
+    let folders: [RedisKeyTree.Folder]
+    let count: Int
+    let total: Int
+    let content: Content
+    let select: @MainActor (Data) -> Void
+    @FocusState private var focused: Data?
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 0) {
+            breadcrumb
+            if folders.isEmpty {
+                content
+            } else {
+                GeometryReader { proxy in
+                    let compact = proxy.size.width < DataLook.column + DataLook.sidebar
+                    let layout = compact ? AnyLayout(VStackLayout(spacing: 0)) : AnyLayout(HStackLayout(spacing: 0))
+                    layout {
+                        rail(compact: compact)
+                        content
+                    }
+                }
+            }
+        }
+    }
+
+    private var breadcrumb: some View {
+        HStack(spacing: 6) {
+            Button("All") { select(Data()) }
+                .disabled(grid.prefix.isEmpty)
+                .accessibilityLabel("Show all loaded keys")
+                .accessibilityIdentifier("data.redis.grid.all")
+            if !grid.prefix.isEmpty {
+                Button { select(grid.parent) } label: { Image(systemName: "chevron.up") }
+                    .accessibilityLabel("Go up one folder")
+                    .accessibilityIdentifier("data.redis.grid.up")
+                let label = RedisKeyDetail.label(grid.prefix)
+                Text(verbatim: label).font(DataLook.mono()).lineLimit(1).truncationMode(.middle)
+                    .help(Text(verbatim: label))
+                    .accessibilityIdentifier("data.redis.grid.path")
+            }
+            Spacer(minLength: 0)
+            Text("\(count.formatted()) of \(total.formatted()) loaded")
+                .foregroundStyle(DataLook.soft).monospacedDigit().fixedSize()
+                .accessibilityIdentifier("data.redis.grid.count")
+        }
+        .buttonStyle(.bordered).controlSize(.small)
+        .padding(.horizontal, 12).frame(height: DataLook.row)
+    }
+
+    static func destination(_ key: KeyEquivalent, from index: Int, count: Int) -> Int? {
+        guard (0..<count).contains(index) else { return nil }
+        switch key {
+        case .leftArrow, .upArrow: return max(0, index - 1)
+        case .rightArrow, .downArrow: return min(count - 1, index + 1)
+        case .home: return 0
+        case .end: return count - 1
+        default: return nil
+        }
+    }
+
+    private func rail(compact: Bool) -> some View {
+        ScrollViewReader { reader in
+            ScrollView(compact ? .horizontal : .vertical) {
+                if compact {
+                    LazyHStack(spacing: 0) { buttons }
+                } else {
+                    LazyVStack(spacing: 0) { buttons }
+                }
+            }
+            .onKeyPress(keys: [.leftArrow, .rightArrow, .upArrow, .downArrow, .home, .end, .return]) { key in
+                guard key.modifiers.isEmpty, let id = focused, let index = folders.firstIndex(where: { $0.id == id })
+                else { return .ignored }
+                if key.key == .return {
+                    select(id)
+                } else if let next = Self.destination(key.key, from: index, count: folders.count) {
+                    let target = folders[next].id
+                    reader.scrollTo(target)
+                    focused = target
+                }
+                return .handled
+            }
+        }
+        .frame(width: compact ? nil : DataLook.column, height: compact ? DataLook.row : nil)
+        .background(DataLook.wash)
+        .accessibilityElement(children: .contain)
+        .accessibilityLabel("Loaded folders")
+    }
+
+    private var buttons: some View {
+        ForEach(folders) { folder in
+            let label = RedisKeyDetail.label(Data(folder.id.dropFirst(grid.prefix.count).dropLast()))
+            Button { select(folder.id) } label: {
+                HStack(spacing: 6) {
+                    Image(systemName: "folder").foregroundStyle(DataLook.soft)
+                    Text(verbatim: label).font(DataLook.mono()).lineLimit(1).truncationMode(.middle)
+                    Spacer(minLength: 0)
+                    Text(verbatim: folder.count.formatted()).monospacedDigit().foregroundStyle(DataLook.soft)
+                }
+                .padding(.horizontal, 8)
+                .frame(width: DataLook.column, height: DataLook.row)
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .focusable()
+            .focused($focused, equals: folder.id)
+            .accessibilityLabel(Text(verbatim: "\(label), \(folder.count) loaded \(folder.count == 1 ? "key" : "keys")"))
+            .accessibilityIdentifier("data.redis.grid.folder")
+            .id(folder.id)
+        }
     }
 }

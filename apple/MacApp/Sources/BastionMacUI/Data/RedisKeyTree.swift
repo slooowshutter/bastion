@@ -22,6 +22,18 @@ struct RedisKeyTree {
 
     let rows: [Row]
 
+    struct Folder: Identifiable {
+        let id: Data
+        let count: Int
+    }
+
+    var folders: [Folder] {
+        rows.compactMap {
+            guard case .folder(let prefix, let count) = $0 else { return nil }
+            return Folder(id: prefix, count: count)
+        }
+    }
+
     init(keys: [Data], prefix: Data) {
         let separator = UInt8(ascii: ":")
         let sorted = Set(keys.filter { $0.starts(with: prefix) }).sorted { $0.lexicographicallyPrecedes($1) }
