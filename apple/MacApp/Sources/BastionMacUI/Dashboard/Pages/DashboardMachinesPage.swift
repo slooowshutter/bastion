@@ -111,6 +111,11 @@ private struct DashboardMachinesBody: View {
     /// The Mac shown in depth; nil: the first.
     @State private var chosen: String?
 
+    private func selectMachine(_ id: String) {
+        source.load.show(id, from: source)
+        chosen = id
+    }
+
     var body: some View {
         let look = model.look
         let machines = DashboardMachine.make(
@@ -122,6 +127,7 @@ private struct DashboardMachinesBody: View {
         let preference = source.app.map { WorkspaceMachineDefault($0) }
         let preferred = DashboardWorkspaceChoice.preferredID(preference, in: source)
         let choice = shown.flatMap { DashboardWorkspaceChoice($0.id, preference: preference, source: source) }
+        let phones = DashboardMachinePhones(in: source, preference: preference)
         GeometryReader { proxy in
             let inner = min(proxy.size.width, DashboardMetrics.column) - 2 * DashboardMetrics.columnInset
             ScrollView(.vertical) {
@@ -129,13 +135,23 @@ private struct DashboardMachinesBody: View {
                     if machines.isEmpty {
                         DashboardMachinesNone(look: look, source: source)
                     } else {
-                        DashboardMachinesGrid(machines: machines, room: room, chosen: shown?.id, preferred: preferred,
-                                              columns: Self.columns(inner), width: inner, look: look, source: source) {
-                            source.load.show($0, from: source)
-                            chosen = $0
+                        if model.layout() == .notion, let summary = phones.summary(machines, preferred: preferred) {
+                            Text(verbatim: summary)
+                                .font(look.ui(DashboardMetrics.bodyFont)).foregroundStyle(look.ink)
+                                .fixedSize(horizontal: false, vertical: true)
+                                .accessibilityIdentifier("dashboard.machines.summary")
+                                .padding(.bottom, DashboardMetrics.gap)
                         }
+                        DashboardMachinesGrid(machines: machines, room: room, chosen: shown?.id, preferred: preferred,
+                                              columns: Self.columns(inner), width: inner, look: look, source: source, choose: selectMachine)
                         DashboardMachinesActionsLine(look: look, source: source)
                             .padding(.top, 12)
+                        if !phones.rows.isEmpty {
+                            DashboardPhoneBridges(phones: phones, source: source, visit: source.phoneVisit,
+                                                  choice: choice, look: look, select: selectMachine)
+                                .id(source.phoneVisit)
+                                .padding(.top, DashboardMetrics.gap)
+                        }
                         if let shown {
                             let activity = DashboardMachineActivity(shown.id, model: model, source: source) { chosen }
                             Group {
@@ -663,7 +679,7 @@ struct DashboardWorkspaceChoice {
     var isPreferred: Bool { machine == preference.selected }
     var canClear: Bool { preference.saved != nil }
 
-    private static func verified(_ machine: WorkspaceMachineDefault.Machine, in source: DashboardMachinesSource) -> Bool {
+    static func verified(_ machine: WorkspaceMachineDefault.Machine, in source: DashboardMachinesSource) -> Bool {
         let target = machine.target
         guard let app = source.app, let host = source.verifiedHost(target.record.id),
               host.connection === target.connection, host.record == target.record,
