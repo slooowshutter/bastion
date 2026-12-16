@@ -23,6 +23,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             "bastion.v1.SetVaultKey",
             "bastion.v1.ChangeVaultPool",
             "bastion.v1.CheckedVaultEdit",
+            "bastion.v1.ReviewedVaultEdit",
             "bastion.v1.VaultPool",
             "bastion.v1.SetVoiceKey",
             "bastion.v1.SetVoiceProvider",

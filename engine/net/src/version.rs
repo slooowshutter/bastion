@@ -149,6 +149,7 @@ impl HostNumbers {
             snapshot.supports_idea_deletion = false;
             snapshot.supports_checked_chief_answers = false;
             snapshot.supports_checked_server_copy = false;
+            snapshot.supports_reviewed_vault_edits = false;
             snapshot.organizations.iter_mut().for_each(old_organization);
             snapshot.chats.iter_mut().for_each(old_chat);
             snapshot.terminals.iter_mut().for_each(old_terminal);
@@ -1023,6 +1024,18 @@ mod e4142_tests {
 #[cfg(test)]
 mod terminal_activity_tests {
     use super::{Event, HostNumbers, Outcome, pb, rewrite_host_event, rewrite_result};
+
+    #[test]
+    fn e4665_only_protocol_two_receives_the_reviewed_key_edit_capability() {
+        for version in [1, 2] {
+            let mut snapshot = pb::HostSnapshot {
+                supports_reviewed_vault_edits: true,
+                ..Default::default()
+            };
+            let _numbers = HostNumbers::start(version, 7, &mut snapshot);
+            assert_eq!(snapshot.supports_reviewed_vault_edits, version == 2);
+        }
+    }
 
     #[test]
     fn e4229_version_one_omits_samples_and_version_two_preserves_known_idle() {

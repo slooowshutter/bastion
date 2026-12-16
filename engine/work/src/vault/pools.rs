@@ -2,6 +2,7 @@ use super::*;
 use crate::voice_providers::{self, AZURE, OPENROUTER_ID};
 use pb::change_vault_pool::Action;
 use pb::checked_vault_edit::Action as Edit;
+use pb::reviewed_vault_edit::Action as Reviewed;
 use std::collections::HashSet;
 
 mod original;
@@ -268,6 +269,17 @@ fn valid_scope(vault: &VaultFile, provider: &str, endpoint: &str) -> bool {
     }
 }
 
+// The masked list can hide missing priority entries or a second pool. Check ownership
+// and every ID, but allow a damaged credential to be removed from an identifiable list.
+pub(super) fn edit_pool<'a>(vault: &'a VaultFile, provider: &str, endpoint: &str) -> Result<Option<&'a Pool>, EngineError> {
+    let mut matching = vault.pools.iter().filter(|p| p.provider_id == provider && p.endpoint == endpoint);
+    let pool = matching.next();
+    if !valid_scope(vault, provider, endpoint) || matching.next().is_some() || pool.is_some_and(|p| !p.complete_order()) {
+        return Err(selection_changed());
+    }
+    Ok(pool)
+}
+
 /// A CLI may supply the initial ElevenLabs agent only before any credentials exist.
 pub(crate) fn has_voice_backups(_guard: &MutexGuard<'_, ()>, paths: &Paths) -> Result<bool, EngineError> {
     Ok(has_backups(&read(paths)?, ELEVENLABS))
@@ -391,6 +403,26 @@ impl Pool {
         })
     }
 
+    // Match the exact public listing after protecting private labels. The raw list
+    // is checked separately across a provider probe, before any write.
+    fn reviewed(&self, name: &str, primary: Option<&StoredKey>, edit: pb::ReviewedVaultEdit) -> Result<Action, EngineError> {
+        let expected = edit.expected.ok_or_else(selection_changed)?;
+        if self
+            .backups
+            .iter()
+            .any(|key| !bastion_protocol::ids::is_valid_id(&key.key_id) || key.key_id == self.provider_id)
+            || self.listed(name, primary) != expected
+        {
+            return Err(selection_changed());
+        }
+        match (primary, edit.action) {
+            (Some(_), Some(Reviewed::Save(save))) => Ok(Action::Save(save)),
+            (Some(_), Some(Reviewed::RemoveId(id))) => Ok(Action::RemoveId(id)),
+            (None, Some(Reviewed::RemoveInactiveId(id))) => Ok(Action::RemoveInactiveId(id)),
+            _ => Err(selection_changed()),
+        }
+    }
+
     fn remove_backup(&mut self, id: &str) -> Result<(), EngineError> {
         if id == PRIMARY {
             return Err(EngineError::invalid("Remove the original key from its provider."));
@@ -409,6 +441,10 @@ impl Pool {
         match action {
             Action::Checked(edit) => {
                 let action = self.checked(Some(primary), edit)?;
+                return self.apply(primary, action, full);
+            }
+            Action::ReviewedEdit(edit) => {
+                let action = self.reviewed(&primary.name, Some(primary), edit)?;
                 return self.apply(primary, action, full);
             }
             Action::CheckedOrder(checked) => {
@@ -652,18 +688,26 @@ fn change(paths: &Paths, update: pb::ChangeVaultPool, commit: bool) -> Result<pb
     change_observed(paths, update, commit, &mut None)
 }
 
+fn save_action(action: &Action) -> Option<&pb::SetVaultKey> {
+    match action {
+        Action::Save(save)
+        | Action::Checked(pb::CheckedVaultEdit {
+            action: Some(Edit::Save(save)),
+            ..
+        })
+        | Action::ReviewedEdit(pb::ReviewedVaultEdit {
+            action: Some(Reviewed::Save(save)),
+            ..
+        }) => Some(save),
+        _ => None,
+    }
+}
+
 fn provider_save(update: &pb::ChangeVaultPool) -> Option<&pb::SetVaultKey> {
     if !matches!(update.provider_id.as_str(), AZURE | OPENROUTER_ID | ELEVENLABS) {
         return None;
     }
-    match &update.action {
-        Some(Action::Save(save))
-        | Some(Action::Checked(pb::CheckedVaultEdit {
-            action: Some(Edit::Save(save)),
-            ..
-        })) => Some(save),
-        _ => None,
-    }
+    save_action(update.action.as_ref()?)
 }
 
 fn change_observed(
@@ -675,26 +719,17 @@ fn change_observed(
     let _guard = lock();
     let observe_pool = provider_save(&update).is_some_and(|save| save.key_id.is_empty() || !save.value.trim().is_empty());
     let action = update.action.ok_or_else(|| EngineError::invalid("Choose a key action."))?;
-    let checked_order = matches!(action, Action::CheckedOrder(_));
-    let mut vault = if checked_order || observe_pool {
-        parsed(paths)?.ok_or_else(|| EngineError::invalid("The Vault file is damaged."))?
-    } else {
-        read(paths)?
-    };
+    let mut vault = parsed(paths)?.ok_or_else(|| EngineError::invalid("The Vault file is damaged."))?;
     // Keep the actual stored list before substituting safe display names.
     let raw = if observe_pool {
         runtime_pool(&vault, &update.provider_id, &update.endpoint)?.cloned()
     } else {
+        edit_pool(&vault, &update.provider_id, &update.endpoint)?;
         None
     };
     let current = Primaries::read(paths, &mut vault);
     let active = current.original(&update.provider_id, &update.endpoint);
-    if let Action::Save(save)
-    | Action::Checked(pb::CheckedVaultEdit {
-        action: Some(Edit::Save(save)),
-        ..
-    }) = &action
-    {
+    if let Some(save) = save_action(&action) {
         vault.check_fields(&current, save.name.trim(), save.value.trim(), active.is_some_and(speech_owner))?;
     }
     let index = vault
@@ -708,13 +743,6 @@ fn change_observed(
             Some(i) => vault.pools.remove(i),
             None => Pool::new(update.provider_id, update.endpoint),
         };
-        if checked_order
-            && (!valid_scope(&vault, &pool.provider_id, &pool.endpoint)
-                || !pool.complete_order()
-                || selected(&vault, &pool.provider_id, &pool.endpoint).is_some())
-        {
-            return Err(selection_changed());
-        }
         // An edit's previous name and timestamp cannot detect a new original,
         // a change to another backup or a priority move during the probe.
         if observe_pool {
@@ -745,10 +773,11 @@ fn change_observed(
             vault.pools.push(pool);
         }
     } else {
-        current.inactive(&update.provider_id, &update.endpoint).ok_or_else(changed)?;
+        let name = current.inactive(&update.provider_id, &update.endpoint).ok_or_else(changed)?;
         let i = index.ok_or_else(changed)?;
         let action = match action {
             Action::Checked(edit) => vault.pools[i].checked(None, edit)?,
+            Action::ReviewedEdit(edit) => vault.pools[i].reviewed(name, None, edit)?,
             other => other,
         };
         let Action::RemoveInactiveId(id) = action else {
@@ -778,23 +807,18 @@ fn configure(paths: &Paths, setup: pb::ConfigureElevenLabs) -> Result<pb::Vault,
     let changed = || EngineError::new(ErrorCode::FailedPrecondition, "The ElevenLabs keys changed. Refresh the Vault.");
     let mut vault = parsed(paths)?.ok_or_else(changed)?;
     Primaries::read(paths, &mut vault);
-    let mut pools = vault.pools.iter().filter(|pool| pool.provider_id == ELEVENLABS);
-    let actual = if let Some(pool) = pools.next() {
-        let masked = pool.listed(ELEVENLABS_NAME, None);
-        let ids: HashSet<_> = pool.order.iter().map(String::as_str).collect();
-        if pools.next().is_some()
-            || !pool.endpoint.is_empty()
-            || masked.keys.len() != pool.backups.len()
-            || ids.len() != pool.order.len()
-            || ids.len() != pool.backups.len() + 1
-            || !ids.contains(PRIMARY)
-            || pool
-                .backups
-                .iter()
-                .any(|key| !ids.contains(key.key_id.as_str()) || !voice::is_token(key.value.expose()))
-        {
+    if vault
+        .pools
+        .iter()
+        .any(|pool| pool.provider_id == ELEVENLABS && !pool.endpoint.is_empty())
+    {
+        return Err(changed());
+    }
+    let actual = if let Some(pool) = edit_pool(&vault, ELEVENLABS, "").map_err(|_| changed())? {
+        if pool.backups.iter().any(|key| !voice::is_token(key.value.expose())) {
             return Err(changed());
         }
+        let masked = pool.listed(ELEVENLABS_NAME, None);
         (!masked.keys.is_empty()).then_some(masked)
     } else {
         None
@@ -882,6 +906,10 @@ async fn change_with_probe(
         | Some(Action::Checked(pb::CheckedVaultEdit {
             action: Some(Edit::RemoveId(_)),
             ..
+        }))
+        | Some(Action::ReviewedEdit(pb::ReviewedVaultEdit {
+            action: Some(Reviewed::RemoveId(_)),
+            ..
         })) => true,
         _ => false,
     };
@@ -896,7 +924,13 @@ async fn change_with_probe(
             Ok(observed)
         })
         .await?;
-        probe(&update.provider_id, &update.endpoint, value).await?;
+        probe(&update.provider_id, &update.endpoint, value).await.map_err(|error| {
+            if matches!(update.action, Some(Action::ReviewedEdit(_))) {
+                check_error(error)
+            } else {
+                error
+            }
+        })?;
     }
     let discover = (update.provider_id == AZURE && (changes_order || save.is_some())).then(|| update.endpoint.clone());
     let target = paths.clone();
@@ -915,16 +949,11 @@ pub(crate) fn key_refused(status: u16) -> bool {
 // Only an absent pool means "use the original alone". A partial order could
 // otherwise leave a single backup that some callers mistake for the original.
 fn runtime_pool<'a>(vault: &'a VaultFile, provider: &str, endpoint: &str) -> Result<Option<&'a Pool>, EngineError> {
-    let mut matching = vault.pools.iter().filter(|p| p.provider_id == provider && p.endpoint == endpoint);
-    let pool = matching.next();
     // The order also contains the original. Bound both arrays before building the ID sets.
-    if !valid_scope(vault, provider, endpoint)
-        || matching.next().is_some()
-        || pool.is_some_and(|p| p.backups.len() > VAULT_KEYS_MAX || p.order.len() > VAULT_KEYS_MAX + 1 || !p.complete_order())
-    {
+    if selected(vault, provider, endpoint).is_some_and(|p| p.backups.len() > VAULT_KEYS_MAX || p.order.len() > VAULT_KEYS_MAX + 1) {
         return Err(selection_changed());
     }
-    Ok(pool)
+    edit_pool(vault, provider, endpoint)
 }
 
 /// The first version stored Speech as a named Vault entry, with a region on each secret.
@@ -1312,6 +1341,154 @@ mod e3152_tests {
     }
 
     const RESOURCE: &str = "https://first.example.com";
+
+    #[test]
+    fn e4660_edits_require_one_complete_active_or_inactive_list() -> Result<(), Box<dyn std::error::Error>> {
+        let folder = tempfile::tempdir()?;
+        let paths = Paths::new(folder.path());
+        let target = pool(AZURE, RESOURCE);
+        let key = &target.backups[0];
+        let checked = |action| {
+            Action::Checked(pb::CheckedVaultEdit {
+                previous_name: key.name.clone(),
+                previous_set_ms: key.set_ms,
+                action: Some(action),
+            })
+        };
+        for active in [true, false] {
+            azure(&paths, if active { RESOURCE } else { "https://other.example.com" }, &new_id())?;
+            let actions = if active {
+                vec![
+                    checked(Edit::Save(pb::SetVaultKey {
+                        key_id: key.key_id.clone(),
+                        name: "Updated".into(),
+                        value: String::new(),
+                    })),
+                    checked(Edit::RemoveId(key.key_id.clone())),
+                    Action::RemoveId(key.key_id.clone()),
+                ]
+            } else {
+                vec![
+                    checked(Edit::RemoveInactiveId(key.key_id.clone())),
+                    Action::RemoveInactiveId(key.key_id.clone()),
+                ]
+            };
+            for damage in ["duplicate", "owner", "missing", "repeated", "broken"] {
+                let mut vault = VaultFile {
+                    keys: vec![],
+                    pools: vec![target.clone()],
+                };
+                match damage {
+                    "duplicate" => vault.pools.push(target.clone()),
+                    "owner" => vault.keys.push(stored(AZURE, "Other", &new_id())),
+                    "missing" => vault.pools[0].order.retain(|id| id != &target.backups[1].key_id),
+                    "repeated" => vault.pools[0].order.push(key.key_id.clone()),
+                    _ => {}
+                }
+                write(&paths, &vault)?;
+                if damage == "broken" {
+                    std::fs::write(paths.vault_file(), b"[")?;
+                }
+                let before = std::fs::read(paths.vault_file())?;
+                for action in &actions {
+                    assert!(change(&paths, request(AZURE, RESOURCE, action.clone()), true).is_err());
+                    assert!(std::fs::read(paths.vault_file())? == before);
+                }
+            }
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn e4660_a_duplicate_owner_cannot_authorize_a_custom_edit_or_removal() -> Result<(), Box<dyn std::error::Error>> {
+        let folder = tempfile::tempdir()?;
+        let paths = Paths::new(folder.path());
+        let id = new_id();
+        let mut vault = VaultFile {
+            keys: vec![stored(&id, "Service", &new_id()), stored(&id, "Other", &new_id())],
+            pools: vec![],
+        };
+        let rename = pb::SetVaultKey {
+            key_id: id.clone(),
+            name: "New name".into(),
+            value: new_id(),
+        };
+        for with_backups in [false, true] {
+            if with_backups {
+                vault.pools.push(pool(&id, ""));
+            }
+            write(&paths, &vault)?;
+            let before = std::fs::read(paths.vault_file())?;
+            let shown = listed(&paths)?.pools.remove(0);
+            assert!(change(&paths, request(&id, "", Action::RemoveCustom(shown)), true).is_err());
+            assert!(set_key(&paths, &rename).is_err());
+            assert!(remove_key(&paths, &id).is_err());
+            assert!(std::fs::read(paths.vault_file())? == before);
+        }
+        vault.keys.pop();
+        write(&paths, &vault)?;
+        let shown = set_key(&paths, &rename)?.0.pools.remove(0);
+        assert!(
+            change(&paths, request(&id, "", Action::RemoveCustom(shown)), true)?
+                .pools
+                .is_empty()
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn e4660_recover_a_bad_backup_even_with_an_unrelated_ambiguous_resource() -> Result<(), Box<dyn std::error::Error>> {
+        let folder = tempfile::tempdir()?;
+        let paths = Paths::new(folder.path());
+        let original = new_id();
+        azure(&paths, RESOURCE, &original)?;
+        let other = pool(AZURE, "https://other.example.com");
+        let mut target = sized_pool(AZURE, RESOURCE, VAULT_KEYS_MAX + 1);
+        let broken = &mut target.backups[0];
+        broken.value = Secret::new("x".repeat(VAULT_VALUE_MAX_BYTES + 1));
+        let remove = Action::Checked(pb::CheckedVaultEdit {
+            previous_name: broken.name.clone(),
+            previous_set_ms: broken.set_ms,
+            action: Some(Edit::RemoveId(broken.key_id.clone())),
+        });
+        write(
+            &paths,
+            &VaultFile {
+                keys: vec![],
+                pools: vec![other.clone(), target, other.clone()],
+            },
+        )?;
+        assert!(ordered_keys(&paths, AZURE, RESOURCE, &original).is_err());
+        change(&paths, request(AZURE, RESOURCE, remove), true)?;
+        assert_eq!(ordered_keys(&paths, AZURE, RESOURCE, &original)?.len(), VAULT_KEYS_MAX + 1);
+        let remaining = read(&paths)?;
+        assert!(remaining.pools[0] == other && remaining.pools[1] == other);
+        Ok(())
+    }
+
+    #[test]
+    fn e4660_elevenlabs_setup_requires_a_unique_owner() -> Result<(), Box<dyn std::error::Error>> {
+        let folder = tempfile::tempdir()?;
+        let paths = Paths::new(folder.path());
+        write(
+            &paths,
+            &VaultFile {
+                keys: vec![stored(ELEVENLABS, "Other", &new_id())],
+                pools: vec![],
+            },
+        )?;
+        let before = std::fs::read(paths.vault_file())?;
+        let setup = pb::ConfigureElevenLabs {
+            settings: Some(pb::SetVoiceKey {
+                api_key: new_id(),
+                agent_id: new_id(),
+            }),
+            inactive: None,
+        };
+        assert!(configure(&paths, setup).is_err());
+        assert!(!paths.voice_file().try_exists()? && std::fs::read(paths.vault_file())? == before);
+        Ok(())
+    }
 
     #[test]
     fn e4627_legacy_speech_needs_one_name_and_one_owner_id() -> Result<(), Box<dyn std::error::Error>> {
@@ -1763,6 +1940,206 @@ mod e3152_tests {
             },
         )?;
         Ok(listed(paths)?.pools.remove(0))
+    }
+
+    fn e4665_edit(pool: &pb::VaultPool, action: Reviewed) -> pb::ChangeVaultPool {
+        request(
+            &pool.provider_id,
+            &pool.endpoint,
+            Action::ReviewedEdit(pb::ReviewedVaultEdit {
+                expected: Some(pool.clone()),
+                action: Some(action),
+            }),
+        )
+    }
+
+    fn e4665_save(id: &str, name: &str, value: &str) -> Reviewed {
+        Reviewed::Save(pb::SetVaultKey {
+            key_id: id.into(),
+            name: name.into(),
+            value: value.into(),
+        })
+    }
+
+    #[test]
+    fn e4665_only_a_complete_current_review_can_start_a_probe() -> Result<(), Box<dyn std::error::Error>> {
+        let runtime = tokio::runtime::Builder::new_current_thread().enable_all().build()?;
+        let folder = tempfile::tempdir()?;
+        let paths = Paths::new(folder.path());
+        let shown = installed(&paths)?;
+        let current = change(&paths, request(AZURE, RESOURCE, Action::CheckedOrder(priority(&shown))), true)?
+            .pools
+            .remove(0);
+        let mut partial = current.clone();
+        partial.keys.pop();
+        let mut downgraded = current.clone();
+        downgraded.checked_edits = false;
+        let mut changed = current.clone();
+        changed.keys[1].set_ms += 1;
+        let mut wrong = current.clone();
+        wrong.endpoint = "https://other.example.com".into();
+        let before = std::fs::read(paths.vault_file())?;
+        for id in ["", current.keys[0].key_id.as_str()] {
+            for expected in [None, Some(&shown), Some(&partial), Some(&downgraded), Some(&changed), Some(&wrong)] {
+                let action = Action::ReviewedEdit(pb::ReviewedVaultEdit {
+                    expected: expected.cloned(),
+                    action: Some(e4665_save(id, "Updated", &new_id())),
+                });
+                let mut called = false;
+                let mut refreshed = false;
+                let reply = runtime.block_on(change_with_probe(
+                    &paths,
+                    request(AZURE, RESOURCE, action),
+                    async |_, _, _| {
+                        called = true;
+                        Ok(())
+                    },
+                    async |_, _| refreshed = true,
+                ));
+                assert!(reply.is_err() && !called && !refreshed);
+                assert!(std::fs::read(paths.vault_file())? == before);
+            }
+        }
+        let mut damaged = read(&paths)?;
+        let target = &mut damaged.pools[0];
+        let invalid = "malformed";
+        let previous = std::mem::replace(&mut target.backups[0].key_id, invalid.into());
+        let entry = target.order.iter_mut().find(|id| **id == previous).ok_or("missing id")?;
+        *entry = invalid.into();
+        write(&paths, &damaged)?;
+        let shown = listed(&paths)?.pools.remove(0);
+        assert!(change(&paths, e4665_edit(&shown, Reviewed::RemoveId(invalid.into())), true).is_err());
+        assert!(read(&paths)?.pools == damaged.pools);
+        Ok(())
+    }
+
+    #[test]
+    fn e4665_add_and_replacement_recheck_even_an_identically_masked_peer() -> Result<(), Box<dyn std::error::Error>> {
+        let runtime = tokio::runtime::Builder::new_current_thread().enable_all().build()?;
+        for adding in [true, false] {
+            for during in ["order", "peer", "refused", "unchanged"] {
+                let folder = tempfile::tempdir()?;
+                let paths = Paths::new(folder.path());
+                let shown = installed(&paths)?;
+                let id = if adding { "" } else { &shown.keys[0].key_id };
+                let incoming = new_id();
+                let command = e4665_edit(&shown, e4665_save(id, "Updated", &incoming));
+                let mut next = read(&paths)?;
+                if during == "order" {
+                    next.pools[0].order.swap(0, 1);
+                } else if during == "peer" {
+                    let peer = next.pools[0]
+                        .backups
+                        .iter_mut()
+                        .find(|key| key.key_id == shown.keys[1].key_id)
+                        .ok_or("missing peer")?;
+                    let mut value = peer.value.expose().to_owned();
+                    value.insert_str(value.len() / 2, &new_id());
+                    peer.value = Secret::new(value);
+                }
+                let expected = next.pools.clone();
+                let target = paths.clone();
+                let mut probed = false;
+                let mut refreshed = false;
+                let result = runtime.block_on(change_with_probe(
+                    &paths,
+                    command,
+                    async |provider, endpoint, candidate| {
+                        assert!(provider == AZURE && endpoint == RESOURCE && candidate == incoming);
+                        probed = true;
+                        if during == "refused" {
+                            return Err(EngineError::invalid("Private provider diagnostic"));
+                        }
+                        blocking("concurrent priority edit", move || {
+                            let _guard = lock();
+                            write(&target, &next)
+                        })
+                        .await
+                    },
+                    async |_, endpoint| refreshed = endpoint == RESOURCE,
+                ));
+                assert!(probed);
+                if during == "unchanged" {
+                    let reply = result?;
+                    assert!(refreshed && reply == listed(&paths)?);
+                    let current = read(&paths)?;
+                    let saved = current.pools[0]
+                        .backups
+                        .iter()
+                        .find(|key| key.name == "Updated")
+                        .ok_or("missing updated key")?;
+                    assert!(saved.value.expose() == incoming && (adding || saved.key_id == id));
+                    assert_eq!(reply.pools[0].keys.len(), shown.keys.len() + usize::from(adding));
+                } else {
+                    assert!(result.is_err() && !refreshed && read(&paths)?.pools == expected);
+                    if during == "peer" {
+                        assert!(listed(&paths)?.pools[0] == shown);
+                    } else if during == "refused" {
+                        assert!(result == Err(EngineError::invalid("The provider could not confirm access.")));
+                    }
+                }
+            }
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn e4665_only_an_active_removal_refreshes_azure() -> Result<(), Box<dyn std::error::Error>> {
+        let runtime = tokio::runtime::Builder::new_current_thread().enable_all().build()?;
+        let folder = tempfile::tempdir()?;
+        let paths = Paths::new(folder.path());
+        let shown = installed(&paths)?;
+        let first = shown.keys[0].key_id.clone();
+        let second = shown.keys[1].key_id.clone();
+        assert!(change(&paths, e4665_edit(&shown, Reviewed::RemoveInactiveId(first.clone())), true).is_err());
+        let after = runtime.block_on(observe_discovery(
+            &paths,
+            e4665_edit(&shown, Reviewed::RemoveId(first)),
+            Some(RESOURCE),
+        ))?;
+        azure(&paths, "https://other.example.com", &new_id())?;
+        let inactive = listed(&paths)?.inactive_pools.remove(0);
+        let remove = Reviewed::RemoveInactiveId(second.clone());
+        assert!(change(&paths, e4665_edit(&after.pools[0], remove.clone()), true).is_err());
+        assert!(change(&paths, e4665_edit(&inactive, Reviewed::RemoveId(second)), true).is_err());
+        assert!(change(&paths, e4665_edit(&inactive, e4665_save("", "New", &new_id())), false).is_err());
+        let result = runtime.block_on(observe_discovery(&paths, e4665_edit(&inactive, remove), None))?;
+        assert!(result.inactive_pools.is_empty());
+        Ok(())
+    }
+
+    #[test]
+    fn e4665_custom_review_preserves_aliases_and_membership_without_a_probe() -> Result<(), Box<dyn std::error::Error>> {
+        let runtime = tokio::runtime::Builder::new_current_thread().enable_all().build()?;
+        let folder = tempfile::tempdir()?;
+        let paths = Paths::new(folder.path());
+        let owner = pb::SetVaultKey {
+            name: "Service".into(),
+            value: new_id(),
+            ..Default::default()
+        };
+        let initial = set_key(&paths, &owner)?.0.pools.remove(0);
+        let rename = e4665_edit(&initial, e4665_save(PRIMARY, "Personal", ""));
+        let renamed = change(&paths, rename, true)?.pools.remove(0);
+        let add = e4665_save("", "Office", &new_id());
+        assert!(change(&paths, e4665_edit(&initial, add.clone()), true).is_err());
+        assert!(change(&paths, e4665_edit(&renamed, e4665_save(&new_id(), "Other", &new_id())), true).is_err());
+        assert!(change(&paths, e4665_edit(&renamed, e4665_save("", &owner.value, &new_id())), true).is_err());
+        let mut called = false;
+        let mut refreshed = false;
+        let result = runtime.block_on(change_with_probe(
+            &paths,
+            e4665_edit(&renamed, add),
+            async |_, _, _| {
+                called = true;
+                Ok(())
+            },
+            async |_, _| refreshed = true,
+        ))?;
+        assert!(!called && !refreshed);
+        assert_eq!(result.pools[0].keys[0].name, "Personal");
+        assert_eq!(result.pools[0].keys[1].name, "Office");
+        Ok(())
     }
 
     fn priority(shown: &pb::VaultPool) -> pb::CheckedVaultOrder {

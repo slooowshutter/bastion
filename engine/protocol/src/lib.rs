@@ -109,6 +109,34 @@ impl std::fmt::Debug for pb::ChangeVaultPool {
     }
 }
 
+impl std::fmt::Debug for pb::ReviewedVaultEdit {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("ReviewedVaultEdit(<redacted>)")
+    }
+}
+
+#[test]
+fn e4665_reviewed_edits_hide_the_displayed_keys_and_new_entry() {
+    let marker = ids::new_id();
+    let edit = pb::ReviewedVaultEdit {
+        expected: Some(pb::VaultPool {
+            name: marker.clone(),
+            ..Default::default()
+        }),
+        action: Some(pb::reviewed_vault_edit::Action::Save(pb::SetVaultKey {
+            name: marker.clone(),
+            value: marker.clone(),
+            ..Default::default()
+        })),
+    };
+    assert!(!format!("{edit:?}").contains(&marker));
+    let command = pb::ChangeVaultPool {
+        action: Some(pb::change_vault_pool::Action::ReviewedEdit(edit)),
+        ..Default::default()
+    };
+    assert!(!format!("{command:?}").contains(&marker));
+}
+
 impl std::fmt::Debug for pb::CheckedVaultEdit {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.write_str("CheckedVaultEdit(<redacted>)")

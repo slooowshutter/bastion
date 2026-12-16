@@ -332,6 +332,8 @@ message HostSnapshot {
   bool supports_checked_chief_answers = 33;
   // CONTRACTS-agent-copy.md. Review a home-folder HTTP server on this connection.
   bool supports_checked_server_copy = 34;
+  // CONTRACTS-vault-review.md. Validates the complete list on a named-key edit.
+  bool supports_reviewed_vault_edits = 35;
   // Part 30 (CONTRACTS-30.md 2.3): Chief's home once made, the held actions
   // and the drafts, the open items, the proposed and the running plans.
   ChiefHome chief = 26;
@@ -790,6 +792,7 @@ message Command {
     AnswerCurrentChiefItem answer_current_chief_item = 400;
     ReadWorkspaceActivity read_workspace_activity = 401;
     CheckAgentServerCopy check_agent_server_copy = 402;
+    RedisTarget read_redis_slow_log = 403;
   }
 }
 
@@ -997,6 +1000,7 @@ message CommandResult {
     ResetWindow reset_window = 247;
     WorkspaceActivity workspace_activity = 248;
     AgentServerCopy agent_server_copy = 249;
+    RedisSlowLog redis_slow_log = 250;
   }
 }
 
@@ -1130,6 +1134,18 @@ message RedisStreamPage {
   ReadRedisStream request = 1;
   repeated RedisStreamGroup groups = 2;
   repeated RedisStreamEntry entries = 3;
+}
+
+// Timings only. Arguments and client details never leave the host.
+message RedisSlowEntry {
+  uint64 id = 1;
+  uint64 unix_seconds = 2;
+  uint64 duration_us = 3;
+}
+
+message RedisSlowLog {
+  RedisTarget target = 1;
+  repeated RedisSlowEntry entries = 2;
 }
 
 // A single owner-initiated read. No raw INFO text is returned.
@@ -5636,6 +5652,16 @@ message ReplaceVaultOriginal {
   SetVaultKey replacement = 2;
 }
 
+// Add, rename, replace or delete in the exact displayed order and resource.
+message ReviewedVaultEdit {
+  VaultPool expected = 1;
+  oneof action {
+    SetVaultKey save = 2;
+    string remove_id = 3;
+    string remove_inactive_id = 4;
+  }
+}
+
 message CheckedVaultOrder {
   VaultPool expected = 1;
   VaultKeyOrder order = 2;
@@ -5690,6 +5716,7 @@ message ChangeVaultPool {
     ConfigureVoiceProvider configure_provider = 12;
     CheckedVaultOrder checked_order = 13;
     ReplaceVaultOriginal replace_original = 14;
+    ReviewedVaultEdit reviewed_edit = 15;
   }
 }
 

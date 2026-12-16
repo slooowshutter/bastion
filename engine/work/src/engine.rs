@@ -986,6 +986,7 @@ impl Engine {
             snapshot.supports_idea_deletion = true;
             snapshot.supports_checked_chief_answers = true;
             snapshot.supports_checked_server_copy = true;
+            snapshot.supports_reviewed_vault_edits = true;
             None
         });
         Ok(())
@@ -1376,6 +1377,7 @@ impl Engine {
             Body::ReadRedisKey(read) => self.read_redis_key(read).await.map(Outcome::RedisKey),
             Body::ReadRedisEntries(read) => self.read_redis_entries(read).await.map(Outcome::RedisEntries),
             Body::ReadRedisServer(read) => self.read_redis_server(read).await.map(Outcome::RedisServerFacts),
+            Body::ReadRedisSlowLog(read) => self.read_redis_slow_log(read).await.map(Outcome::RedisSlowLog),
             Body::ReadRedisMetadata(read) => self.read_redis_metadata(read).await.map(Outcome::RedisMetadata),
             Body::ReadRedisStream(read) => self.read_redis_stream(read).await.map(Outcome::RedisStreamPage),
             Body::SaveArchivedArtifact(save) => self
@@ -2234,6 +2236,7 @@ impl Engine {
                 | Body::ReadRedisKey(_)
                 | Body::ReadRedisEntries(_)
                 | Body::ReadRedisServer(_)
+                | Body::ReadRedisSlowLog(_)
                 | Body::ReadRedisMetadata(_)
                 | Body::ReadRedisStream(_)
         ) {

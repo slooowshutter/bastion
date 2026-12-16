@@ -196,6 +196,7 @@ fn set_key(paths: &Paths, set: &pb::SetVaultKey) -> Result<(pb::Vault, bool), En
             let Some(index) = vault.keys.iter().position(|key| key.key_id == key_id) else {
                 return Err(EngineError::not_found(NOT_IN_VAULT));
             };
+            pools::edit_pool(&vault, key_id, "")?;
             let name = match set.name.trim() {
                 "" => vault.keys[index].name.clone(),
                 _ => checked_name(&vault, &set.name, key_id)?.to_string(),
@@ -229,6 +230,9 @@ fn remove_key(paths: &Paths, key_id: &str) -> Result<(pb::Vault, bool), EngineEr
         }
         return Err(EngineError::not_found(NOT_IN_VAULT));
     };
+    if key_id != X {
+        pools::edit_pool(&vault, key_id, "")?;
+    }
     // A caller of the original single-key command cannot confirm unseen alternatives.
     if pools::has_backups(&vault, key_id) {
         return Err(EngineError::new(
