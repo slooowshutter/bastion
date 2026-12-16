@@ -293,6 +293,15 @@ extension PaletteController {
         for (item, score) in chatSettingCommands(in: rows, matching: query) {
             all.append((item, score, all.count))
         }
+        if rows.contains(where: { $0.page.id == .projects }), let projectLink {
+            for (item, score) in projectChatCommands(projectLink, matching: query) {
+                all.append((item, score, all.count))
+            }
+        }
+        if rows.contains(where: { $0.row.id == MachinesPageRows.addMachine && $0.page.id == .machines }),
+           let (item, score) = machineDefaultCommand(matching: query) {
+            all.append((item, score, all.count))
+        }
         if let (item, score) = notificationSoundCommand(in: rows, matching: query) {
             all.append((item, score, all.count))
         }

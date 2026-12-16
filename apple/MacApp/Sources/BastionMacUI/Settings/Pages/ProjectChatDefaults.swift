@@ -186,6 +186,18 @@ struct ProjectChatDefaults: Equatable {
 
     var unavailable: Bool { saved != nil && selected == nil }
 
+    var modelChoices: [ProjectsMenuChoice] {
+        // Both the closed field and the palette need the agent to disambiguate names.
+        [ProjectsMenuChoice(value: "", label: "Use Chat settings")] + models.map {
+            ProjectsMenuChoice(value: $0.id, label: $0.model.isEmpty ? "\($0.agentName) default" : "\($0.name) · \($0.agentName)")
+        }
+    }
+
+    var effortChoices: [ProjectsMenuChoice] {
+        guard selected != nil else { return [ProjectsMenuChoice(value: "", label: "Use Chat settings")] }
+        return efforts.map { ProjectsMenuChoice(value: $0.id, label: $0.name) }
+    }
+
     func save(model id: String, in store: ChatSettings) {
         if id.isEmpty { store.saveProjectChat(nil, scope: scope); return }
         guard let model = models.first(where: { $0.id == id }), model != selected, let login = logins[model.agent] else { return }
@@ -240,17 +252,11 @@ struct ProjectChatSection: View {
                 Text("Saved on this Mac only.").foregroundStyle(Color(tokens.soft)).text(tokens, SettingsMetrics.noteFont)
             }
             if let app = settings.app, let shown = ProjectChatDefaults(ref, app: app) {
-                let inherit = ProjectsMenuChoice(value: "", label: "Use Chat settings")
-                let options = shown.models.map {
-                    // The closed field shows only its label. Same-named models must still identify their agent.
-                    ProjectsMenuChoice(value: $0.id, label: $0.model.isEmpty ? "\($0.agentName) default" : "\($0.name) · \($0.agentName)")
-                }
-                row("Model", id: "project.model", choices: [inherit] + options, value: shown.selected?.id ?? "") { id in
+                row("Model", id: "project.model", choices: shown.modelChoices, value: shown.selected?.id ?? "") { id in
                     guard current(shown) != nil else { return }
                     shown.save(model: id, in: store)
                 }
-                let efforts = shown.efforts.map { ProjectsMenuChoice(value: $0.id, label: $0.name) }
-                row("Effort", id: "project.effort", choices: shown.selected == nil ? [inherit] : efforts, value: shown.choice?.effort ?? "") { id in
+                row("Effort", id: "project.effort", choices: shown.effortChoices, value: shown.choice?.effort ?? "") { id in
                     guard current(shown) != nil else { return }
                     shown.save(effort: id, in: store)
                 }
@@ -281,5 +287,6 @@ struct ProjectChatSection: View {
             Spacer()
             ProjectMenuField(id: id, choices: choices, value: value, label: label, tokens: tokens, onChoose: onChoose)
         }
+        .settingsRow(id, model: settings)
     }
 }

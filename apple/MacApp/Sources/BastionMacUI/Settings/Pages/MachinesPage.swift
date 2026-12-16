@@ -150,6 +150,7 @@ private struct MachinesList: View {
             MachinesButtons(model: model, feed: feed, found: found)
             if found == nil, model.app?.chat.defaults != nil {
                 NewWorkspaceMachine(model: model, feed: feed)
+                    .settingsRow("machines.newOn", model: model)
             }
         }
         // The hosts are read again while the rows show (card A951b).

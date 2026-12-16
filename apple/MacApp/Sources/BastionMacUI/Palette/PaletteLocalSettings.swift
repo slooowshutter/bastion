@@ -36,9 +36,15 @@ final class LocalSettingPreview {
 extension PaletteController {
     /// All project rows in this result list belong to the workspace in front,
     /// independent of the last project picked in the Settings window.
-    func projectSettingsLink() -> (
-        detail: String?, available: @MainActor () -> Bool, open: @MainActor (String) -> Void
-    )? {
+    struct ProjectSettingsLink {
+        let ref: ProjectSettingsRef
+        let detail: String?
+        let available: @MainActor () -> Bool
+        let pickerCurrent: @MainActor () -> Bool
+        let open: @MainActor (String) -> Void
+    }
+
+    func projectSettingsLink() -> ProjectSettingsLink? {
         guard let model = pageModel, let app = model.app, let owner, let window = owner.window, let card,
               let board = owner.dashboard, let sidebar = (owner.workShell?.view.list as? WorkPanelView)?.sidebar,
               let target = owner.projectTab?.target, let selection = app.work.selected, let project = selection.project,
@@ -48,10 +54,10 @@ extension PaletteController {
         let key = ReviewController.Key(hostID: selection.hostID, workspaceID: space.workspaceID)
         let recorded = openSettingsPage != nil
         let current: @MainActor () -> Bool = { [weak self, weak owner, weak app, weak board, weak sidebar, weak window,
-                                               rowGeneration, visit = sidebar.workspaceVisit, registration = board.model.appGeneration,
+                                               visit = sidebar.workspaceVisit, registration = board.model.appGeneration,
                                                visible = window.isVisible, editor = app.review.artifactVisit] in
             guard let self, let owner, let window, let board, let app, let sidebar,
-                  self.owner === owner, owner.palette === self, self.rowGeneration == rowGeneration,
+                  self.owner === owner, owner.palette === self,
                   self.pageModel === model, model.app === app, owner.window === window, window.contentView === owner.root,
                   window.isVisible == visible, !window.isMiniaturized, (self.openSettingsPage != nil) == recorded,
                   recorded || (visible && window.isKeyWindow && SettingsWindowController.app === app),
@@ -72,17 +78,22 @@ extension PaletteController {
             return true
         }
         guard current() else { return nil }
-        let available: @MainActor () -> Bool = { [weak self, weak owner, weak window, weak card] in
+        // Entering a submenu replaces the result rows, but keeps the same project visit.
+        let pickerCurrent: @MainActor () -> Bool = { [weak self, weak owner, weak window, weak card] in
             guard let self, let owner, let window, let card, !card.scroll.visibleRect.isEmpty,
                   self.activePicker(owner, window, card) else { return false }
             return current()
+        }
+        let available: @MainActor () -> Bool = { [weak self, rowGeneration] in
+            self?.rowGeneration == rowGeneration && pickerCurrent()
         }
         let names = [project.name, scope.machine.record.name]
         let safe = names.allSatisfy {
             !$0.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty && !ToolCallText.sensitive($0)
                 && PairSheetModel.shown($0) == $0 && !$0.contains("/") && !$0.contains("@") && !$0.hasPrefix("~")
         }
-        return (safe ? names.joined(separator: " · ") : nil, available, { [weak self] row in
+        return ProjectSettingsLink(ref: target.project, detail: safe ? names.joined(separator: " · ") : nil,
+                                   available: available, pickerCurrent: pickerCurrent) { [weak self, rowGeneration] row in
             guard let self, available() else { return }
             guard !source.hasPendingEdits else {
                 self.confirm("Finish editing in Projects before opening this setting.")
@@ -90,11 +101,12 @@ extension PaletteController {
             }
             self.close()
             // Restoring keyboard focus can change the selection or reopen the bar.
-            guard !self.isOpen, current(), !source.hasPendingEdits else { return }
+            guard !self.isOpen, self.rowGeneration == rowGeneration, current(), !source.hasPendingEdits else { return }
             source.choose(target.project)
-            guard !self.isOpen, current(), !source.hasPendingEdits, source.work.settingsProject == target.project else { return }
+            guard !self.isOpen, self.rowGeneration == rowGeneration, current(),
+                  !source.hasPendingEdits, source.work.settingsProject == target.project else { return }
             self.openInSettings(.projects, row: row)
-        })
+        }
     }
 
     func activePicker(_ owner: DockWindowController, _ window: NSWindow, _ card: PaletteCardView) -> Bool {
