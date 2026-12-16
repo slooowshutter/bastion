@@ -73,9 +73,16 @@ struct HomeProjectMerges: View {
         let generation: Int
     }
 
+    private struct Reading {
+        let id = UUID()
+        let detail: String
+        let merges: [ProjectMergeReport.Merge]
+    }
+
     @State private var ready: ButtonTarget?
     @State private var pending: Task<Void, Never>?
-    @State private var result: String?
+    @State private var result: Reading?
+    @State private var expanded: UUID?
     @State private var background = false
 
     private var source: Source? {
@@ -104,7 +111,7 @@ struct HomeProjectMerges: View {
                     .font(model.look.ui(HomeOverviewMetrics.nameFont, .medium))
                     .accessibilityIdentifier("home.project.merges.source")
                 if let result {
-                    Text(verbatim: result).foregroundStyle(model.look.soft)
+                    Text(verbatim: result.detail).foregroundStyle(model.look.soft)
                         .accessibilityIdentifier("home.project.merges.result")
                 }
                 if pending != nil {
@@ -114,6 +121,25 @@ struct HomeProjectMerges: View {
                         .buttonStyle(.bordered)
                         .accessibilityLabel(Text(verbatim: "\(action) on GitHub for \(scope)"))
                         .accessibilityIdentifier("home.project.merges.check")
+                }
+                if let result, !result.merges.isEmpty {
+                    let open = expanded == result.id
+                    Button {
+                        guard self.result?.id == result.id else { return }
+                        expanded = open ? nil : result.id
+                    } label: {
+                        Label("Recent merges", systemImage: open ? "chevron.down" : "chevron.right")
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityLabel(Text(verbatim: "Recent merges for \(scope)"))
+                    .accessibilityValue(open ? "Expanded" : "Collapsed")
+                    .accessibilityIdentifier("home.project.merges.recent")
+                    if open {
+                        ForEach(result.merges, id: \.number) { merge in
+                            Text(verbatim: merge.detail(in: key.context.zone))
+                                .accessibilityIdentifier("home.project.merges.row.\(merge.number)")
+                        }
+                    }
                 }
             }
         }
@@ -160,10 +186,12 @@ struct HomeProjectMerges: View {
             defer { if !Task.isCancelled { pending = nil } }
             guard !Task.isCancelled, current(button) else { return }
             let text: String
+            let merges: [ProjectMergeReport.Merge]
             do {
                 let report = try await key.machine.connection.projectMergeReport(
                     project: key.choice.repository, organization: button.source.owner, fromMs: bounds.start, throughMs: bounds.end,
                     generation: button.generation, expectedHostID: key.machine.welcome)
+                merges = report.merges
                 let count = report.count
                 if report.cut && count == 0 {
                     text = "Incomplete results"
@@ -172,10 +200,11 @@ struct HomeProjectMerges: View {
                 }
             } catch {
                 text = "Count unavailable"
+                merges = []
             }
             guard !Task.isCancelled, current(button) else { return }
             let style = Date.FormatStyle(date: .omitted, time: .shortened, timeZone: key.zone)
-            result = "\(text) · GitHub through \(tap.formatted(style))"
+            result = Reading(detail: "\(text) · GitHub through \(tap.formatted(style))", merges: merges)
         }
     }
 }

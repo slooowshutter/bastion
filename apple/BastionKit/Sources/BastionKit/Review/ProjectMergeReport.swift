@@ -2,6 +2,17 @@ import Foundation
 
 /// One explicit GitHub observation. A cut page gives only a lower bound.
 public struct ProjectMergeReport: Sendable {
+    public struct Merge: Sendable {
+        public let number: UInt64
+        public let mergedAt: Date
+
+        public func detail(in zone: TimeZone) -> String {
+            let style = Date.FormatStyle(timeZone: zone).hour().minute().timeZone(.specificName(.short))
+            return "Pull request #\(number) · \(mergedAt.formatted(style))"
+        }
+    }
+
+    public let merges: [Merge]
     public let count: Int
     public let cut: Bool
 
@@ -48,16 +59,26 @@ public struct ProjectMergeReport: Sendable {
         calendar.timeZone = .gmt
         let searchDay = calendar.startOfDay(for: start)
         var seen = Set<UInt64>()
-        var matches = 0
+        var matches: [(stamp: Substring, merge: Merge)] = []
         for row in page.merges {
             guard row.mergedAt.utf8.count <= Limits.githubTimeMaxBytes else { return nil }
             // Both bounds are in milliseconds. Keep finer digits from rounding into the next day.
             let stamp = row.mergedAt.replacing(/(\.[0-9]{3})[0-9]+Z/) { String($0.1) + "Z" }
             guard row.unknownFields.data.isEmpty, row.number > 0, seen.insert(row.number).inserted,
                   let date = BNGitState.checkDate(stamp), date >= searchDay else { return nil }
-            if date >= start && date < end { matches += 1 }
+            guard date >= start && date < end else { continue }
+            // These UTC stamps may differ below Date's precision. Strip only
+            // redundant fractional zeros before comparing their digits.
+            var key = row.mergedAt.dropLast()
+            if key.contains(".") {
+                while key.last == "0" { key.removeLast() }
+                if key.last == "." { key.removeLast() }
+            }
+            matches.append((key, Merge(number: row.number, mergedAt: date)))
         }
-        count = matches
+        matches.sort { ($0.stamp, $0.merge.number) > ($1.stamp, $1.merge.number) }
+        merges = matches.map { $0.merge }
+        count = merges.count
         cut = page.cut
     }
 }

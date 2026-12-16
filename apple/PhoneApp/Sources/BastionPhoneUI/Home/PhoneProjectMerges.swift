@@ -50,10 +50,12 @@ private typealias H = PhoneTheme.Home
     }
 
     struct Reading {
+        let id = UUID()
         let choice: Choice
         let day: Day
         let through: Date
         var status: Status
+        var merges: [ProjectMergeReport.Merge] = []
 
         var detail: String {
             guard case .checked = status else { return status.text }
@@ -120,19 +122,20 @@ private typealias H = PhoneTheme.Home
             guard !Task.isCancelled else { return }
             guard let live = source(choice.tools.project, home: home, model: model, rail: rail), live.choice == choice,
                   day.start == Day(Date(), zone: day.zone).start else { leave(); return }
-            let status: Status
+            let result: Reading
             do {
                 let report = try await live.mac.connection.projectMergeReport(
                     project: live.project, organization: live.owner, fromMs: bounds.from, throughMs: bounds.through,
                     generation: live.mac.id.commandGeneration, expectedHostID: live.mac.id.source.hostID)
-                status = .checked(count: report.count, cut: report.cut)
+                result = Reading(choice: choice, day: day, through: tap, status: .checked(count: report.count, cut: report.cut),
+                                 merges: rail == nil ? report.merges : [])
             } catch {
-                status = .unavailable
+                result = Reading(choice: choice, day: day, through: tap, status: .unavailable)
             }
             guard !Task.isCancelled else { return }
             guard source(choice.tools.project, home: home, model: model, rail: rail)?.choice == choice,
                   day.start == Day(Date(), zone: day.zone).start else { leave(); return }
-            reading?.status = status
+            reading = result
             task = nil
         }
     }
@@ -145,6 +148,7 @@ struct PhoneProjectMergesMenu: View {
     var rail: PhoneRailHome.MergeCheck?
     @Environment(\.timeZone) private var zone
     @State private var checks = PhoneProjectMerges()
+    @State private var expanded: UUID?
 
     var body: some View {
         let choices = checks.choices(home, model: model, rail: rail)
@@ -194,6 +198,7 @@ struct PhoneProjectMergesMenu: View {
                         }
                     }
                     .phoneFont(H.detailSize)
+                    if rail == nil, !reading.merges.isEmpty { recent(reading) }
                 }
             }
         }
@@ -203,5 +208,35 @@ struct PhoneProjectMergesMenu: View {
         }
         .onChange(of: day) { checks.leave() }
         .onDisappear { checks.leave() }
+    }
+
+    @ViewBuilder private func recent(_ reading: PhoneProjectMerges.Reading) -> some View {
+        let open = expanded == reading.id
+        Button {
+            guard checks.reading?.id == reading.id else { return }
+            expanded = open ? nil : reading.id
+        } label: {
+            HStack(spacing: H.gap) {
+                Text("Recent merges")
+                Spacer(minLength: 0)
+                Image(systemName: open ? "chevron.up" : "chevron.down")
+            }
+            .frame(minHeight: PhoneTheme.Metric.tap)
+            .contentShape(Rectangle())
+        }
+        .phoneFont(H.detailSize, .medium).foregroundStyle(C.accent)
+        .accessibilityLabel(Text(verbatim: "Recent merges for \(reading.choice.label)"))
+        .accessibilityValue(open ? "Expanded" : "Collapsed")
+        .accessibilityIdentifier("home.merges.recent")
+        if open {
+            VStack(alignment: .leading, spacing: H.gap) {
+                ForEach(reading.merges, id: \.number) { merge in
+                    Text(verbatim: merge.detail(in: reading.day.zone))
+                        .fixedSize(horizontal: false, vertical: true)
+                        .accessibilityIdentifier("home.merges.row.\(merge.number)")
+                }
+            }
+            .phoneFont(H.detailSize).foregroundStyle(C.text)
+        }
     }
 }
