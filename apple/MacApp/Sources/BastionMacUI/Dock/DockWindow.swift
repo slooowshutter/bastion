@@ -155,6 +155,29 @@ final class DockRootView: NSView {
         super.didAddSubview(subview)
         if subview is PaletteCardView || hasSheet || commandCenter.linkHighlight?.superview.map({ PageCover.isCovered($0) }) == true {
             commandCenter.endLink()
+            refreshFileTitle()
+        }
+    }
+
+    override func willRemoveSubview(_ subview: NSView) {
+        if subview is PaletteCardView || hasSheet { refreshFileTitle() }
+        super.willRemoveSubview(subview)
+    }
+
+    override func viewWillMove(toWindow newWindow: NSWindow?) {
+        super.viewWillMove(toWindow: newWindow)
+        let center = NotificationCenter.default
+        for name in [NSWindow.willBeginSheetNotification, NSWindow.didEndSheetNotification] {
+            if let window { center.removeObserver(self, name: name, object: window) }
+            if let newWindow { center.addObserver(self, selector: #selector(sheetChanged(_:)), name: name, object: newWindow) }
+        }
+    }
+
+    @objc private func sheetChanged(_ note: Notification) { refreshFileTitle() }
+
+    func refreshFileTitle() {
+        if AppearanceSettings.current.layout == .notion {
+            setNeedsDisplay(CGRect(x: 0, y: 0, width: bounds.width, height: DockMetrics.titleBar))
         }
     }
 
@@ -397,8 +420,19 @@ final class DockRootView: NSView {
         let end = titleTextEnd
         let start = DockMetrics.titleLead + projectButton.leadingWidth
         drawTitlePart(name, x: start, end: end)
+        let file = fileTitle
+        let offset = file?.width ?? 0
+        if let file {
+            let gap = DockMetrics.branchSpacing
+            let slash = start + ceil(nameSize.width) + gap
+            let side = DockMetrics.fileGlyph
+            let box = CGRect(x: slash + ceil(file.slash.size().width) + gap, y: (DockMetrics.titleBar - side) / 2, width: side, height: side)
+            drawTitlePart(file.slash, x: slash, end: end)
+            ReviewGlyph.file(file.name.string).draw(in: box, size: side, stroke: DockMetrics.fileGlyphStroke, color: tokens.soft.color())
+            drawTitlePart(file.name, x: box.maxX + gap, end: end)
+        }
         if !branch.isEmpty {
-            var x = start + ceil(nameSize.width) + DockMetrics.titleSpacing
+            var x = start + ceil(nameSize.width) + offset + DockMetrics.titleSpacing
             if isBranch {
                 guard x + DockMetrics.branchGlyph + DockMetrics.branchSpacing + DockMetrics.branchFont <= end else { return }
                 let glyph = CGRect(
@@ -409,8 +443,8 @@ final class DockRootView: NSView {
             drawTitlePart(branchText(tokens), x: x, end: end)
         }
         if !projectButton.isHidden {
-            projectButton.drawSeparators()
-        } else if let rect = detailRect {
+            projectButton.drawSeparators(portOffset: offset)
+        } else if let rect = trailingDetailRect?.offsetBy(dx: offset, dy: 0) {
             // A long one is cut with "…" before the chips at the right.
             let paragraph = NSMutableParagraphStyle()
             paragraph.lineBreakMode = .byTruncatingTail
@@ -425,6 +459,32 @@ final class DockRootView: NSView {
         return NSAttributedString(
             string: text ?? title,
             attributes: [.font: tokens.font(size, .semibold), .foregroundColor: tokens.text.color(), .kern: DockMetrics.titleTracking * size])
+    }
+
+    // Resolve the same visible file for drawing and VoiceOver. A split, tab or
+    // workspace can change without changing the workspace title.
+    private var fileTitle: (name: NSAttributedString, slash: NSAttributedString, width: CGFloat)? {
+        guard AppearanceSettings.current.layout == .notion, !isPlace, isBranch,
+              projectButton.isHidden || projectButton.leadingWidth > 0,
+              let window, let owner = window.windowController as? DockWindowController,
+              owner.root === self, owner.window === window, window.contentView === self,
+              !owner.palette.isOpen, let current = owner.work?.selected, current.workspace.state == .ready,
+              title.utf8.elementsEqual(WorkspaceHeader.title(current.workspace).utf8),
+              branch.utf8.elementsEqual(current.workspace.branch.utf8),
+              detail.utf8.elementsEqual(Self.detail(of: current).utf8),
+              let host = owner.reviewHost, let file = owner.review?.titleFilename(for: current, in: host) else { return nil }
+        let tokens = style.tokens
+        let slash = PaletteText.line("/", tokens.font(DockMetrics.branchFont), Theme.List.mute)
+        let name = nameText(tokens, file)
+        let width = ceil(slash.size().width) + DockMetrics.fileGlyph + ceil(name.size().width) + 3 * DockMetrics.branchSpacing
+        let suffix = projectButton.isHidden ? ceil(detailTextSize.width) : projectButton.portWidth
+        guard afterBranchX + projectButton.leadingWidth + width + suffix <= titleTextEnd else { return nil }
+        return (name, slash, width)
+    }
+
+    override func accessibilityHelp() -> String? {
+        guard let file = fileTitle else { return super.accessibilityHelp() }
+        return [title, file.name.string, branch, detail].filter { !$0.isEmpty }.joined(separator: " · ")
     }
 
     /// Card A2206. The title of Home: the house in `soft`, then "Home" as a workspace's name is drawn (the web's 1643).
@@ -489,22 +549,28 @@ final class DockRootView: NSView {
 
     var detailRect: CGRect? {
         guard !isPlace, !detail.isEmpty else { return nil }
-        return projectButton.leadingWidth > 0 ? projectButton.frame : trailingDetailRect
+        return projectButton.leadingWidth > 0 ? projectButton.frame : trailingDetailRect?.offsetBy(dx: fileTitle?.width ?? 0, dy: 0)
     }
 
-    /// Card A919. Where the project and the port go: `titleSpacing` after
-    /// the branch (after the title with no branch), as the web's header
-    /// spaces its parts, and no further than `titleSpacing` before the
-    /// chips at the right. `nil` with no detail, or no room for it.
-    private var trailingDetailRect: CGRect? {
-        guard !detail.isEmpty, !isPlace else { return nil }
+    private var afterBranchX: CGFloat {
         let tokens = style.tokens
         var x = DockMetrics.titleLead + ceil(nameText(tokens).size().width) + DockMetrics.titleSpacing
         if !branch.isEmpty {
             if isBranch { x += DockMetrics.branchGlyph + DockMetrics.branchSpacing }
             x += ceil(branchText(tokens).size().width) + DockMetrics.titleSpacing
         }
-        let size = NSAttributedString(string: detail, attributes: [.font: tokens.font(DockMetrics.branchFont)]).size()
+        return x
+    }
+
+    private var detailTextSize: CGSize {
+        NSAttributedString(string: detail, attributes: [.font: style.tokens.font(DockMetrics.branchFont)]).size()
+    }
+
+    /// Reserve the full branch and detail before fitting any file breadcrumb.
+    private var trailingDetailRect: CGRect? {
+        guard !detail.isEmpty, !isPlace else { return nil }
+        let x = afterBranchX
+        let size = detailTextSize
         let width = min(ceil(size.width), titleTextEnd - x)
         guard width > 0 else { return nil }
         return CGRect(x: x, y: ((DockMetrics.titleBar - size.height) / 2).rounded(), width: width, height: ceil(size.height))

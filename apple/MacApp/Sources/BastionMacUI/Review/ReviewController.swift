@@ -1143,6 +1143,23 @@ public final class ReviewController {
         return sample != nil || (isReady(session.key.hostID) && session.host != nil && session.host === connection(session.key.hostID))
     }
 
+    /// The title needs only the mounted document's name. Never read the editor buffer here.
+    func titleFilename(for selection: WorkSelection, in host: DockReviewHost) -> String? {
+        guard host === dockReviewHost, let session = shownEditor, let owner = session.fileOwner,
+              !otherSheetIsOpen(), ownerIsCurrent(session), let ready, owner.matches(ready), owner.matches(selection),
+              owner == ReviewFileHistory.Owner(session.key, review: self),
+              !session.model.deleted, !session.view.model.deleted, session.heldBy == nil,
+              session.model.document?.path.utf8.elementsEqual(session.path.utf8) == true,
+              session.view.model.document?.path.utf8.elementsEqual(session.path.utf8) == true,
+              host.presentsInTitle(session.view, path: session.path), !EnvFile.isEnvFile(session.path),
+              BNWorkspaceDiff.validStepPath(session.path), !session.path.contains("\\"),
+              let last = session.path.utf8.split(separator: UInt8(ascii: "/")).last else { return nil }
+        let name = String(decoding: last, as: UTF8.self)
+        guard !name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
+              PairSheetModel.shown(name).utf8.elementsEqual(name.utf8) else { return nil }
+        return name
+    }
+
     func canRestore(_ session: EditorSession, for owner: Key) -> Bool {
         session.kept && session.key == owner && ownerIsCurrent(session) && !EnvFile.isEnvFile(session.path)
             && session.model.document?.path.utf8.elementsEqual(session.path.utf8) == true
@@ -1368,6 +1385,7 @@ public final class ReviewController {
         // Released: drawn again in full, so the editor shows its own buttons again.
         if released || session.view.model != shown {
             session.view.model = shown
+            if session === shownEditor { dockReviewHost?.fileTitleChanged() }
             // A completed read can leave the code frame unchanged.
             (session.view.superview as? EnvTab)?.needsLayout = true
         }
