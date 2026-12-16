@@ -18,7 +18,7 @@ struct RedisMemorySummary {
 
         var label: String { id.isEmpty ? "No prefix" : RedisKeyDetail.label(id) }
 
-        fileprivate func color(in palette: [Color]) -> Color { palette[index % palette.count] }
+        func color(in palette: [Color]) -> Color { palette[index % palette.count] }
     }
 
     let keys: [Key]
@@ -80,10 +80,12 @@ struct RedisMemorySummary {
 }
 
 struct RedisMemoryView: View {
+    private enum Mode: Hashable { case keys, prefixes, map }
+
     let summary: RedisMemorySummary
     let canOpen: @MainActor (Data) -> Bool
     let open: @MainActor (Data) -> Void
-    @State private var byPrefix = false
+    @State private var mode = Mode.keys
     @State private var selected: Data?
 
     var body: some View {
@@ -103,12 +105,17 @@ struct RedisMemoryView: View {
                     .accessibilityIdentifier("data.redis.memory.back")
                 } else {
                     HStack {
-                        DataSegment(title: "Largest keys", selected: !byPrefix) { byPrefix = false }
+                        DataSegment(title: "Largest keys", selected: mode == .keys) { mode = .keys }
                             .accessibilityIdentifier("data.redis.memory.largest")
-                        DataSegment(title: "By prefix", selected: byPrefix) { byPrefix = true }
+                        DataSegment(title: "By prefix", selected: mode == .prefixes) { mode = .prefixes }
                             .accessibilityIdentifier("data.redis.memory.prefixes")
+                        if summary.total > 0 {
+                            DataSegment(title: "Map", selected: mode == .map) { mode = .map }
+                                .help("Map measured bytes by prefix")
+                                .accessibilityIdentifier("data.redis.memory.map")
+                        }
                     }
-                    if byPrefix && summary.total > 0 {
+                    if mode == .prefixes && summary.total > 0 {
                         RedisPrefixBar(summary: summary) { selected = $0 }
                     }
                 }
@@ -116,19 +123,23 @@ struct RedisMemoryView: View {
                     LazyVStack(alignment: .leading, spacing: 8) {
                         if let group {
                             ForEach(summary.keys.filter { $0.prefix == group.id }) { key in keyRow(key) }
-                        } else if byPrefix {
+                        } else if mode != .keys {
+                            if mode == .map && summary.total > 0 {
+                                RedisMemoryMapView(summary: summary, palette: RedisPrefixBar.palette) { selected = $0 }
+                            }
                             ForEach(summary.prefixes) { group in prefixRow(group) }
                         } else {
                             ForEach(summary.keys) { key in keyRow(key) }
                         }
                     }
                 }
-                .id(group?.id)
+                .id(group?.id).id(mode)
             }
         }
         .padding(12)
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
         .onChange(of: summary.keys) { old, new in
+            if mode == .map && summary.total == 0 { mode = .prefixes }
             guard let selected else { return }
             // Another batch can change every rank without replacing the sample.
             let prior = Set(old.lazy.filter { $0.prefix == selected }.map(\.id))
@@ -154,15 +165,16 @@ struct RedisMemoryView: View {
         let fraction = summary.total > 0 ? NSDecimalNumber(decimal: group.bytes / summary.total).doubleValue : nil
         let share = fraction.map { " · " + $0.formatted(.percent.precision(.significantDigits(1...3))) } ?? ""
         let note = "\(group.count.formatted()) \(group.count == 1 ? "key" : "keys") · \(group.bytes.formatted()) B" + share
+        let label = mode == .map ? "#\(group.index + 1) · \(group.label)" : group.label
         return Button { selected = group.id } label: {
             VStack(alignment: .leading, spacing: 4) {
-                row(group.label, note)
+                row(label, note)
                 if let fraction {
                     ProgressView(value: fraction).tint(group.color(in: RedisPrefixBar.palette)).accessibilityHidden(true)
                 }
             }
         }
-        .accessibilityLabel(Text(verbatim: "\(group.label), \(note)"))
+        .accessibilityLabel(Text(verbatim: "\(label), \(note)"))
         .accessibilityIdentifier("data.redis.memory.prefix")
     }
 
