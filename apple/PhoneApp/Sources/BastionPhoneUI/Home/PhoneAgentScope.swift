@@ -15,22 +15,37 @@ extension PhoneAgentsFilter {
         }
     }
 
-    func summary(_ groups: [Group], selected: PhoneHomeOrganizations.Choice?, stale: Bool) -> String {
+    func summary(_ groups: [Group], selected: PhoneHomeOrganizations.Choice?, stale: Bool, home: PhoneHomeValues? = nil) -> String {
         if organization != nil && selected == nil { return "Organization unavailable" }
-        let name = selected.map { $0.name + " · " + $0.machine } ?? "All projects"
+        let name: String
+        let lastKnown: Bool
+        if let repository, let home {
+            guard let project = selectedProject(in: home), let detail = home.organizations[project] else {
+                return repository.created == nil ? "Other workspaces" : "Project unavailable"
+            }
+            name = project.name + " · " + detail.machine
+            lastKnown = !detail.online
+        } else {
+            name = selected.map { $0.name + " · " + $0.machine } ?? "All projects"
+            lastKnown = selected.map { !$0.online } ?? stale
+        }
         let spaces = groups.reduce(0) { $0 + $1.rows.count }
         let count = groups.reduce(0) { $0 + $1.agentCount }
         let workspaces = spaces == 1 ? "1 workspace" : "\(spaces) workspaces"
         let agents = count == 1 ? "1 agent" : "\(count) agents"
-        let last = (selected.map { !$0.online } ?? stale) ? "Last known · " : ""
+        let last = lastKnown ? "Last known · " : ""
         return "\(last)\(name) · \(agents) in \(workspaces)"
     }
 
-    func emptyAgents(selected: PhoneHomeOrganizations.Choice?, stale: Bool) -> String {
+    func emptyAgents(selected: PhoneHomeOrganizations.Choice?, stale: Bool, home: PhoneHomeValues? = nil) -> String {
         if organization != nil && selected == nil { return "Organization unavailable" }
-        if projectID != nil || state != nil || !query.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+        if state != nil || !query.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
             return "No matching agents"
         }
+        if let home, let project = selectedProject(in: home), let detail = home.organizations[project] {
+            return detail.online ? "No agents in \(project.name)" : "No last known agents in \(project.name)"
+        }
+        if projectID != nil { return "No matching agents" }
         if let selected {
             return selected.online ? "No agents in \(selected.name)" : "No last known agents in \(selected.name)"
         }
@@ -54,13 +69,17 @@ struct PhoneAgentFilters: View {
         if let owner {
             if !owner.online { parts.append("Last known") }
             parts.append(owner.name + " · " + owner.machine)
-        } else {
+        } else if filter.organization != nil || filter.repository == nil {
             parts.append(filter.organization == nil ? "All projects" : "Organization unavailable")
         }
         if let state = filter.state { parts.append(state.spoken) }
         if let value = filter.repository {
-            let project = filter.repositories(in: home).first { home.organizations.repository($0) == value }
-            parts.append(project?.name ?? (value.created == nil ? "Other workspaces" : "Project unavailable"))
+            if let project = filter.selectedProject(in: home), let detail = home.organizations[project] {
+                if owner == nil && !detail.online { parts.append("Last known") }
+                parts.append(owner == nil ? project.name + " · " + detail.machine : project.name)
+            } else {
+                parts.append(value.created == nil ? "Other workspaces" : "Project unavailable")
+            }
         }
         return parts.joined(separator: " · ")
     }
@@ -113,7 +132,7 @@ struct PhoneAgentFilters: View {
             .accessibilityIdentifier("agents.state")
         }
         if !projects.isEmpty || filter.repository != nil {
-            Picker("Project", selection: Binding(get: { filter.repository }, set: { filter.chooseRepository($0) })) {
+            Picker(selection: Binding(get: { filter.repository }, set: { filter.chooseRepository($0) })) {
                 Text("All").tag(PhoneHomeOrganizations.Repository?.none)
                 ForEach(projects) { project in
                     Text(verbatim: project.name + " · " + (home.organizations[project]?.machine ?? project.machine.name))
@@ -121,6 +140,13 @@ struct PhoneAgentFilters: View {
                 }
                 if let value = filter.repository, !projects.contains(where: { home.organizations.repository($0) == value }) {
                     Text(value.created == nil ? "Other workspaces" : "Project unavailable").tag(Optional(value))
+                }
+            } label: {
+                HStack(spacing: PhoneTheme.Home.gap) {
+                    if filter.query.isEmpty, let project = filter.selectedProject(in: home) {
+                        PhoneProjectBadge(face: project.face, size: PhoneTheme.Home.project).accessibilityHidden(true)
+                    }
+                    Text("Project")
                 }
             }
             .accessibilityIdentifier("agents.project")

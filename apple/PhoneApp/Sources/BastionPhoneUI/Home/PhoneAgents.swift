@@ -60,7 +60,7 @@ struct PhoneAgentsFilter {
     private(set) var folded: [PhoneAgentsTreeRow.ID: Bool] = [:]
 
     mutating func chooseOwner(_ id: PhoneHomeOrganizations.ID?) {
-        guard id != organization else { return }
+        guard id != organization || (id == nil && repository != nil) else { return }
         projectID = nil
         organization = id
         folded.removeAll()
@@ -76,6 +76,21 @@ struct PhoneAgentsFilter {
 
     func repositories(in home: PhoneHomeValues) -> [PhoneProject] {
         Self.uniqueProjects(home.projects).filter { organization == nil || home.organizations[$0]?.owner == organization }
+    }
+
+    /// Keep the original identity even while unavailable. Resolving just the ID again
+    /// could select a replacement repository after the Mac reconnects.
+    func switchedPage() -> PhoneAgentsFilter {
+        var next = PhoneAgentsFilter(organization: organization)
+        if let repository, repository.pairing?.isEmpty == false, let created = repository.created, created > 0 {
+            next.chooseRepository(repository)
+        }
+        return next
+    }
+
+    func selectedProject(in home: PhoneHomeValues) -> PhoneProject? {
+        guard let repository else { return nil }
+        return repositories(in: home).first { home.organizations.repository($0) == repository }
     }
 
     @MainActor func currentProject(
@@ -279,11 +294,12 @@ struct PhoneAgentsScreen: View {
                 if page == .projects, filter.repository != nil {
                     Button("Show all projects") { filter = PhoneAgentsFilter() }
                         .accessibilityIdentifier("projects.clearRepository")
-                } else if (page == .projects || filter.query.isEmpty) && (!home.organizations.choices.isEmpty || filter.organization != nil) {
+                } else if (page == .projects || filter.query.isEmpty) &&
+                            (!home.organizations.choices.isEmpty || filter.organization != nil || filter.repository != nil) {
                     PhoneHomeOrganizationPicker(
                         choices: home.organizations.choices,
                         selection: Binding(get: { filter.organization }, set: { filter.chooseOwner($0) }),
-                        agents: page == .agents ? filter.summary(groups, selected: selected, stale: stale) : nil,
+                        agents: page == .agents ? filter.summary(groups, selected: selected, stale: stale, home: home) : nil,
                         searchingProjects: searchingProjects)
                 }
                 if page == .agents {
@@ -310,15 +326,17 @@ struct PhoneAgentsScreen: View {
                     ContentUnavailableView {
                         if filter.organization != nil, selected == nil {
                             Label("Organization unavailable", systemImage: "building.2")
+                        } else if filter.repository != nil, filter.selectedProject(in: home) == nil {
+                            Label("Project unavailable", systemImage: "folder")
                         } else if page == .agents {
-                            Label(filter.emptyAgents(selected: selected, stale: stale), systemImage: "person.2")
+                            Label(filter.emptyAgents(selected: selected, stale: stale, home: home), systemImage: "person.2")
                         } else if let selected, page == .projects, filter.query.isEmpty {
                             Label("No projects in \(selected.name)", systemImage: "folder")
                         } else {
                             Label("No matching " + page.rawValue.lowercased(), systemImage: "magnifyingglass")
                         }
                     } description: {
-                        if let selected, page == .projects, filter.query.isEmpty, selected.online {
+                        if let selected, page == .projects, filter.repository == nil, filter.query.isEmpty, selected.online {
                             Text("Add a repository or folder on \(selected.machine).")
                         }
                     } actions: {
@@ -332,10 +350,8 @@ struct PhoneAgentsScreen: View {
                         if page == .projects {
                             let stageOnly = drill?.isStage == true
                             let agents = stageOnly ? matches.first(where: { $0.id == group.id })?.agentCount ?? 0 : group.agentCount
-                            Button {
-                                filter = PhoneAgentsFilter(organization: filter.organization)
-                                filter.chooseRepository(home.organizations.repository(group.project))
-                                page = .agents
+                            Button { [visit = projectVisit] in
+                                switchPage(from: .projects, visit: visit, choosing: group.project)
                             } label: {
                                 let title = agents == 1 ? "1 agent" : "\(agents) agents"
                                 Label(stageOnly ? "All project agents" : title, systemImage: "person.2")
@@ -415,9 +431,8 @@ struct PhoneAgentsScreen: View {
             .searchable(text: $filter.query, prompt: page == .agents ? "Find an agent, model or workspace" : "Find a project or workspace")
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
-                    Button(page == .projects ? "Agents" : "Projects") {
-                        filter = PhoneAgentsFilter(organization: filter.organization)
-                        page = page == .projects ? .agents : .projects
+                    Button(page == .projects ? "Agents" : "Projects") { [visit = projectVisit, source = page] in
+                        switchPage(from: source, visit: visit)
                     }
                     .accessibilityIdentifier("agents.switch")
                 }
@@ -463,6 +478,21 @@ struct PhoneAgentsScreen: View {
                 inspecting = target
             }
         }
+    }
+
+    private func switchPage(from source: PhoneAgentsPage, visit: UUID, choosing project: PhoneProject? = nil) {
+        guard projectVisit == visit, page == source, inspecting == nil, tools == nil, !unavailable else { return }
+        var destination = filter.switchedPage()
+        if let project {
+            guard filter.includes(project, in: home.organizations) else { return }
+            destination.chooseRepository(home.organizations.repository(project))
+        }
+        filter = destination
+        selection?.wrappedValue = nil
+        agentFocus = nil
+        drill = nil
+        page = source == .projects ? .agents : .projects
+        projectVisit = UUID()
     }
 
     @ViewBuilder private func toolsButton(_ project: PhoneProject) -> some View {
