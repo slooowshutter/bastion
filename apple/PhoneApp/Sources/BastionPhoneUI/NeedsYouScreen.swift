@@ -480,6 +480,11 @@ final class NeedsYouAnswers {
         let visit: UUID
         let permits: @MainActor () -> Bool
         let report: @MainActor (String) -> Void
+        var answer: BNTestAnswer = .works
+
+        static func validNote(_ note: String) -> Bool {
+            note.utf8.count <= Limits.testNoteMaxBytes && !note.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        }
     }
 
     private(set) var listVisit: UUID?
@@ -533,8 +538,11 @@ final class NeedsYouAnswers {
     /// The note is an instruction to the agent. Only the original question can receive it.
     func send(_ answer: BNTestAnswer, note: String, for test: NeedsYouTest, model: PhoneModel,
               home: HomeTestAction? = nil) {
-        guard home == nil || (answer == .works && home?.permits() == true),
-              canAnswer(test, model: model), let target = test.target,
+        if let home {
+            guard home.answer == answer, home.permits(),
+                  answer != .doesNotWork || HomeTestAction.validNote(note) else { return }
+        }
+        guard canAnswer(test, model: model), let target = test.target,
               answer == .doesNotWork || ((answer == .works || answer == .later) && note.isEmpty),
               let connection = model.connection(ofRecord: test.recordID) else { return }
         let key = test.key
