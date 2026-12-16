@@ -423,12 +423,40 @@ final class RedisBrowserModel: ObservableObject {
         self.revision = UUID()
     }
 
-    func returnToMeasurements(for source: BNRedisSource, revision: UUID) async -> Bool {
-        guard accepts(revision), showingServer, !busy, selected == source, !measurements.isEmpty,
-              let generation else { return false }
+    var serverSources: [BNRedisSource] {
+        guard showingServer, !busy, error == nil, let selected, let facts = serverFacts,
+              serverReadAt != nil, facts.target == target(selected) else { return [] }
+        let reported = Set(facts.databases.map(\.database))
+        let matches = sources.filter {
+            reported.contains(UInt64($0.database)) && $0.host.utf8.elementsEqual(selected.host.utf8)
+                && $0.port == selected.port && $0.tls == selected.tls
+        }
+        // Different files can have canonically equivalent names. Never offer
+        // two indistinguishable origins as an implicit credential choice.
+        let origins = Dictionary(grouping: matches) { [$0.source.path, $0.source.key] }
+        return matches.filter {
+            $0.sourceID != selected.sourceID && origins[[$0.source.path, $0.source.key]]?.count == 1
+        }
+    }
+
+    func selectServerSource(_ source: BNRedisSource, revision: UUID) async {
+        // Refresh and discovery each replace the revision, even for identical facts.
+        guard await acceptsServerAction(revision), serverSources.contains(where: {
+            $0 == source && $0.source.path.utf8.elementsEqual(source.source.path.utf8)
+        }) else { return }
+        select(source.sourceID, revision: revision)
+    }
+
+    private func acceptsServerAction(_ revision: UUID) async -> Bool {
+        guard accepts(revision), showingServer, !busy, let generation else { return false }
         let ready = await connection.chatActionGeneration
         guard accepts(revision), showingServer, !Task.isCancelled else { return false }
         guard ready == generation else { retire(); return false }
+        return true
+    }
+
+    func returnToMeasurements(for source: BNRedisSource, revision: UUID) async -> Bool {
+        guard await acceptsServerAction(revision), selected == source, !measurements.isEmpty else { return false }
         closeServer(revision: revision)
         return true
     }

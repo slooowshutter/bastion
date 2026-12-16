@@ -32,6 +32,10 @@ struct RedisServerView: View {
                         .font(DataLook.mono()).fixedSize(horizontal: false, vertical: true)
                         .accessibilityIdentifier("data.redis.server.target")
                 }
+                let origin = DataSourceLabel.source(source.source)
+                Text(verbatim: origin).font(DataLook.mono())
+                    .lineLimit(1).truncationMode(.middle).help(origin)
+                    .accessibilityIdentifier("data.redis.server.origin")
                 Text("This browser only sends read commands to Redis.")
                     .foregroundStyle(DataLook.soft).fixedSize(horizontal: false, vertical: true)
                     .accessibilityIdentifier("data.redis.server.policy")
@@ -52,7 +56,10 @@ struct RedisServerView: View {
                     .foregroundStyle(DataLook.soft)
                     .accessibilityIdentifier("data.redis.server.status")
                 ScrollView {
-                    RedisServerSnapshot(facts: facts)
+                    let choices = Dictionary(grouping: model.serverSources) { UInt64($0.database) }
+                    RedisServerSnapshot(facts: facts, sources: choices) { choice in
+                        Task { await model.selectServerSource(choice, revision: revision) }
+                    }
                 }
                 .id(at)
             } else {
@@ -106,6 +113,8 @@ struct RedisServerView: View {
 
 struct RedisServerSnapshot: View {
     let facts: BNRedisServerFacts
+    var sources: [UInt64: [BNRedisSource]] = [:]
+    var select: (@MainActor (BNRedisSource) -> Void)?
 
     private static let unknown = "Not reported"
 
@@ -125,6 +134,10 @@ struct RedisServerSnapshot: View {
                 }
             }
             heading("Keys by database")
+            if !sources.isEmpty {
+                Text("Switching source clears the current scan. Choose Run to read keys from the new source.")
+                    .foregroundStyle(DataLook.soft).fixedSize(horizontal: false, vertical: true)
+            }
             if facts.databases.isEmpty {
                 Text("No databases reported").foregroundStyle(DataLook.soft)
                     .accessibilityIdentifier("data.redis.server.databases")
@@ -208,6 +221,27 @@ struct RedisServerSnapshot: View {
                     let ms = database.averageTtlMs
                     line("Average time left", database.hasAverageTtlMs && ms > 0
                          ? Self.duration(ms / 1000, milliseconds: ms % 1000) : nil, id + ".average")
+                }
+            }
+            if let select {
+                ForEach(sources[database.database] ?? [], id: \.sourceID) { source in
+                    let origin = DataSourceLabel.source(source.source)
+                    Button { select(source) } label: {
+                        VStack(alignment: .leading, spacing: 4) {
+                            HStack {
+                                Label("Switch source · \(id)", systemImage: "arrow.right").foregroundStyle(.tint)
+                                DataTagMark(tag: source.tag).fixedSize()
+                            }
+                            Text(verbatim: origin).font(DataLook.mono())
+                                .multilineTextAlignment(.leading).fixedSize(horizontal: false, vertical: true)
+                        }
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .padding(8).background(DataLook.wash, in: RoundedRectangle(cornerRadius: 8))
+                        .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityLabel(Text(verbatim: "Switch source to \(id), \(DataTagMark.name(source.tag)), \(origin)"))
+                    .accessibilityIdentifier("data.redis.server.switch." + source.sourceID)
                 }
             }
         }

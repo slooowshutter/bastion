@@ -142,7 +142,11 @@ struct RedisBrowserView: View {
         .onChange(of: model.measurements.isEmpty) { _, empty in
             if empty { showingMemory = false }
         }
-        .onChange(of: model.selected?.sourceID) { grid = nil }
+        .onChange(of: model.selected?.sourceID) {
+            folders = []
+            grid = nil
+            showingMemory = false
+        }
         .onChange(of: model.keys.first.flatMap { model.firstSeen[$0] }) {
             // A new walk can return the same keys. Paging keeps the first receipt.
             grid?.move(to: Data())
@@ -170,10 +174,7 @@ struct RedisBrowserView: View {
     private func sources(_ revision: UUID) -> some View {
         Picker("Redis source", selection: Binding(
             get: { model.selected?.sourceID ?? "" },
-            set: { id in
-                folders = []
-                model.select(id, revision: revision)
-            }
+            set: { model.select($0, revision: revision) }
         )) {
             Text("Choose a connection").tag("")
             ForEach(model.sources, id: \.sourceID) { source in
