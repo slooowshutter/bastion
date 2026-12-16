@@ -44,6 +44,25 @@ struct AgentsStepChoice: Equatable {
         guard let recent = Self.recent(detail, model: model, link: link) else { return nil }
         return current(detail, visit: link.accessVisit, in: recent.source, calls: recent.calls)
     }
+
+    /// Take only built-in marks. A custom tool or server name may contain private text.
+    @MainActor static func foldedKinds(_ detail: AgentsDetail, model: DashboardModel, link: AgentsLink) -> [AgentsToolKind] {
+        guard detail.known, let recent = recent(detail, model: model, link: link) else { return [] }
+        let visit = link.accessVisit
+        var kinds: [AgentsToolKind] = []
+        for step in detail.steps.reversed() {
+            switch step.tool {
+            case .server, .other: continue
+            default: break
+            }
+            guard !kinds.contains(step.tool), let choice = Self(step: step, source: recent.source, visit: visit),
+                  let call = choice.current(detail, visit: visit, in: recent.source, calls: recent.calls),
+                  !call.pending else { continue }
+            kinds.append(step.tool)
+            if kinds.count == Limits.monitorToolsShown { break }
+        }
+        return kinds.reversed()
+    }
 }
 
 struct AgentsSteps: View {
@@ -51,6 +70,7 @@ struct AgentsSteps: View {
     @ObservedObject var link: AgentsLink
     let detail: AgentsDetail
     let choices: [AgentsStepChoice?]
+    var folded = false
 
     @State private var visible = false
     @State private var visibleRows = Set<String>()
@@ -62,6 +82,11 @@ struct AgentsSteps: View {
     private var look: DashboardLook { model.look }
 
     var body: some View {
+        // Keep the visit's sort choice, but discard the inspector and stop its clock.
+        if !folded { content }
+    }
+
+    private var content: some View {
         let checklist = model.layout() == .notion && !model.needsYou.windowHidden && !model.needsYou.cover.covered
         let needsCalls = opened != nil || !visibleRows.isEmpty || detail.steps.contains {
             $0.activity.duration != nil || (checklist && $0.status == .done)
@@ -80,7 +105,7 @@ struct AgentsSteps: View {
             && (needsCalls ? recent != nil : link.toolSource(detail.agent).map {
                 $0.state.approvals.isEmpty && $0.state.chat.state != .requiresAction
             } == true)
-        AgentsStepTimes(model: model, clock: live?.clock, calls: live?.calls ?? []) { elapsed in
+        return AgentsStepTimes(model: model, clock: live?.clock, calls: live?.calls ?? []) { elapsed in
             VStack(alignment: .leading, spacing: 0) {
                 if detail.request != nil || detail.agent.status == .needsYou {
                     // A request owns the space between its box and buttons. A new
@@ -101,7 +126,6 @@ struct AgentsSteps: View {
             visible = false
             opened = nil
             returning = nil
-            newestFirstVisit = nil
         }
         // A request can arrive between the click and the first inspector draw.
         // In that case the displayed call ID is nil both before and after the click.
