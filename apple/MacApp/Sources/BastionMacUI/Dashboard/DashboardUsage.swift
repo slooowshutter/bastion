@@ -928,7 +928,8 @@ final class DashboardUsage: ObservableObject {
         guard let (visit, host) = workspaceHost(generation: generation), let app = switchingApp else { return nil }
         let targets = DashboardAgentTarget.targets(app.chat.hosts(), chat: app.chat, fixture: false)
         return .init(
-            origin: .init(visit: visit, targets: targets), connection: host.connection,
+            origin: .init(visit: visit, targets: targets, workspaces: host.work.workspaces, chats: host.work.chats),
+            connection: host.connection,
             work: host.work, verifiedOffset: host.verifiedClockOffset)
     }
 
@@ -954,11 +955,13 @@ final class DashboardUsage: ObservableObject {
 
     func workspaceTurns(_ row: DashboardUsageShare, period: SpendRequest, checkCover: Bool) -> DashboardWorkspaceTurns.Source? {
         guard row.opens, row.hostID == period.host, allWorkspaceRows.contains(row),
-              let (source, loaded, app) = workspaceSource(for: period),
-              source.allows(row.id, from: loaded, through: period.interval.upperBound, chat: app.chat),
-              !checkCover || uncovered(in: app)
+              let (source, loaded, app) = workspaceSource(for: period)
         else { return nil }
-        return source
+        var verified = source
+        guard verified.allows(row.id, from: loaded, through: period.interval.upperBound, chat: app.chat),
+              !checkCover || uncovered(in: app) else { return nil }
+        verified.reportOrigin = loaded
+        return verified
     }
 
     // MARK: Daily prices
