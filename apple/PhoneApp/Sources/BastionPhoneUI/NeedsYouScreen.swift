@@ -29,7 +29,7 @@ private typealias W = PhoneTheme.Workspaces
 private typealias N = PhoneTheme.NeedsYou
 
 /// The log of the tab. Never a note, a link or the text of a chat.
-private let needsYouLog = Logger(subsystem: "com.marclamy.bastion", category: "needs-you")
+let needsYouLog = Logger(subsystem: "com.marclamy.bastion", category: "needs-you")
 
 extension PhoneTheme {
     /// The tab "Needs you" (card A1713).
@@ -483,6 +483,7 @@ final class NeedsYouAnswers {
     }
 
     private(set) var listVisit: UUID?
+    var pendingReopen: NeedsYouAnswerKey?
     var visiting: Bool { listVisit != nil }
     private var submission: TestSubmission?
     var chiefSubmission: NeedsYouChiefReceipt?
@@ -795,7 +796,9 @@ struct NeedsYouScreen: View {
                     groups(matches.visible, starts: matches.failedStarts, turns: matches.failedTurns,
                            reveal: state == .reveal ? next : nil, reader: reader)
                     if let source {
-                        NeedsYouDoneToday(model: source.model, filter: filter)
+                        NeedsYouDoneToday(model: source.model, filter: filter, answers: answers, presented: { [retryVisit, filter] in
+                            phase == .active && noting == nil && self.retryVisit == retryVisit && self.filter == filter
+                        })
                     }
                 }
                 .animation(.snappy, value: values.chief.map(\.id))
