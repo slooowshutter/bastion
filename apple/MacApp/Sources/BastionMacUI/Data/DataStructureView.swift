@@ -121,7 +121,7 @@ private struct DataStructureDocument: View {
                                         }
                                         if part.count(table) > 0 {
                                             let wraps = part == .definition || part == .keys || part == .indexes
-                                            content(part, width: wraps ? min(width, available) : width)
+                                            content(part, width: wraps ? min(width, available) : width, reader: reader)
                                         } else if !keyless {
                                             Text("No entries in \(part.rawValue).").foregroundStyle(DataLook.mute)
                                         }
@@ -261,9 +261,15 @@ private struct DataStructureDocument: View {
         }
     }
 
-    @ViewBuilder private func content(_ part: DataStructureSection, width: CGFloat) -> some View {
+    @ViewBuilder private func content(_ part: DataStructureSection, width: CGFloat, reader: ScrollViewProxy) -> some View {
         switch part {
         case .columns:
+            DataVectorColumns(model: model, columns: DataVectorColumns.declarations(in: model, activity: activity)) { source, details in
+                activeEnum = nil
+                touches = (source, details)
+                reader.scrollTo(ColumnAnchor(index: source.column), anchor: .topLeading)
+            }
+            .id(model.gridID)
             columns(width: width)
         case .keys:
             keys.frame(width: width, alignment: .leading)
