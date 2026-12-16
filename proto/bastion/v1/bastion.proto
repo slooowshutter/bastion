@@ -771,6 +771,7 @@ message Command {
     ReadHabitActivity read_habit_activity = 386;
     McpHeaderKeys mcp_header_keys = 387;
     ReadRecentTurns read_recent_turns = 388;
+    ReadProjectMerges read_project_merges = 389;
   }
 }
 
@@ -971,6 +972,7 @@ message CommandResult {
     McpHeaderList mcp_header_list = 240;
     PullMergeTarget pull_merge_target = 241;
     RecentTurns recent_turns = 242;
+    ProjectMerges project_merges = 243;
   }
 }
 
@@ -6805,4 +6807,26 @@ message RecentTurns {
   ReadRecentTurns target = 1;
   uint64 first_seq = 2;
   repeated RecordedTurn turns = 3;
+}
+
+// CONTRACTS-project-merges.md. One explicit read, independent of watched branches.
+message ReadProjectMerges {
+  string project_id = 1;
+  uint64 project_created_ms = 2;
+  string organization_id = 3;
+  uint64 organization_created_ms = 4;
+  string git_login_id = 5;
+  string repo = 6;
+  uint64 from_ms = 7;
+}
+
+message ProjectMerge {
+  uint64 number = 1;
+  string merged_at = 2;
+}
+
+message ProjectMerges {
+  ReadProjectMerges target = 1;
+  repeated ProjectMerge merges = 2;
+  bool cut = 3;
 }

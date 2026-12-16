@@ -1305,6 +1305,7 @@ impl Engine {
                 .store_blocking(move |engine| engine.read_recent_turns(target))
                 .await
                 .map(Outcome::RecentTurns),
+            Body::ReadProjectMerges(target) => self.read_project_merges(target).await.map(Outcome::ProjectMerges),
             Body::ReadChatPreview(target) => self
                 .store_blocking(move |engine| engine.read_chat_preview(target))
                 .await
@@ -2210,6 +2211,7 @@ impl Engine {
                 | Body::ReadTurnPreview(_)
                 | Body::ReadRecentTools(_)
                 | Body::ReadRecentTurns(_)
+                | Body::ReadProjectMerges(_)
                 | Body::ReadChatPreview(_)
                 | Body::ReadWorkspaceArtifact(_)
                 | Body::PreparePullMerge(_)

@@ -460,6 +460,9 @@ pub const PR_INTERVAL: Duration = Duration::from_secs(30);
 /// Pull requests of one ask.
 pub const PR_LIST_MAX: usize = 200;
 
+/// Raw GitHub timestamp including any fraction and time zone.
+pub const GITHUB_TIME_MAX_BYTES: usize = 35;
+
 /// Checks of one pull request in the `git:` stream.
 pub const CHECKS_MAX: usize = 100;
 

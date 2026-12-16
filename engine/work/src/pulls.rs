@@ -34,7 +34,8 @@ use std::path::Path;
 
 use bastion_core::EngineError;
 use bastion_core::limits::{
-    CHECKS_MAX, PR_BODY_MAX_BYTES, PR_COMMENT_MAX_BYTES, PR_COMMENTS_MAX, PR_LIST_MAX, PR_TITLE_MAX, PUSH_TIMEOUT, TOOL_TIMEOUT,
+    CHECKS_MAX, GITHUB_TIME_MAX_BYTES, PR_BODY_MAX_BYTES, PR_COMMENT_MAX_BYTES, PR_COMMENTS_MAX, PR_LIST_MAX, PR_TITLE_MAX, PUSH_TIMEOUT,
+    TOOL_TIMEOUT,
 };
 use bastion_core::text::shorten;
 use bastion_protocol::ids::new_id;
@@ -46,6 +47,7 @@ use crate::git::Env;
 use crate::tools::{ToolRun, Tools, run, run_to_vec};
 
 pub(crate) mod checked_merge;
+mod project_merges;
 
 /// 5.2: origin has commits that the branch does not have. The code is
 /// `FAILED_PRECONDITION`: the app offers "Push with force" by the code.
@@ -1527,8 +1529,9 @@ fn comment_body(entry: &serde_json::Map<String, Value>) -> String {
 /// offset), or an empty text.
 fn time_of(entry: &serde_json::Map<String, Value>, key: &str) -> String {
     let time = text_field(entry, key);
-    let fine =
-        (20..=35).contains(&time.len()) && time.as_bytes()[4] == b'-' && time.bytes().all(|b| b.is_ascii_digit() || b"-:.+TZ".contains(&b));
+    let fine = (20..=GITHUB_TIME_MAX_BYTES).contains(&time.len())
+        && time.as_bytes()[4] == b'-'
+        && time.bytes().all(|b| b.is_ascii_digit() || b"-:.+TZ".contains(&b));
     if fine { time } else { String::new() }
 }
 
