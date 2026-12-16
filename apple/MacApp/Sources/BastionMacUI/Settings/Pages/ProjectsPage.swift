@@ -2,6 +2,35 @@ import AppKit
 import BastionKit
 import SwiftUI
 
+/// Opening a row starts a new Settings visit, even for the same project.
+/// Mounted editors report only whether that would discard work.
+@MainActor
+private final class ProjectDraft: ObservableObject {
+    static let pending = NSHashTable<ProjectDraft>.weakObjects()
+    weak var work: WorkController?
+}
+
+private struct ProjectDraftGuard: ViewModifier {
+    let work: WorkController?
+    let dirty: Bool
+    @StateObject private var draft = ProjectDraft()
+
+    func body(content: Content) -> some View {
+        content
+            .onChange(of: dirty ? work.map(ObjectIdentifier.init) : nil, initial: true) { _, _ in
+                ProjectDraft.pending.add(draft)
+                draft.work = dirty ? work : nil
+            }
+            .onDisappear { ProjectDraft.pending.remove(draft) }
+    }
+}
+
+extension View {
+    func projectDraft(in work: WorkController?, dirty: Bool) -> some View {
+        modifier(ProjectDraftGuard(work: work, dirty: dirty))
+    }
+}
+
 // Card A931. The Projects page, the web's `ProjectsSection` (v11-palette.tsx).
 // Card A927: built. It replaces the project's settings sheet: the picker
 // "Project" (every project of every host, the selected workspace's first),
@@ -67,6 +96,10 @@ struct ProjectsSource: Sendable {
     /// The picker: the page shows this project.
     func choose(_ ref: ProjectSettingsRef) {
         send(.choose(hostID: ref.hostID, projectID: ref.projectID))
+    }
+
+    var hasPendingEdits: Bool {
+        ProjectDraft.pending.allObjects.contains { $0.work === work }
     }
 
     /// What a row's control does when its edit ends, for `project`, the project whose value it was editing
@@ -721,6 +754,7 @@ private struct ProjectsRowList: View {
                 }
             }
         }
+        .projectDraft(in: source.work, dirty: !dirty.isEmpty)
     }
 }
 

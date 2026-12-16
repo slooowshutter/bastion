@@ -153,6 +153,7 @@ struct ProjectPreviewSection: View {
                     .foregroundStyle(Color(tokens.soft)).text(tokens, SettingsMetrics.descriptionFont)
             }
         }
+        .projectDraft(in: model.app?.work, dirty: draft != nil && !value.utf8.elementsEqual((stored ?? "/").utf8))
         .onAppear { visible = true }
         .onDisappear { visible = false }
     }

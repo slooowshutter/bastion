@@ -236,8 +236,8 @@ final class DataController {
         redisVisit = UUID()
     }
 
-    private func redisTarget() -> (AppModel, LiveMachineTarget, BNWorkspace)? {
-        guard !sample, let owner = settingsOwner, !model.browsing, detachedSettings == nil,
+    private func redisWorkspace(_ owner: DockWindowController) -> (AppModel, LiveMachineTarget, BNWorkspace)? {
+        guard !sample, !model.browsing, detachedSettings == nil,
               let app = owner.dashboard?.model.registeredApp() ?? SettingsWindowController.app,
               app.work === owner.work, owner.chat === app.chat, let key,
               let machine = LiveMachineTarget.resolve(key.hostID, in: app), !machine.welcome.isEmpty,
@@ -248,15 +248,61 @@ final class DataController {
               space.createdMs > 0, selected.createdMs == space.createdMs, selected.projectID == space.projectID,
               space.state == .ready, space.archivedMs == 0, space.moveID.isEmpty,
               space.movedMs == 0, space.movedToHostID.isEmpty, !host.work.isChiefWorkspace(key.workspaceID),
-              let window = owner.window, NSApp.modalWindow == nil, TourPresenter.current == nil,
-              owner.dock.draggedPanel == nil, owner.dock.renaming == nil,
+              NSApp.modalWindow == nil, TourPresenter.current == nil,
+              owner.dock.draggedPanel == nil, owner.dock.renaming == nil else { return nil }
+        return (app, machine, space)
+    }
+
+    private func redisTarget() -> (AppModel, LiveMachineTarget, BNWorkspace)? {
+        guard let owner = settingsOwner, let window = owner.window, let target = redisWorkspace(owner),
               !view.isHiddenOrHasHiddenAncestor else { return nil }
         if let presentation {
             guard presentation.allowsInteraction(with: view, for: window) else { return nil }
         } else {
             guard tabActive(owner), view.window === window, view.superview === slot, !PageCover.isCovered(view) else { return nil }
         }
-        return (app, machine, space)
+        return target
+    }
+
+    /// Redis is independent of the SQL picker. Opening Data can itself change
+    /// the dock layout, so check the original layout only up to that point.
+    func redisDestination() -> (current: @MainActor () -> Bool, run: @MainActor () -> Void)? {
+        guard let owner, let window = owner.window, let key, let selection = owner.work?.selected,
+              let board = owner.dashboard, let sidebar = (owner.workShell?.view.list as? WorkPanelView)?.sidebar,
+              let (app, machine, space) = redisWorkspace(owner),
+              BastionID.isValid(machine.welcome), BastionID.isValid(space.workspaceID),
+              let source = PaletteWorkspaceSource(key.hostID, in: owner), case .live = source else { return nil }
+        let layout = owner.dock.model
+        let active: @MainActor () -> Bool = { [weak self, weak owner, weak window, weak model, weak app, weak sidebar,
+                                             weak board, weak palette = owner.palette,
+                                             placement, redisVisit, picker = model.pickerID, export = model.exportID,
+                                             visit = sidebar.workspaceVisit, editor = app.review.artifactVisit,
+                                             bar = owner.palette.rowGeneration, visible = window.isVisible] in
+            guard let self, let owner, let window, let model, let app, let sidebar, let board, let palette,
+                  self.owner === owner, owner.data === self, owner.window === window, window.contentView === owner.root,
+                  window.isVisible == visible, !window.isMiniaturized, window.attachedSheet == nil, !owner.root.hasSheet,
+                  !owner.home.isOn, !owner.chief.isOn, !app.anySheetOpen(), owner.palette === palette, palette.rowGeneration == bar,
+                  owner.dashboard === board, board.model.registeredApp() === app, owner.review === app.review, app.review.artifactVisit == editor,
+                  (owner.workShell?.view.list as? WorkPanelView)?.sidebar === sidebar, sidebar.workspaceVisit == visit,
+                  owner.search?.key == key, self.key == key, app.work.currentHostID == key.hostID, app.work.selected == selection,
+                  self.validWindowTitle(owner) != nil, PaletteWorkspaceSource(key.hostID, in: owner) == source,
+                  self.model === model, self.placement == placement, self.redisVisit == redisVisit, self.redis == nil,
+                  model.pickerID == picker, model.exportID == export, !model.busy, !model.isRunning,
+                  !model.filterOpen, !model.structureCode.running,
+                  let (_, live, workspace) = self.redisWorkspace(owner), live == machine, workspace == space,
+                  app.hosts.values.count(where: { $0.welcomeHostID == machine.welcome }) == 1,
+                  !app.hosts.contains(where: { $0.key != key.hostID && $0.value.work.workspaces.contains { $0.workspaceID == key.workspaceID } })
+            else { return false }
+            return self.presentation?.allowsInteraction(with: self.view, for: window) ?? true
+        }
+        guard active() else { return nil }
+        let current: @MainActor () -> Bool = { [weak owner] in owner?.dock.model == layout && active() }
+        return (current, { [weak self, weak owner] in
+            guard let self, let owner, !owner.palette.isOpen, current() else { return }
+            self.open()
+            guard !owner.palette.isOpen, active() else { return }
+            self.openRedis()
+        })
     }
 
     private func openRedis() {

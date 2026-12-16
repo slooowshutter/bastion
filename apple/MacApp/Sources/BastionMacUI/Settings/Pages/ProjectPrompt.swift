@@ -256,6 +256,7 @@ struct ProjectPromptSection: View {
                 }
             }
         }
+        .projectDraft(in: work, dirty: !editor.canLoad || editor.unverified != nil)
         .onAppear { editor.show(source, in: model) }
         .onChange(of: source) { _, next in editor.show(next, in: model) }
         .onDisappear { editor.reset() }

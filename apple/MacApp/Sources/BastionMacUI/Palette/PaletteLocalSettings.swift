@@ -1,4 +1,5 @@
 import AppKit
+import BastionKit
 import Combine
 
 /// One picker may preview a given store at a time, across all windows.
@@ -33,6 +34,69 @@ final class LocalSettingPreview {
 }
 
 extension PaletteController {
+    /// All project rows in this result list belong to the workspace in front,
+    /// independent of the last project picked in the Settings window.
+    func projectSettingsLink() -> (
+        detail: String?, available: @MainActor () -> Bool, open: @MainActor (String) -> Void
+    )? {
+        guard let model = pageModel, let app = model.app, let owner, let window = owner.window, let card,
+              let board = owner.dashboard, let sidebar = (owner.workShell?.view.list as? WorkPanelView)?.sidebar,
+              let target = owner.projectTab?.target, let selection = app.work.selected, let project = selection.project,
+              let scope = ProjectPreferenceScope(target.project, app: app) else { return nil }
+        let source = ProjectsSource.of(app)
+        let space = selection.workspace
+        let key = ReviewController.Key(hostID: selection.hostID, workspaceID: space.workspaceID)
+        let recorded = openSettingsPage != nil
+        let current: @MainActor () -> Bool = { [weak self, weak owner, weak app, weak board, weak sidebar, weak window,
+                                               rowGeneration, visit = sidebar.workspaceVisit, registration = board.model.appGeneration,
+                                               visible = window.isVisible, editor = app.review.artifactVisit] in
+            guard let self, let owner, let window, let board, let app, let sidebar,
+                  self.owner === owner, owner.palette === self, self.rowGeneration == rowGeneration,
+                  self.pageModel === model, model.app === app, owner.window === window, window.contentView === owner.root,
+                  window.isVisible == visible, !window.isMiniaturized, (self.openSettingsPage != nil) == recorded,
+                  recorded || (visible && window.isKeyWindow && SettingsWindowController.app === app),
+                  owner.dashboard === board, board.model.registeredApp() === app, board.model.appGeneration == registration,
+                  (app.host as? DockAppHost)?.controller === owner, owner.work === app.work, owner.chat === app.chat,
+                  owner.review === app.review, app.review.key == key, app.review.artifactVisit == editor,
+                  (owner.workShell?.view.list as? WorkPanelView)?.sidebar === sidebar, sidebar.workspaceVisit == visit,
+                  !owner.home.isOn, !owner.chief.isOn, owner.dock.draggedPanel == nil, owner.dock.renaming == nil,
+                  !owner.root.hasSheet, window.attachedSheet == nil, NSApp.modalWindow == nil, !app.anySheetOpen(),
+                  owner.projectTab?.target == target, app.work.selected == selection,
+                  app.work.selectedWorkspaceID == space.workspaceID, BastionID.isValid(space.workspaceID), space.createdMs > 0,
+                  space.archivedMs == 0, space.moveID.isEmpty, space.movedToHostID.isEmpty, space.movedMs == 0,
+                  app.review.movedReason(key) == nil, app.hosts[key.hostID]?.work.chief.home?.workspaceID != space.workspaceID,
+                  app.hosts.values.count(where: { $0.welcomeHostID == scope.machine.welcome }) == 1,
+                  app.hosts[key.hostID]?.work.workspaces.filter({ $0.workspaceID == key.workspaceID }) == [space],
+                  !app.hosts.contains(where: { $0.key != key.hostID && $0.value.work.workspaces.contains { $0.workspaceID == key.workspaceID } }),
+                  ProjectPreferenceScope(target.project, app: app) == scope else { return false }
+            return true
+        }
+        guard current() else { return nil }
+        let available: @MainActor () -> Bool = { [weak self, weak owner, weak window, weak card] in
+            guard let self, let owner, let window, let card, !card.scroll.visibleRect.isEmpty,
+                  self.activePicker(owner, window, card) else { return false }
+            return current()
+        }
+        let names = [project.name, scope.machine.record.name]
+        let safe = names.allSatisfy {
+            !$0.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty && !ToolCallText.sensitive($0)
+                && PairSheetModel.shown($0) == $0 && !$0.contains("/") && !$0.contains("@") && !$0.hasPrefix("~")
+        }
+        return (safe ? names.joined(separator: " · ") : nil, available, { [weak self] row in
+            guard let self, available() else { return }
+            guard !source.hasPendingEdits else {
+                self.confirm("Finish editing in Projects before opening this setting.")
+                return
+            }
+            self.close()
+            // Restoring keyboard focus can change the selection or reopen the bar.
+            guard !self.isOpen, current(), !source.hasPendingEdits else { return }
+            source.choose(target.project)
+            guard !self.isOpen, current(), !source.hasPendingEdits, source.work.settingsProject == target.project else { return }
+            self.openInSettings(.projects, row: row)
+        })
+    }
+
     func activePicker(_ owner: DockWindowController, _ window: NSWindow, _ card: PaletteCardView) -> Bool {
         guard self.owner === owner, owner.palette === self,
               self.card === card, owner.window === window, card.window === window, window.contentView === owner.root,

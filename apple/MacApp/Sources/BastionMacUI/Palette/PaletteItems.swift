@@ -128,6 +128,8 @@ struct PaletteCommand {
     var keys: [String] = []
     /// It changes the bar (another mode, a second step) and does not close it.
     var keepOpen = false
+    /// A retained command must still match its original target before it enters history.
+    var available: (@MainActor () -> Bool)? = nil
     var run: @MainActor () -> Void
 }
 
@@ -244,11 +246,11 @@ extension PaletteController {
             let item = PaletteItem(
                 key: command.id, label: label, hits: match.hits, keys: command.keys,
                 run: { [weak self] in
-                    guard let self else { return }
+                    guard let self, command.available?() != false else { return }
                     self.remember(command.id)
                     if !command.keepOpen { self.close() }
                     command.run()
-                })
+                }, contentAvailable: command.available)
             // An action ranks a little above a setting that matches as well.
             all.append((item, match.score + 5, all.count))
         }
@@ -270,6 +272,7 @@ extension PaletteController {
         // shows once, as the command.
         let titles = Set(commands.map { Self.sameTitle($0.title) })
         let rows = pageRows
+        lazy var projectLink = projectSettingsLink()
         for (page, row) in rows where page.id != .theme {
             let title = "\(page.category): \(row.label)"
             guard !titles.contains(Self.sameTitle(title)) else { continue }
@@ -277,7 +280,13 @@ extension PaletteController {
             guard let match = Self.settingMatch(query, title: title, more: more) else { continue }
             let open: @MainActor () -> Void = { [weak self] in self?.openInSettings(page.id, row: row.id) }
             var item = PaletteItem(key: "set:\(row.id)", label: title, hits: match.hits, keys: row.keys, gear: open, run: open)
-            if page.id == .statusBar { configureStatusBar(&item, page: page, row: row) }
+            if page.id == .projects, pageModel?.app != nil || openSettingsPage == nil {
+                guard let projectLink else { continue }
+                item.detail = projectLink.detail
+                item.contentAvailable = projectLink.available
+                item.run = { projectLink.open(row.id) }
+                item.gear = item.run
+            } else if page.id == .statusBar { configureStatusBar(&item, page: page, row: row) }
             else { configureLocalSetting(&item, page: page, row: row) }
             all.append((item, match.score, all.count))
         }
@@ -378,6 +387,19 @@ extension PaletteController {
                 return data
             }
             list.append(PaletteCommand(id: "data.open", title: "Data: Open the databases") { current()?.open() })
+            if let card, let window = owner.window, let destination = data.redisDestination() {
+                let available: @MainActor () -> Bool = { [weak self, weak card, weak owner, weak window, rowGeneration] in
+                    guard let self, let card, let owner, let window, self.rowGeneration == rowGeneration, self.step.isRoot,
+                          (!window.isVisible || window.isKeyWindow), !card.scroll.visibleRect.isEmpty, self.activePicker(owner, window, card) else { return false }
+                    return destination.current()
+                }
+                list.append(PaletteCommand(id: "data.redis", title: "Data: Open Redis", keepOpen: true, available: available) {
+                    [weak self] in
+                    guard let self, available() else { return }
+                    self.close()
+                    destination.run()
+                })
+            }
             if !data.model.connections.isEmpty && !data.model.isRunning {
                 list.append(PaletteCommand(id: "data.connections", title: "Data: Show every connection") { current()?.showConnections() })
             }

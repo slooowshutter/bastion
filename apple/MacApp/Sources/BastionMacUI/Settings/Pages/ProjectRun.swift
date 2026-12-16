@@ -76,6 +76,7 @@ struct ProjectRunSection: View {
                 .foregroundStyle(Color(tokens.soft)).text(tokens, SettingsMetrics.descriptionFont)
                 .fixedSize(horizontal: false, vertical: true)
         }
+        .projectDraft(in: model.app?.work, dirty: draft != nil && !text.utf8.elementsEqual((saved?.command ?? "").utf8))
         .onAppear { visible = true }
         .onDisappear { visible = false }
     }
