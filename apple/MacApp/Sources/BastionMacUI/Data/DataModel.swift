@@ -190,6 +190,27 @@ final class DataModel: ObservableObject {
 
     func matches(_ c: BNDataConnection, tag: BNDataTag) -> Bool {
         guard tag == .unspecified || tag == c.tag, kind.isEmpty || kindName(c) == kind else { return false }
+        return matchesSearch(c)
+    }
+
+    // Each filter counts the choices left by the other filter and the search.
+    var homeFilterCounts: (tags: [BNDataTag: Int], kinds: [String: Int]) {
+        var tags: [BNDataTag: Int] = [:]
+        var kinds: [String: Int] = [:]
+        for c in connections {
+            guard uniqueConnection(c.connectionID), c.kind == .postgres || c.kind == .sqlite else { continue }
+            let name = kindName(c)
+            let matches = matchesSearch(c)
+            kinds[name, default: 0] += matches && (tag == .unspecified || c.tag == tag) ? 1 : 0
+            if matches && (kind.isEmpty || kind == name) {
+                tags[.unspecified, default: 0] += 1
+                if c.tag != .unspecified { tags[c.tag, default: 0] += 1 }
+            }
+        }
+        return (tags, kinds)
+    }
+
+    private func matchesSearch(_ c: BNDataConnection) -> Bool {
         let words = search.split(whereSeparator: \.isWhitespace)
         guard !words.isEmpty else { return true }
         // A provider may have its own label (Neon). Keep the underlying kind

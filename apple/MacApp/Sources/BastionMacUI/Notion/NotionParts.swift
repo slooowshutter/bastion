@@ -39,12 +39,14 @@ extension View {
 struct NotionPage<Content: View>: View {
     let tokens: StyleTokens
     let top: CGFloat
+    private let tabWidth: CGFloat?
     let content: Content
 
     /// `top`: 28 above the first line, or 16 for a page that starts with a line of state (Home).
-    init(tokens: StyleTokens, top: CGFloat = NotionMetrics.pageTop, @ViewBuilder content: () -> Content) {
+    init(tokens: StyleTokens, top: CGFloat = NotionMetrics.pageTop, tabWidth: CGFloat? = nil, @ViewBuilder content: () -> Content) {
         self.tokens = tokens
         self.top = top
+        self.tabWidth = tabWidth
         self.content = content()
     }
 
@@ -60,7 +62,7 @@ struct NotionPage<Content: View>: View {
 
     var body: some View {
         ScrollView(.vertical) {
-            NotionColumn(top: top, bottom: NotionMetrics.pageBottom) {
+            NotionColumn(top: top, bottom: NotionMetrics.pageBottom, tabWidth: tabWidth) {
                 VStack(alignment: .leading, spacing: 0) { content }
                     .frame(maxWidth: .infinity, alignment: .leading)
             }
@@ -74,19 +76,27 @@ struct NotionPage<Content: View>: View {
 private struct NotionColumn: Layout {
     let top: CGFloat
     let bottom: CGFloat
+    let tabWidth: CGFloat?
+
+    // A permanent scroll bar takes space from the trailing inset. Keep the
+    // page aligned with the tab while leaving the scroll bar usable.
+    private func column(in width: CGFloat) -> CGFloat {
+        min(width, NotionPage<EmptyView>.column(width: tabWidth ?? width))
+    }
 
     func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
         guard let view = subviews.first else { return .zero }
         let width = proposal.width ?? view.sizeThatFits(.unspecified).width + 2 * NotionMetrics.pageInsetMin
-        let size = view.sizeThatFits(ProposedViewSize(width: NotionPage<EmptyView>.column(width: width), height: nil))
+        let size = view.sizeThatFits(ProposedViewSize(width: column(in: width), height: nil))
         return CGSize(width: width, height: top + size.height + bottom)
     }
 
     func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {
         guard let view = subviews.first else { return }
-        let column = NotionPage<EmptyView>.column(width: bounds.width)
+        let column = column(in: bounds.width)
+        let left = min(bounds.width - column, (((tabWidth ?? bounds.width) - column) / 2).rounded())
         view.place(
-            at: CGPoint(x: bounds.minX + ((bounds.width - column) / 2).rounded(), y: bounds.minY + top), anchor: .topLeading,
+            at: CGPoint(x: bounds.minX + left, y: bounds.minY + top), anchor: .topLeading,
             proposal: ProposedViewSize(width: column, height: nil))
     }
 }

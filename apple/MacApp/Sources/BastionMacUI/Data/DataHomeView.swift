@@ -93,12 +93,14 @@ struct DataHomeView: View {
     }
 
     private var connectionFilters: some View {
-        let matches = model.connections.filter { model.matches($0, tag: .unspecified) }
+        let counts = model.homeFilterCounts
+        let all = "Every kind \(counts.kinds.values.reduce(0, +))"
+        let selection = model.kind.isEmpty ? all : "\(model.kind) \(counts.kinds[model.kind, default: 0])"
         return ScrollView(.horizontal, showsIndicators: false) {
             HStack(spacing: 8) {
                 HStack(spacing: 0) {
                     ForEach(tags, id: \.rawValue) { tag in
-                        let count = tag == .unspecified ? matches.count : matches.count { $0.tag == tag }
+                        let count = counts.tags[tag, default: 0]
                         DataSegment(title: "\(DataTagMark.name(tag)) \(count)", selected: tag == model.tag, height: 28) {
                             model.tag = tag
                         }
@@ -106,9 +108,9 @@ struct DataHomeView: View {
                 }
                 .padding(2).background(DataLook.wash, in: RoundedRectangle(cornerRadius: 8))
                 Menu {
-                    Button("Every kind") { model.kind = "" }
-                    ForEach(Set(model.connections.map { model.kindName($0) }).sorted(), id: \.self) { kind in
-                        Button(kind) { model.kind = kind }
+                    Button(all) { model.kind = "" }
+                    ForEach(counts.kinds.keys.sorted(), id: \.self) { kind in
+                        Button("\(kind) \(counts.kinds[kind, default: 0])") { model.kind = kind }
                     }
                 } label: {
                     HStack(spacing: 6) {
@@ -118,6 +120,8 @@ struct DataHomeView: View {
                     .foregroundStyle(DataLook.soft).padding(.horizontal, 10)
                 }
                 .menuStyle(.button).buttonStyle(.plain).menuIndicator(.hidden).fixedSize().accessibilityLabel("Kind")
+                .accessibilityValue(Text(verbatim: selection))
+                .accessibilityIdentifier("data.connection.kind")
             }
         }
     }
@@ -363,9 +367,12 @@ struct DataHomeView: View {
     func holds(_ c: BNDataConnection) -> String {
         guard model.uniqueConnection(c.connectionID), let schema = model.schemas[c.connectionID] else { return "" }
         let objects = schema.namespaces.flatMap(\.objects)
-        let views = objects.filter { $0.kind == .view || $0.kind == .materializedView }.count
-        let tables = objects.count - views
-        return "\(tables) \(tables == 1 ? "table" : "tables"), \(views) \(views == 1 ? "view" : "views")"
+        let views = objects.count { $0.kind == .view || $0.kind == .materializedView }
+        let tables = objects.count { $0.kind == .table || $0.kind == .foreignTable }
+        let partial = schema.cut || tables + views != objects.count
+        if partial && tables + views == 0 { return "Partial schema" }
+        let totals = "\(tables) \(tables == 1 ? "table" : "tables"), \(views) \(views == 1 ? "view" : "views")"
+        return partial ? "Partial · " + totals : totals
     }
 }
 
