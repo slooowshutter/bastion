@@ -16,6 +16,7 @@ struct DataResultGrid: View {
     private let foreignKeyHints: [Int: String]
     private let inspecting: Binding<Bool>?
     private let imageRevision: UUID?
+    private let inspect: ((Int?) -> Void)?
     @State private var preview: (revision: UUID, row: Int, column: Int)?
     @StateObject private var keys = DataGridKeys()
     @State private var hovered: Int?
@@ -23,7 +24,9 @@ struct DataResultGrid: View {
     @State private var pageRequestedAt: Int?
     @Namespace private var viewport
 
-    init(result: BNDataResult, model: DataModel? = nil, inspecting: Binding<Bool>? = nil, imageRevision: UUID? = nil) {
+    init(result: BNDataResult, model: DataModel? = nil, inspecting: Binding<Bool>? = nil,
+         imageRevision: UUID? = nil, inspect: ((Int?) -> Void)? = nil) {
+        self.inspect = inspect
         self.result = result
         self.imageRevision = imageRevision
         self.model = model
@@ -163,6 +166,16 @@ struct DataResultGrid: View {
                     .help([reference, comment.isEmpty ? nil : comment, foreign, action].compactMap { $0 }.joined(separator: "\n"))
                     .accessibilityHint(Text(verbatim: reference ?? ""))
                     .accessibilityIdentifier("data.sort.\(i)")
+                } else if let inspect {
+                    Button {
+                        guard preview?.revision != imageRevision else { return }
+                        inspect(i)
+                    } label: {
+                        title(column, profile: true)
+                    }
+                    .help("Profile this column using only loaded rows")
+                    .accessibilityLabel("Profile column \(i + 1)")
+                    .accessibilityIdentifier("data.profile.column.\(i)")
                 } else {
                     title(column)
                 }
@@ -172,9 +185,13 @@ struct DataResultGrid: View {
         .overlay(alignment: .bottom) { DataLook.line.frame(height: 1) }
     }
 
-    private func title(_ column: BNDataResultColumn, primary: Bool = false, foreign: Bool = false) -> some View {
+    private func title(_ column: BNDataResultColumn, primary: Bool = false,
+                       foreign: Bool = false, profile: Bool = false) -> some View {
         VStack(alignment: .leading, spacing: 2) {
             HStack(spacing: 5) {
+                if profile {
+                    Image(systemName: "chart.bar").font(.system(size: 11)).foregroundStyle(DataLook.soft)
+                }
                 if primary {
                     Image(systemName: "key").font(.system(size: 10)).foregroundStyle(DataLook.amber)
                         .accessibilityLabel("Primary key")
@@ -219,7 +236,10 @@ struct DataResultGrid: View {
                     .accessibilityIdentifier("data.cell.\(i).\(j)")
                 } else if let imageRevision, !result.hasError, result.rows[i].cells.indices.contains(j),
                           DataImage.Source.cell(result.rows[i].cells[j], result.columns[j]).candidate {
-                    let show = { preview = (imageRevision, i, j) }
+                    let show = {
+                        inspect?(nil)
+                        preview = (imageRevision, i, j)
+                    }
                     value(i, j).textSelection(.enabled)
                         .overlay(alignment: .trailing) {
                             if hovered == i {

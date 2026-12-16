@@ -129,8 +129,27 @@ final class DataSQLEditor: NSView, ObservableObject, NSTextViewDelegate, NSViewT
     @available(*, unavailable)
     required init?(coder: NSCoder) { nil }
 
+    // The dock can hide its AppKit view without dismissing the SwiftUI console.
+    fileprivate var profileVisit = UUID()
+
+    fileprivate func retireProfile() {
+        profileVisit = UUID()
+        Task { @MainActor [weak self] in self?.objectWillChange.send() }
+    }
+
+    override func viewDidHide() {
+        super.viewDidHide()
+        retireProfile()
+    }
+
+    override func viewDidUnhide() {
+        super.viewDidUnhide()
+        retireProfile()
+    }
+
     override func viewDidMoveToWindow() {
         super.viewDidMoveToWindow()
+        if window == nil { retireProfile() }
         keyboardWatch = window?.observe(\.firstResponder, options: [.initial, .new]) { [weak self] _, _ in
             Task { @MainActor [weak self] in
                 guard let self else { return }
@@ -596,7 +615,7 @@ final class DataSQLEditor: NSView, ObservableObject, NSTextViewDelegate, NSViewT
         _ = code.takeKeyboard()
     }
 
-    private var available: Bool {
+    fileprivate var available: Bool {
         guard preview == nil, let window, !isHiddenOrHasHiddenAncestor, window.attachedSheet == nil,
               (window.contentView as? DockRootView)?.hasSheet != true,
               (window.windowController as? DockWindowController)?.palette.isOpen != true,
@@ -851,6 +870,7 @@ struct DataConsoleView: View {
 
     @State private var submitted: DataHistory.Run?
     @State private var showingPlan = false
+    @State private var profile: DataResultProfile.Request?
     @State private var selection: NSRange?
 
     private var visibleHistory: DataSQLEditor.History? {
@@ -1070,6 +1090,10 @@ struct DataConsoleView: View {
                 editor.cancelExplanation()
             }
         }
+        .onChange(of: profileSource) { _, source in
+            profile = nil
+            if source == nil { editor.retireProfile() }
+        }
         .onChange(of: model.exportID) {
             if let visit = editor.preview, !editor.current(visit) { editor.clearDialects() }
         }
@@ -1097,7 +1121,14 @@ struct DataConsoleView: View {
                 cells = UUID()
             }
         }
-        .onDisappear { submitted = nil; cells = nil; editor.clearDialects(); editor.closeHistory(); editor.cancelExplanation() }
+        .onDisappear {
+            profile = nil
+            submitted = nil
+            cells = nil
+            editor.clearDialects()
+            editor.closeHistory()
+            editor.cancelExplanation()
+        }
         .onChange(of: model.stoppedQuery?.run.id) { _, id in if id != nil { editor.closeHistory() } }
     }
 
@@ -1380,6 +1411,19 @@ struct DataConsoleView: View {
                              entries: model.historyEntries)
     }
 
+    private var profileSource: DataResultProfile.Source? {
+        guard !showingCells, !showingHistory, !showingEmptyPlan, !(focus && folded && canFold),
+              editor.preview == nil, editor.explanation == nil, editor.completion == nil, editor.checking == nil else { return nil }
+        return DataResultProfile.Source(model, visit: editor.profileVisit)
+    }
+
+    private func inspect(_ source: DataResultProfile.Source) -> (Int?) -> Void {
+        { index in
+            guard source == profileSource, editor.model === model, editor.available else { return }
+            profile = index.map { DataResultProfile.Request(source: source, column: $0) }
+        }
+    }
+
     private func output(docked: Bool) -> some View {
         VStack(spacing: 0) {
             ViewThatFits(in: .horizontal) {
@@ -1412,7 +1456,17 @@ struct DataConsoleView: View {
                 } else if showingPlan, let plan = model.consolePlan {
                     DataExplainView(plan: plan, result: result).id(plan.id)
                 } else if !result.columns.isEmpty {
-                    DataResultGrid(result: result, imageRevision: model.consolePlan == nil ? model.exportID : nil)
+                    let source = profileSource
+                    if let profile, profile.source == source {
+                        DataResultProfileBar(model: model, request: profile) {
+                            self.profile?.id == profile.id && profile.source == profileSource && editor.model === model && editor.available
+                        } close: {
+                            if self.profile?.id == profile.id { self.profile = nil }
+                        }
+                        .id(profile.id)
+                    }
+                    DataResultGrid(result: result, imageRevision: model.consolePlan == nil ? model.exportID : nil,
+                                   inspect: source.map(inspect))
                         .id(model.structureID)
                     if model.consolePlan == nil { DataAgentBar(model: model, result: result) }
                     else { DataExportBar(model: model, result: result) }
