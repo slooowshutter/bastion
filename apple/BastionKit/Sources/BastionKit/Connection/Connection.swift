@@ -469,6 +469,7 @@ public actor Connection {
     private var gitHandles: [UInt16: String] = [:]
     private var hostHandle: UInt16?
     private var hostSeq: SeqCursor?
+    private var serverCopy: CheckedServerCopy.Source?
     /// The pieces of the mic that may wait for this actor: 2 seconds of
     /// 100 ms. Older ones are dropped: late speech is worse than a gap, as
     /// for the agent's audio (CONTRACTS-11.md 3.4). The number is the lead's
@@ -1025,6 +1026,30 @@ public actor Connection {
         return report
     }
 
+    /// A single explicit check for this workspace on the current connection.
+    public func readWorkspaceActivity(
+        _ request: RecentWorkspaceActivity.Request, generation: Int, expectedHostID: String
+    ) async throws -> RecentWorkspaceActivity {
+        try Task.checkCancellation()
+        try checkTarget(generation, expectedHostID)
+        guard ChatToolAccess.validID(expectedHostID) else { throw ConnectionError.stopped }
+        let id = BastionID.make()
+        let reply = try await enqueue(.readWorkspaceActivity(request.target), id: id, boundTo: generation)
+        try Task.checkCancellation()
+        try checkTarget(generation, expectedHostID)
+        guard reply.commandID == id, reply.unknownFields.data.isEmpty else { throw Self.otherKind }
+        if case .error(let error) = reply.result {
+            guard error.unknownFields.data.isEmpty, error.code != .unspecified else { throw Self.otherKind }
+            if case .UNRECOGNIZED = error.code { throw Self.otherKind }
+            throw CommandError(code: error.code, message: "This Mac could not verify recent workspace activity.")
+        }
+        guard let activity = try RecentWorkspaceActivity(reply, request: request, hostID: expectedHostID) else {
+            throw Self.otherKind
+        }
+        try Task.checkCancellation()
+        return activity
+    }
+
     /// One on-demand chart for the same Usage period, pairing and connection.
     public func dailyAccountSpend(
         _ request: DailyAccountSpend.Request, generation: Int, expectedHostID: String
@@ -1227,7 +1252,8 @@ public actor Connection {
         let reply = try await enqueue(.readMachineFacts(BNReadMachineFacts()), id: BastionID.make(), boundTo: generation)
         try Task.checkCancellation()
         try checkTarget(generation, expectedHostID)
-        if case .error(let error) = reply.result {
+        guard reply.unknownFields.data.isEmpty else { throw Self.otherKind }
+        if case .error(let error) = reply.result, error.unknownFields.data.isEmpty {
             throw CommandError(code: error.code, message: "This Mac could not report its details.")
         }
         guard case .machineFacts(let report) = reply.result, let facts = MachineFacts(report, engine: welcomeBuild) else {
@@ -1238,10 +1264,13 @@ public actor Connection {
 
     /// A manual load read is for this exact paired machine and cannot follow a reconnect.
     public func machineLoad(generation: Int, expectedHostID: String) async throws -> MachineLoadSeries {
+        try Task.checkCancellation()
         try checkTarget(generation, expectedHostID)
         let reply = try await enqueue(.readMachineLoad(BNReadMachineLoad()), id: BastionID.make(), boundTo: generation)
+        try Task.checkCancellation()
         try checkTarget(generation, expectedHostID)
-        if case .error(let error) = reply.result {
+        guard reply.unknownFields.data.isEmpty else { throw Self.otherKind }
+        if case .error(let error) = reply.result, error.unknownFields.data.isEmpty {
             throw CommandError(code: error.code, message: "This host could not report its load.")
         }
         guard case .machineLoad(let report) = reply.result, let series = MachineLoadSeries(report) else {
@@ -1302,6 +1331,52 @@ public actor Connection {
               let updated = servers.first(where: { $0.name.utf8.elementsEqual(server.name.utf8) }),
               updated.status != "unknown", updated.off == off else { throw Self.otherKind }
         return servers
+    }
+
+    public func reviewServerCopy(
+        _ request: BNCheckAgentServerCopy, generation: Int, expectedHostID: String
+    ) async throws -> CheckedServerCopy.Review {
+        guard request.expectedRevision.isEmpty else { throw Self.otherKind }
+        let (row, visit) = try await serverCopyReply(request, generation: generation, host: expectedHostID)
+        guard row.serverID.isEmpty, BastionID.isValid(row.revision) else { throw Self.otherKind }
+        return CheckedServerCopy.Review(request: request, revision: row.revision, hubName: row.hubName, visit: visit)
+    }
+
+    public func confirmServerCopy(
+        _ review: CheckedServerCopy.Review, generation: Int, expectedHostID: String
+    ) async throws -> String {
+        var request = review.request
+        request.expectedRevision = review.revision
+        let (row, _) = try await serverCopyReply(request, generation: generation, host: expectedHostID, previous: review.visit)
+        guard row.revision == review.revision, row.hubName == review.hubName,
+              BastionID.isValid(row.serverID), row.serverID != row.revision else { throw Self.otherKind }
+        return row.serverID
+    }
+
+    private func serverCopyReply(
+        _ request: BNCheckAgentServerCopy, generation: Int, host: String, previous: UUID? = nil
+    ) async throws -> (BNAgentServerCopy, UUID) {
+        try Task.checkCancellation()
+        try checkTarget(generation, host)
+        if let previous, previous != serverCopy?.visit { throw ConnectionError.stopped }
+        guard BastionID.isValid(host), serverCopy?.accepts(request) == true else {
+            throw CommandError(code: .failedPrecondition, message: "Read this agent’s servers again on the current Mac.")
+        }
+        // Retire the old review before suspending, including on a lost receipt.
+        let visit = UUID()
+        serverCopy?.visit = visit
+        let reply = try await enqueue(.checkAgentServerCopy(request), id: BastionID.make(), boundTo: generation)
+        try Task.checkCancellation()
+        try checkTarget(generation, host)
+        guard serverCopy?.visit == visit else { throw ConnectionError.stopped }
+        guard reply.unknownFields.data.isEmpty else { throw Self.otherKind }
+        if case .error(let error) = reply.result, error.unknownFields.data.isEmpty {
+            throw CommandError(code: error.code, message: "The Mac could not verify the copy. Check the hub before trying again.")
+        }
+        guard case .agentServerCopy(let row) = reply.result, row.unknownFields.data.isEmpty, row.hasTarget,
+              CheckedServerCopy.matches(row.target, request), row.hubName == AgentInventoryReply.copyName(request.name)
+        else { throw Self.otherKind }
+        return (row, visit)
     }
 
     /// The Mac needs all sections of the selected account's home or workspace inventory.
@@ -2618,6 +2693,33 @@ public actor Connection {
         try await answerApproval(requestID, in: chatID, decision: decision, choiceID: choiceID, generation: generation)
     }
 
+    /// The project sheet follows clone steps by ID. Its reviewed destination
+    /// belongs to one live connection, including on protocol 1.
+    public func runRepositoryCommand(
+        _ command: BNCommand.OneOf_Body, id: String, generation: Int, expectedHostID: String
+    ) async throws -> BNCommandResult {
+        try Task.checkCancellation()
+        switch command {
+        case .listRepos, .listFolder, .openProject, .cloneProject, .createProject, .createGitLogin, .updateOrganization:
+            break
+        default:
+            throw CommandError(code: .invalidArgument, message: "Choose a project sheet command.")
+        }
+        guard BastionID.isValid(id), commands[id] == nil else {
+            throw CommandError(code: .invalidArgument, message: "Use a new project command ID.")
+        }
+        try checkLiveTarget(generation, expectedHostID)
+        guard let version = connectionVersion, (Limits.protocolVersionMin...Limits.protocolVersion).contains(version) else {
+            throw ConnectionError.stopped
+        }
+        let reply = try await enqueue(command, id: id, boundTo: generation)
+        try Task.checkCancellation()
+        try checkLiveTarget(generation, expectedHostID)
+        guard connectionVersion == version else { throw ConnectionError.stopped }
+        guard reply.commandID == id else { throw Self.otherKind }
+        return reply
+    }
+
     /// The first-message flow opts out of replay for these commands.
     /// Each step depends on the state confirmed by the preceding one.
     public func runWorkspaceStart(_ command: BNCommand.OneOf_Body, generation: Int) async throws -> BNCommandResult {
@@ -2646,6 +2748,8 @@ public actor Connection {
             throw CommandError(code: .failedPrecondition, message: "Deleting a saved idea requires its current connection.")
         }
         switch command {
+        case .checkAgentServerCopy:
+            throw CommandError(code: .failedPrecondition, message: "Review server copies on the current Mac connection.")
         case .mcpHeaderKeys:
             throw CommandError(code: .failedPrecondition, message: "Header keys require the current Mac connection.")
         case .readRecentTurns:
@@ -2666,6 +2770,8 @@ public actor Connection {
             throw CommandError(code: .failedPrecondition, message: "Review Check on the current Mac connection.")
         case .reopenCurrentTest:
             throw CommandError(code: .failedPrecondition, message: "Reopen requires the current Mac connection.")
+        case .readWorkspaceActivity:
+            throw CommandError(code: .failedPrecondition, message: "Workspace activity requires the current Mac connection.")
         case .readHabitActivity:
             throw CommandError(code: .failedPrecondition, message: "Activity requires the current Mac connection.")
         case .listOwnerMemories, .changeOwnerMemory:
@@ -2681,6 +2787,10 @@ public actor Connection {
     }
 
     private func enqueue(_ command: BNCommand.OneOf_Body, id: String, boundTo expected: Int?) async throws -> BNCommandResult {
+        switch command {
+        case .listAgentInventory, .agentInventoryAction: serverCopy?.visit = UUID()
+        default: break
+        }
         var message = BNClientMessage()
         message.command.commandID = id
         message.command.body = command
@@ -3150,6 +3260,7 @@ public actor Connection {
         writer = nil
         hostHandle = nil
         hostSeq = nil
+        serverCopy = nil
         connectionVersion = nil
         for terminalID in watches.keys.sorted() {
             if watches[terminalID]?.visit != nil {
@@ -3244,6 +3355,7 @@ public actor Connection {
     }
 
     private func subscribeHost() {
+        serverCopy = nil
         guard let handle = takeHandle() else { return }
         hostHandle = handle
         hostSeq = nil
@@ -3661,6 +3773,10 @@ public actor Connection {
                 publishRoundTrip(Int(exactly: (elapsed / .milliseconds(1)).rounded(.down)))
             }
         case .commandResult(let result):
+            if case .workspaceActivity = result.result, !message.unknownFields.data.isEmpty {
+                commands.removeValue(forKey: result.commandID)?.waiter.resume(throwing: Self.otherKind)
+                return
+            }
             commands.removeValue(forKey: result.commandID)?.waiter.resume(returning: result)
         case .resumeCurrent(let current):
             if let terminalID = terminal(for: current.handle) { becameCurrent(terminalID) }
@@ -3673,7 +3789,12 @@ public actor Connection {
             case .host(let host)?:
                 guard UInt32(hostHandle ?? 0) == reset.handle else { return }
                 hostSeq = SeqCursor(seq: host.seq)
-                emit.yield(.host(message))
+                var update = message
+                if connectionVersion != Limits.protocolVersion, host.snapshot.supportsCheckedServerCopy {
+                    update.resumeReset.host.snapshot.supportsCheckedServerCopy = false
+                }
+                serverCopy = CheckedServerCopy.Source(update.resumeReset.host.snapshot)
+                emit.yield(.host(update))
             case .terminal(let terminal)?:
                 guard let terminalID = self.terminal(for: reset.handle) else { return }
                 terminalReset(terminalID, epoch: reset.epoch, terminal)
@@ -3712,6 +3833,7 @@ public actor Connection {
             switch cursor.accept(event.seq) {
             case .applied:
                 hostSeq = cursor
+                serverCopy?.apply(event)
                 emit.yield(.host(message))
             case .duplicate, .wrongEpoch:
                 break

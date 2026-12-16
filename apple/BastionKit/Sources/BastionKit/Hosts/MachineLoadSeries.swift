@@ -62,6 +62,14 @@ public struct MachineLoadSeries: Sendable, Equatable {
         let peakProcessor: BNMachineLoadSample?
         let firstMemory: BNMachineLoadSample?
         let lastMemory: BNMachineLoadSample?
+        let highMemory: BNMachineLoadSample?
+        let lowMemory: BNMachineLoadSample?
+    }
+
+    // Two hosts can return identical readings. Chart selection belongs to one report.
+    let reportID = UUID()
+    public static func == (lhs: Self, rhs: Self) -> Bool {
+        lhs.measuredMs == rhs.measuredMs && lhs.samples == rhs.samples
     }
 
     public let measuredMs: UInt64
@@ -71,10 +79,11 @@ public struct MachineLoadSeries: Sendable, Equatable {
         let span = Period.month.seconds * 1_000
         let tick = Period.hour.bucketSeconds * 1_000
         let now = value.measuredMs
-        guard now > 0, now <= UInt64(Date.distantFuture.timeIntervalSince1970 * 1_000), value.samples.count <= span / tick else { return nil }
+        guard value.unknownFields.data.isEmpty, now > 0, now <= UInt64(Date.distantFuture.timeIntervalSince1970 * 1_000),
+              value.samples.count <= span / tick else { return nil }
         var previous: UInt64?
         for sample in value.samples {
-            guard sample.atMs > 0, sample.atMs <= now, now - sample.atMs < span,
+            guard sample.unknownFields.data.isEmpty, sample.atMs > 0, sample.atMs <= now, now - sample.atMs < span,
                   sample.processes > 0, sample.processorPercent <= 100, sample.memoryPercent <= 100 else { return nil }
             if let previous {
                 guard sample.atMs >= previous + tick else { return nil }
@@ -101,10 +110,14 @@ public struct MachineLoadSeries: Sendable, Equatable {
         var peak: BNMachineLoadSample?
         var firstMemory: BNMachineLoadSample?
         var lastMemory: BNMachineLoadSample?
+        var highMemory: BNMachineLoadSample?
+        var lowMemory: BNMachineLoadSample?
         for sample in reading {
             if sample.hasMemoryPercent {
                 if firstMemory == nil { firstMemory = sample }
                 lastMemory = sample
+                if highMemory.map({ sample.memoryPercent > $0.memoryPercent }) ?? true { highMemory = sample }
+                if lowMemory.map({ sample.memoryPercent < $0.memoryPercent }) ?? true { lowMemory = sample }
             }
             guard sample.hasProcessorPercent else { continue }
             if let peak, peak.processorPercent >= sample.processorPercent { continue }
@@ -122,6 +135,7 @@ public struct MachineLoadSeries: Sendable, Equatable {
         }
         let older = samples.first.map { $0.atMs <= start } ?? false
         return Window(total: total, buckets: buckets, hasEarlier: older && earlier + 1 < Period.month.seconds / period.seconds,
-                      peakProcessor: peak, firstMemory: firstMemory, lastMemory: lastMemory)
+                      peakProcessor: peak, firstMemory: firstMemory, lastMemory: lastMemory,
+                      highMemory: highMemory, lowMemory: lowMemory)
     }
 }

@@ -51,6 +51,16 @@ extension BNAnswerCurrentTest: CustomReflectable {
     public var customMirror: Mirror { Mirror(self, children: ["test": "<redacted>"], displayStyle: .struct) }
 }
 
+extension BNCheckAgentServerCopy: CustomReflectable {
+    public var debugDescription: String { "CheckAgentServerCopy(<redacted>)" }
+    public var customMirror: Mirror { Mirror(self, children: ["target": "<redacted>"], displayStyle: .struct) }
+}
+
+extension BNAgentServerCopy: CustomReflectable {
+    public var debugDescription: String { "AgentServerCopy(<redacted>)" }
+    public var customMirror: Mirror { Mirror(self, children: ["copy": "<redacted>"], displayStyle: .struct) }
+}
+
 extension BNAnswerCurrentChiefItem: CustomReflectable {
     public var debugDescription: String { "AnswerCurrentChiefItem(<redacted>)" }
     public var customMirror: Mirror { Mirror(self, children: ["answer": "<redacted>"], displayStyle: .struct) }
@@ -65,7 +75,7 @@ extension BNCommand {
     fileprivate var containsSecret: Bool {
         switch body {
         case .mcpHeaderKeys?, .setMcpSecret?, .runWorkspaceCommand?, .checkWorkspaceCommand?, .setProjectPrompt?: true
-        case .reopenCurrentTest?, .answerCurrentChiefItem?: true
+        case .reopenCurrentTest?, .answerCurrentChiefItem?, .checkAgentServerCopy?: true
         case .setVaultKey?, .setVoiceKey?, .setVoiceProvider?, .changeVaultPool?: true
         default: false
         }
@@ -88,7 +98,7 @@ extension BNClientMessage {
 extension BNCommandResult {
     fileprivate var containsSecret: Bool {
         switch result {
-        case .mcpHeaderList?, .projectPrompt?, .chiefItem?: true
+        case .mcpHeaderList?, .projectPrompt?, .chiefItem?, .agentServerCopy?: true
         default: false
         }
     }
