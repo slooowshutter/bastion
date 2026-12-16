@@ -873,12 +873,7 @@ final class VaultFeed: ObservableObject {
     }
 
     static func nameMatchesValue(_ name: String, _ value: String) -> Bool {
-        guard !value.isEmpty else { return false }
-        let label = trimmed(name).lowercased()
-        let credential = value.lowercased()
-        // Short keys can be ordinary parts of a label. Use the host's scalar boundary before case folding.
-        return label == credential || (value.unicodeScalars.count >= Limits.vaultMaskMinChars
-            && label.range(of: credential, options: .literal) != nil)
+        BNVaultKey.isExposed(value, in: [name])
     }
 
     // Only the legacy Speech entry sends the part after the first colon as a credential.
