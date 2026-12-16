@@ -9,11 +9,14 @@ struct AgentsCalledTools: View {
     let expanded: Bool
     let restore: String?
     let restored: () -> Void
-    let toggle: () -> Void
-    let open: (AgentToolMap.Tool, Bool) -> Void
+    let acceptsKey: () -> Bool
+    let toggle: (_ restoreFocus: Bool) -> Bool
+    let open: (AgentToolMap.Tool, Bool) -> Bool
     @FocusState private var focus: String?
     @AccessibilityFocusState private var spoken: String?
     @State private var chipWidth = DashboardAgentsMetrics.toolCenter
+
+    static let profile = "dashboard.agents.access.profile"
 
     static func identifier(_ id: Int, chip: Bool) -> String {
         chip ? "dashboard.agents.called.tool.\(id)" : "dashboard.agents.access.tool.\(id)"
@@ -48,7 +51,7 @@ struct AgentsCalledTools: View {
                     .foregroundStyle(look.body)
                     .accessibilityIdentifier("dashboard.agents.access.tool.unmatched")
             }
-            Button(action: toggle) {
+            Button { _ = toggle(false) } label: {
                 HStack(spacing: 6) {
                     Image(systemName: expanded ? "chevron.down" : "chevron.right")
                     Text("Current tool access").fontWeight(.medium)
@@ -60,10 +63,17 @@ struct AgentsCalledTools: View {
             }
             .buttonStyle(.plain)
             .focusable()
-            .onKeyPress(.return) { toggle(); return .handled }
+            .focused($focus, equals: Self.profile)
+            .onKeyPress(keys: [.return, .escape], phases: .down) { event in
+                guard event.modifiers.isEmpty, focus == Self.profile, acceptsKey() else { return .ignored }
+                if event.key == .escape { return collapse() }
+                return toggle(false) ? .handled : .ignored
+            }
             .accessibilityLabel("Current tool access")
             .accessibilityValue(expanded ? "Expanded" : "Collapsed")
-            .accessibilityIdentifier("dashboard.agents.access.profile")
+            .accessibilityFocused($spoken, equals: Self.profile)
+            .accessibilityIdentifier(Self.profile)
+            .id(Self.profile)
             if expanded {
                 LazyVStack(alignment: .leading, spacing: 6) {
                     ForEach(map.rows) { row in button(row, chip: false) }
@@ -78,6 +88,13 @@ struct AgentsCalledTools: View {
         }
     }
 
+    private func collapse() -> KeyPress.Result {
+        guard expanded, toggle(true) else { return .ignored }
+        focus = Self.profile
+        spoken = Self.profile
+        return .handled
+    }
+
     private func activity(_ row: AgentToolMap.Tool) -> String {
         guard let calls = row.calls, let status = row.activity else { return "Loaded calls unknown" }
         if calls.isEmpty { return status }
@@ -90,8 +107,15 @@ struct AgentsCalledTools: View {
         let id = Self.identifier(row.id, chip: chip)
         let label = "\(tool.name), \(tool.source), \(tool.status)"
         let value = activity(row)
-        let act = { if enabled { open(row, chip) } }
-        return Button(action: act) {
+        let act = {
+            guard enabled, open(row, chip) else { return false }
+            // A press can arrive while the disclosure still has keyboard focus.
+            // Release it before the call list replaces this view and takes focus.
+            focus = nil
+            spoken = nil
+            return true
+        }
+        return Button { _ = act() } label: {
             if chip {
                 HStack(spacing: 6) {
                     if row.running > 0 {
@@ -126,7 +150,11 @@ struct AgentsCalledTools: View {
         .disabled(!enabled)
         .focusable(enabled)
         .focused($focus, equals: id)
-        .onKeyPress(.return) { act(); return .handled }
+        .onKeyPress(keys: [.return, .escape], phases: .down) { event in
+            guard event.modifiers.isEmpty, enabled, focus == id, acceptsKey() else { return .ignored }
+            if event.key == .escape { return chip ? .ignored : collapse() }
+            return act() ? .handled : .ignored
+        }
         .help(Text(verbatim: label + " · " + value))
         .accessibilityLabel(Text(verbatim: label))
         .accessibilityValue(Text(verbatim: value))

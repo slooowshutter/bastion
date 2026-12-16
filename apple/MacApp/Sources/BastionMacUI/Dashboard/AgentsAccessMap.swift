@@ -1,3 +1,4 @@
+import AppKit
 import BastionKit
 import SwiftUI
 
@@ -107,11 +108,23 @@ struct AgentsAccessMap: View {
             let focus = restore.map { AgentsCalledTools.identifier($0.row, chip: $0.chip) }
             AgentsCalledTools(map: map, look: model.look, expanded: expanded, restore: focus, restored: {
                 returning = nil
-            }, toggle: {
-                guard visible, opened == nil, opening == nil, model.layout() == layout,
-                      target.current(in: model, link: link) != nil else { return }
+            }, acceptsKey: {
+                guard model.activeAtWorkMenu == nil, let owner = model.owner,
+                      !owner.root.hasSheet, !owner.palette.isOpen, !owner.chief.isOn,
+                      let dashboard = owner.dashboard, dashboard.model === model, !dashboard.view.isHiddenOrHasHiddenAncestor,
+                      let window = dashboard.presentationWindow, dashboard.view.window === window,
+                      window.attachedSheet == nil, !(window.firstResponder is NSTextView) else { return false }
+                return true
+            }, toggle: { [shown = expanded] restoreFocus in
+                guard visible, opened == nil, opening == nil, model.layout() == layout, expanded == shown,
+                      target.current(in: model, link: link) != nil else { return false }
+                let current = source
+                guard current?.id == id, current?.watch == watch else { return false }
+                returning = nil
                 link.pageMoved()
                 expanded.toggle()
+                if restoreFocus { reader.scrollTo(AgentsCalledTools.profile) }
+                return true
             }, open: { row, chip in
                 choose(row, id: id, watch: watch, layout: layout, chip: chip)
             })
@@ -133,7 +146,7 @@ struct AgentsAccessMap: View {
                     return toolMap(source).rows.contains { $0.id == row && $0.access.available && $0.calls != nil }
                 }
             ) { row in
-                choose(row, id: id, watch: watch, layout: layout, chip: false)
+                _ = choose(row, id: id, watch: watch, layout: layout, chip: false)
             }
             .toolMotion(Motion.moves)
             .onAppear { if let restore { reader.scrollTo("\(prefix).\(restore.row)") } }
@@ -141,13 +154,14 @@ struct AgentsAccessMap: View {
     }
 
     private func choose(_ row: AgentToolMap.Tool, id: AgentsToolSource.ID?, watch: ObjectIdentifier?,
-                        layout: PageLayout, chip: Bool) {
+                        layout: PageLayout, chip: Bool) -> Bool {
         guard visible, opened == nil, opening == nil, let id, row.access.available, let calls = row.calls,
               layout == model.layout(), layout != .notion || (chip ? !calls.isEmpty : expanded),
               link.showsTools(id, in: model), source?.watch == watch,
-              target.current(in: model, link: link) != nil else { return }
+              target.current(in: model, link: link) != nil else { return false }
         link.pageMoved()
         returning = nil
         opening = Choice(source: id, watch: watch, row: row.id, layout: layout, chip: chip)
+        return true
     }
 }
