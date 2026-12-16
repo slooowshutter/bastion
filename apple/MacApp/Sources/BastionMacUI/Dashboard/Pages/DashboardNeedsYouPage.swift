@@ -105,6 +105,7 @@ private struct NeedsYouPageBody: View {
         Binding(get: { kind }, set: { next in
             guard next != kind else { return }
             model.needsYou.cancelAdvance()
+            work.reopen.select(next)
             kind = next
         })
     }
@@ -217,7 +218,14 @@ private struct NeedsYouPageBody: View {
                 }
             }
         }
-        .background(NeedsYouCoverWatch(model: model, onRestart: { [weak model] in model?.needsYou.cancelAdvance() }))
+        .background(NeedsYouCoverWatch(model: model, onRestart: { [weak model, weak work] in
+            model?.needsYou.cancelAdvance()
+            work?.reopen.leave()
+        }))
+        .onChange(of: model.needsYou.projectID) { work.reopen.refresh() }
+        .onChange(of: model.needsYou.windowHidden) { work.reopen.refresh() }
+        .onChange(of: model.overviewVisit) { work.reopen.refresh() }
+        .onChange(of: model.now) { work.reopen.refresh() }
         .onChange(of: workPosition(of: front, in: rows), initial: true) { _, position in
             model.needsYou.workPosition = position
         }
@@ -236,8 +244,12 @@ private struct NeedsYouPageBody: View {
         .onChange(of: projects.choices) { _, _ in model.syncNeedsYouProject(projects) }
         .onChange(of: model.layout()) { _, _ in model.followNeedsYouProject(work) }
         .onChange(of: ObjectIdentifier(work), initial: true) { _, _ in model.followNeedsYouProject(work) }
-        .onAppear { work.watch(true) }
+        .onAppear {
+            work.reopen.select(kind)
+            work.watch(true)
+        }
         .onDisappear {
+            work.reopen.leave()
             model.needsYou.position = nil
             model.needsYou.workPosition = nil
             model.needsYou.cancelAdvance()
@@ -418,6 +430,7 @@ private struct NeedsYouList: View {
                         completed(done.filter { $0.expires.map { $0 > now } ?? true })
                     }
                 }
+                NeedsYouReopenSection(model: model, work: work, reopen: work.reopen, kind: kind)
             }
             .onKeyPress(keys: [.upArrow, .downArrow]) { key in
                 guard let id = filter.neighbor(of: focused, key: key.key, modifiers: key.modifiers) else { return .ignored }
