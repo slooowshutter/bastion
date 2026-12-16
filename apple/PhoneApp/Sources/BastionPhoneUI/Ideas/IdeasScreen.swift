@@ -408,7 +408,7 @@ struct IdeasScreen: View {
                 if swiped != nil { swiped = nil }
             }
             .refreshable { await actions.refresh() }
-            .overlay(alignment: .bottom) {
+            .safeAreaInset(edge: .bottom, spacing: 0) {
                 if started != nil {
                     BuildStartedBanner(shown: $started, showAsks: { [$page] in
                         $page.wrappedValue = .asks

@@ -2148,7 +2148,7 @@ private struct PhoneIdeaLive: View {
                             }
                         })
                 }
-                .overlay(alignment: .bottom) {
+                .safeAreaInset(edge: .bottom, spacing: 0) {
                     if started != nil {
                         BuildStartedBanner(shown: $started, showAsks: showAsks)
                             .padding(.horizontal, PhoneTheme.Metric.side)

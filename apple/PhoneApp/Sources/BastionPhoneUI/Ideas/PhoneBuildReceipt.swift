@@ -11,9 +11,8 @@ struct PhoneBuildReceipt {
         let owner: Int
         let version: Int
         let project: String
-        let created: UInt64
+        let destination: BuildReview.Destination
         let agent: String
-        let kind: BNAgentKind
         let item: BuildSource
         let saved: Int64
         let revision: Int64
@@ -49,10 +48,9 @@ struct PhoneBuildReceipt {
         guard let visit = visit(), model.presence.active, let host = model.hosts.first,
               host.id == store.recordID, host.row == nil, !host.catchingUp,
               let source = PhoneAskTarget(model, store: store, receipt: true),
-              BastionID.isValid(projectID), host.work.projects.count(where: { $0.projectID == projectID }) == 1,
-              let project = host.work.projects.first(where: { $0.projectID == projectID }),
-              project.kind == .git, !project.chief, project.createdMs > 0,
-              !agentID.isEmpty, host.work.agents.count(where: { $0.agentID == agentID }) == 1,
+              BastionID.isValid(projectID), !agentID.isEmpty,
+              let destination = BuildReview(host.work, machine: source.machine).destination(project: projectID, agent: agentID),
+              let project = host.work.projects.first(where: { $0.projectID == projectID }), project.createdMs > 0,
               let agent = host.work.agents.first(where: { $0.agentID.utf8.elementsEqual(agentID.utf8) }),
               AgentKinds.of(agent) != nil else { return nil }
 
@@ -74,7 +72,7 @@ struct PhoneBuildReceipt {
             revision = post.seq
         }
         return Target(visit: visit.id, machine: source.machine, owner: store.hostVersion, version: store.buildVersion,
-                      project: projectID, created: project.createdMs, agent: agentID, kind: agent.kind,
+                      project: projectID, destination: destination, agent: agentID,
                       item: item, saved: saved, revision: revision)
     }
 
@@ -88,6 +86,22 @@ struct PhoneBuildReceipt {
         return receipt.matches(ask) ? receipt : nil
     }
 
+    /// A receipt can outlive the original banner. Check its visit, launch
+    /// configuration and source against the current snapshot without a read.
+    func isCurrent(_ receipt: Confirmed, reported: BNAsk? = nil) -> Bool {
+        let expected = receipt.target
+        guard ideas.x.latestBuild == receipt.askID,
+              target(expected.item, expected.project, expected.agent) == expected else { return false }
+        let asks = ideas.x.asks.filter { $0.askID == receipt.askID }
+        guard asks.count == 1, let known = asks.first, receipt.matches(known),
+              known.state == "starting" || known.state == "started" else { return false }
+        // A concurrent Asks refresh may already have learned the destination.
+        guard let reported else { return true }
+        return (known.state != "started" || reported.state == "started")
+            && (known.workspaceID.isEmpty || known.workspaceID == reported.workspaceID)
+            && (known.chatID.isEmpty || known.chatID == reported.chatID)
+    }
+
     func open(_ note: BuildStartedNote, in shown: Binding<BuildStartedNote?>) async {
         guard !note.checking, let receipt = note.receipt, note.askID == receipt.askID,
               shown.wrappedValue == note else { return }
@@ -99,21 +113,12 @@ struct PhoneBuildReceipt {
         shown.wrappedValue = checking
 
         func current(_ reported: BNAsk? = nil) -> Bool {
-            guard !Task.isCancelled, shown.wrappedValue == checking, visit()?.id == expected.visit,
-                  ideas.x.latestBuild == receipt.askID,
-                  target(expected.item, expected.project, expected.agent) == expected else { return false }
-            let asks = ideas.x.asks.filter { $0.askID == receipt.askID }
-            guard asks.count == 1, let known = asks.first, receipt.matches(known),
-                  known.state == "starting" || known.state == "started" else { return false }
-            // A concurrent Asks refresh may already have learned the destination.
-            guard let reported else { return true }
-            return (known.state != "started" || reported.state == "started")
-                && (known.workspaceID.isEmpty || known.workspaceID == reported.workspaceID)
-                && (known.chatID.isEmpty || known.chatID == reported.chatID)
+            !Task.isCancelled && shown.wrappedValue == checking && isCurrent(receipt, reported: reported)
         }
-        func explain(_ message: String) {
+        func explain(_ message: String, stillStarting: Bool = false) {
             guard shown.wrappedValue == checking else { return }
             var result = note
+            if !stillStarting { result.receipt = nil }
             result.message = message
             BuildStartedNote.show(result, in: shown)
         }
@@ -127,7 +132,9 @@ struct PhoneBuildReceipt {
                   asks.count(where: { $0.askID == receipt.askID }) == 1,
                   let ask = asks.first(where: { $0.askID == receipt.askID }),
                   receipt.matches(ask), current(ask) else { return explain(unavailable) }
-            if ask.state == "starting" { return explain("Still starting. Check Asks in a moment.") }
+            if ask.state == "starting" {
+                return explain("Still starting. Tap Open chat again in a moment or check Asks.", stillStarting: true)
+            }
             let rows = PhoneRoot.drawerRows(hosts: model.hosts, facts: model.chatFacts, now: Date())
             guard let choice = before.selection(receipt.askID, rows: rows, model: model, store: ideas.x, reported: asks)
             else { return explain(unavailable) }
