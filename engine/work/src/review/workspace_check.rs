@@ -75,18 +75,21 @@ impl Engine {
             CheckClaim::Stored(bytes) => return replay(command_id, &bytes),
             CheckClaim::Reserved(reservation) => reservation,
         };
-        let result = match self.check_revision(ask).await {
-            Ok(()) => Outcome::Done(pb::Done {}),
-            Err(error) => Outcome::Error(error.to_pb()),
+        let (result, checked) = match self.check_revision(ask).await {
+            Ok(verified) => (Outcome::Done(pb::Done {}), Some(verified)),
+            Err(error) => (Outcome::Error(error.to_pb()), None),
         };
         let bytes = receipt(command_id, result.clone());
         self.store_blocking(move |engine| engine.store(|store| store.finish_check_result(reservation, now_ms(), &bytes)))
             .await
             .map_err(|_| unconfirmed())?;
+        if let Some((ready, head)) = checked {
+            self.inner.activity.checked(&ready, head);
+        }
         Ok(result)
     }
 
-    async fn check_revision(&self, ask: pb::CheckWorkspaceCommand) -> Result<(), EngineError> {
+    async fn check_revision(&self, ask: pb::CheckWorkspaceCommand) -> Result<(Ready, String), EngineError> {
         let run = ask.run.as_ref().ok_or_else(invalid)?;
         if ask.head.len() != ask.base.len() || commits::oid(&ask.head).is_err() || commits::oid(&ask.base).is_err() {
             return Err(invalid());
@@ -110,7 +113,7 @@ impl Engine {
         if self.check_source(&ready, run, &ask).await? != before {
             return Err(changed());
         }
-        Ok(())
+        Ok((ready, ask.head))
     }
 
     async fn check_source(

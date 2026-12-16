@@ -330,6 +330,8 @@ message HostSnapshot {
   bool supports_idea_deletion = 32;
   // CONTRACTS-current-chief.md. Accepts checked owner answers.
   bool supports_checked_chief_answers = 33;
+  // CONTRACTS-agent-copy.md. Review a home-folder HTTP server on this connection.
+  bool supports_checked_server_copy = 34;
   // Part 30 (CONTRACTS-30.md 2.3): Chief's home once made, the held actions
   // and the drafts, the open items, the proposed and the running plans.
   ChiefHome chief = 26;
@@ -786,6 +788,8 @@ message Command {
     ReadResetWindow read_reset_window = 398;
     SetResetWindow set_reset_window = 399;
     AnswerCurrentChiefItem answer_current_chief_item = 400;
+    ReadWorkspaceActivity read_workspace_activity = 401;
+    CheckAgentServerCopy check_agent_server_copy = 402;
   }
 }
 
@@ -991,6 +995,8 @@ message CommandResult {
     ClaudeNewChatMode claude_new_chat_mode = 245;
     ChiefAnswers chief_answers = 246;
     ResetWindow reset_window = 247;
+    WorkspaceActivity workspace_activity = 248;
+    AgentServerCopy agent_server_copy = 249;
   }
 }
 
@@ -5208,6 +5214,26 @@ message ListAgentInventory {
   bool refresh = 5;
 }
 
+// CONTRACTS-agent-copy.md. An empty revision requests a review without a write.
+message CheckAgentServerCopy {
+  string agent = 1;
+  string account = 2;
+  string organization_id = 3;
+  string name = 4;
+  string url_host = 5;
+  string expected_revision = 6;
+  uint64 organization_created_ms = 7;
+  string status = 8;
+}
+
+message AgentServerCopy {
+  CheckAgentServerCopy target = 1;
+  string revision = 2;
+  string hub_name = 3;
+  // Empty in a review. Only a confirmed copy has a new server ID.
+  string server_id = 4;
+}
+
 message AgentServer {
   // As the agent names it.
   string name = 1;
@@ -6814,6 +6840,38 @@ message BranchCommits {
   bool remote_base = 4;
   repeated BranchCommit commits = 5;
   bool cut = 6;
+}
+
+// CONTRACTS-feed-activity.md. Recent observations for one running host.
+message ReadWorkspaceActivity {
+  ReadBranchCommits target = 1;
+  uint64 project_created_ms = 2;
+  string organization_id = 3;
+  bytes origin_sha256 = 4;
+}
+
+enum WorkspaceActivityKind {
+  WORKSPACE_ACTIVITY_KIND_UNSPECIFIED = 0;
+  WORKSPACE_ACTIVITY_KIND_STAGE_CHANGED = 1;
+  WORKSPACE_ACTIVITY_KIND_PUSHED = 2;
+  WORKSPACE_ACTIVITY_KIND_OPENED_REQUEST = 3;
+  WORKSPACE_ACTIVITY_KIND_CHECK_PASSED = 4;
+}
+
+message WorkspaceActivityEntry {
+  string event_id = 1;
+  uint64 at_ms = 2;
+  WorkspaceActivityKind kind = 3;
+  WorkspaceStage previous = 4;
+  WorkspaceStage current = 5;
+  uint32 request_number = 6;
+  string head = 7;
+}
+
+message WorkspaceActivity {
+  ReadWorkspaceActivity target = 1;
+  repeated WorkspaceActivityEntry entries = 2;
+  bool cut = 3;
 }
 
 // CONTRACTS-turn-preview.md. Explicit, read-only view of one recorded turn.

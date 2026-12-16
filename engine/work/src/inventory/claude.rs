@@ -447,7 +447,7 @@ impl Engine {
     }
 
     /// The live session of `target`, started when there is none (9.1).
-    async fn inv_claude_session(&self, target: &Target, state: &Arc<Inventories>) -> Result<(Arc<Slot>, Live), EngineError> {
+    pub(super) async fn inv_claude_session(&self, target: &Target, state: &Arc<Inventories>) -> Result<(Arc<Slot>, Live), EngineError> {
         let key = session_key(target);
         // A slot that ended while this command waited for it is made again.
         for _ in 0..2 {
@@ -494,7 +494,7 @@ impl Engine {
 
     /// `mcp_status` in the session until `done`, as `statuses`. A session
     /// whose process ended is dropped: the next command starts one.
-    async fn inv_claude_statuses(
+    pub(super) async fn inv_claude_statuses(
         &self,
         live: &mut Live,
         done: impl Fn(&[McpStatusRow]) -> bool,
@@ -671,7 +671,7 @@ fn rank(status: &str) -> u8 {
 
 /// The rows of 9.2 from the servers of `mcp_status`: one row for each name
 /// (`row_name`), with every source and every plugin that ships it.
-fn claude_found(rows: &[McpStatusRow], raw: &Value, plugins: &[(PluginRow, PluginParts)]) -> Vec<Found> {
+pub(super) fn claude_found(rows: &[McpStatusRow], raw: &Value, plugins: &[(PluginRow, PluginParts)]) -> Vec<Found> {
     let mut found: Vec<Found> = Vec::new();
     for status in rows {
         let name = row_name(&status.name);

@@ -16,6 +16,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             "bastion.v1.CheckWorkspaceCommand",
             "bastion.v1.AnswerCurrentTest",
             "bastion.v1.AnswerCurrentChiefItem",
+            "bastion.v1.CheckAgentServerCopy",
+            "bastion.v1.AgentServerCopy",
             "bastion.v1.ProjectPrompt",
             "bastion.v1.SetProjectPrompt",
             "bastion.v1.SetVaultKey",

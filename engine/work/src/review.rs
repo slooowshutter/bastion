@@ -20,6 +20,7 @@ use crate::project_file::check_branch_name;
 use crate::pulls::checked_merge;
 use crate::{diff, files, git, pulls, search, shared};
 
+pub(crate) mod activity;
 mod artifacts;
 mod commits;
 mod workspace_check;
@@ -357,6 +358,7 @@ impl Engine {
     pub(crate) async fn push_branch(&self, push: pb::PushBranch) -> Result<Outcome, EngineError> {
         let on = self.github_command(&push.workspace_id)?;
         let pull_request = pulls::push_branch(on.place(self.tools()?), push.force).await?;
+        self.inner.activity.pushed(&on.ready);
         self.pushed(&on.ready.project.project_id, &on.ready.workspace.branch, pull_request.as_ref());
         Ok(match pull_request {
             Some(pull_request) => Outcome::PullRequest(pull_request),
@@ -366,7 +368,10 @@ impl Engine {
 
     pub(crate) async fn create_pull_request(&self, create: pb::CreatePullRequest) -> Result<pb::PullRequest, EngineError> {
         let on = self.github_command(&create.workspace_id)?;
-        let made = pulls::create_pull_request(on.place(self.tools()?), &create.title, &create.body, create.draft).await;
+        let made = pulls::create(on.place(self.tools()?), None, &create.title, &create.body, create.draft, |number| {
+            self.inner.activity.opened(&on.ready, number);
+        })
+        .await;
         // The push of step 2 can have worked when a later step failed.
         self.pushed(&on.ready.project.project_id, &on.ready.workspace.branch, made.as_ref().ok());
         made

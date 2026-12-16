@@ -832,7 +832,7 @@ pub async fn push_branch(place: Place<'_>, force: bool) -> Result<Option<pb::Pul
 ///    on GitHub all the same, and the next round of the `git:` stream shows
 ///    it; an error would make the owner make a second one.
 pub async fn create_pull_request(place: Place<'_>, title: &str, body: &str, draft: bool) -> Result<pb::PullRequest, EngineError> {
-    create(place, None, title, body, draft).await
+    create(place, None, title, body, draft, |_| {}).await
 }
 
 /// `create_pull_request` of one commit (CONTRACTS-30.md 5.2, "What the yes
@@ -846,11 +846,18 @@ pub async fn create_pull_request_at(
     body: &str,
     draft: bool,
 ) -> Result<pb::PullRequest, EngineError> {
-    create(place, Some(commit), title, body, draft).await
+    create(place, Some(commit), title, body, draft, |_| {}).await
 }
 
 /// `create_pull_request`, of `commit` when one is given, else of the branch.
-async fn create(place: Place<'_>, commit: Option<&str>, title: &str, body: &str, draft: bool) -> Result<pb::PullRequest, EngineError> {
+pub(crate) async fn create(
+    place: Place<'_>,
+    commit: Option<&str>,
+    title: &str,
+    body: &str,
+    draft: bool,
+    opened: impl FnOnce(u32),
+) -> Result<pb::PullRequest, EngineError> {
     check_title(title)?;
     check_body(body)?;
 
@@ -929,7 +936,13 @@ async fn create(place: Place<'_>, commit: Option<&str>, title: &str, body: &str,
         }
     };
     match view_pull_request(&json) {
-        Ok(pull_request) => Ok(pull_request),
+        Ok(pull_request) => {
+            // Only the creation response and matching readback together prove a new request.
+            if pull_request.number == number && !pull_request.existed {
+                opened(number);
+            }
+            Ok(pull_request)
+        }
         Err(error) => {
             tracing::warn!(%error, "the answer of the new pull request could not be read");
             Ok(pb::PullRequest::default())

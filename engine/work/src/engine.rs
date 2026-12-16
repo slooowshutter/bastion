@@ -177,6 +177,7 @@ pub(crate) struct Inner {
     pub(crate) data: crate::data::Data,
     /// Part 17: the progress of each workspace and its loop (CONTRACTS-17.md 7.6).
     pub(crate) progress: crate::progress::ProgressWatch,
+    pub(crate) activity: crate::review::activity::Recent,
     /// Part 19: the health of this machine, "Keep this Mac awake" and its
     /// restart (CONTRACTS-8.md section 19, `machine.rs`).
     pub(crate) machine: crate::machine::Machine,
@@ -406,7 +407,7 @@ fn check_branch_prefix(prefix: &str) -> Result<(), EngineError> {
 }
 
 /// True for an origin that is a path of the host: it is never sent (3.2).
-fn is_host_path(origin: &str) -> bool {
+pub(crate) fn is_host_path(origin: &str) -> bool {
     // `file:///Users/...` is a path of the host with a scheme before it.
     if origin.get(..7).is_some_and(|scheme| scheme.eq_ignore_ascii_case("file://")) {
         return true;
@@ -550,6 +551,7 @@ impl Engine {
                 talks: Default::default(),
                 data: Default::default(),
                 progress: Default::default(),
+                activity: Default::default(),
                 machine: Default::default(),
                 voice_agents: Default::default(),
                 voice_agent_lock: Mutex::new(()),
@@ -983,6 +985,7 @@ impl Engine {
             snapshot.supports_workspace_pins = true;
             snapshot.supports_idea_deletion = true;
             snapshot.supports_checked_chief_answers = true;
+            snapshot.supports_checked_server_copy = true;
             None
         });
         Ok(())
@@ -1386,6 +1389,7 @@ impl Engine {
             Body::WriteFile(write) => self.write_file(write).await.map(Outcome::File),
             Body::DiffWorkspace(ask) => self.diff_workspace(ask).await.map(Outcome::Diff),
             Body::ReadBranchCommits(ask) => self.read_branch_commits(ask).await.map(Outcome::BranchCommits),
+            Body::ReadWorkspaceActivity(ask) => self.read_workspace_activity(ask).await.map(Outcome::WorkspaceActivity),
             Body::DiffFile(ask) => self.diff_file(ask).await.map(Outcome::FileDiff),
             Body::PushBranch(push) => self.push_branch(push).await,
             Body::CreatePullRequest(create) => self.create_pull_request(create).await.map(Outcome::PullRequest),
@@ -1538,8 +1542,15 @@ impl Engine {
             // Part 12 (CONTRACTS-12.md 4.2), card E1201: `starts.rs`.
             Body::ListChatStarts(list) => self.list_chat_starts(&list).map(Outcome::ChatStarts),
             // Part 12, wave 2 (CONTRACTS-12.md 9.2, 9.3), card E1202: `inventory.rs`.
-            Body::ListAgentInventory(list) => self.list_agent_inventory(list).await.map(Outcome::AgentInventory),
+            Body::ListAgentInventory(list) => self
+                .list_agent_inventory(list, &caller.device_id)
+                .await
+                .map(Outcome::AgentInventory),
             Body::AgentInventoryAction(action) => self.agent_inventory_action(action).await,
+            Body::CheckAgentServerCopy(request) => self
+                .check_agent_server_copy(request, &caller.device_id)
+                .await
+                .map(Outcome::AgentServerCopy),
             Body::FinishAgentSignIn(finish) => self.finish_agent_sign_in(finish).await.map(Outcome::AgentInventory),
             // Part 12, wave 2 (CONTRACTS-12.md 9.6), card E1203: `approval_modes.rs`.
             Body::ListApprovalModes(_) => self.list_approval_modes().map(Outcome::ApprovalModes),
@@ -2203,6 +2214,8 @@ impl Engine {
                 | Body::ReadProjectMerges(_)
                 | Body::ReadChiefAnswers(_)
                 | Body::AnswerCurrentChiefItem(_)
+                | Body::ReadWorkspaceActivity(_)
+                | Body::CheckAgentServerCopy(_)
                 | Body::ReadProjectPrompt(_)
                 | Body::ReadClaudeNewChatMode(_)
                 | Body::ReadResetWindow(_)

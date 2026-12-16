@@ -14,6 +14,7 @@
 //! "Give to every agent" copies the values inside the engine.
 
 mod claude;
+mod copy_review;
 mod files;
 mod others;
 mod session;
@@ -24,7 +25,7 @@ use std::sync::{Arc, Mutex, Weak};
 use std::time::Instant;
 
 use bastion_agent::claude::inventory::{PluginParts, ServerConfig, url_host_path};
-use bastion_core::limits::{INVENTORY_FRESH, INVENTORY_IDLE, INVENTORY_ITEMS_MAX, MCP_SERVER_NAME_MAX, SECRET_MAX_BYTES};
+use bastion_core::limits::{DEVICES_MAX, INVENTORY_FRESH, INVENTORY_IDLE, INVENTORY_ITEMS_MAX, MCP_SERVER_NAME_MAX, SECRET_MAX_BYTES};
 use bastion_core::{EngineError, Secret};
 use bastion_protocol::ids::new_id;
 use bastion_protocol::pb;
@@ -117,11 +118,12 @@ struct Flow {
 struct Inventories {
     sessions: session::Sessions,
     /// The last inventory of each four keys, and when it was read.
-    kept: Mutex<HashMap<Keys, (Instant, pb::AgentInventory)>>,
+    kept: Mutex<Listings>,
     /// The parts of each plugin (`claude plugin details`), by the config
     /// folder of the account, the plugin ID and its version.
     details: Mutex<HashMap<(PathBuf, String, String), PluginParts>>,
     flows: Mutex<HashMap<String, Flow>>,
+    reviews: Mutex<HashMap<String, copy_review::Ticket>>,
 }
 
 /// The state of this card for each engine. `Inner` has no field for it, and
@@ -131,18 +133,19 @@ static ALL: Mutex<Vec<(Weak<Inner>, Arc<Inventories>)>> = Mutex::new(Vec::new())
 
 impl Engine {
     /// `list_agent_inventory` (9.2).
-    pub(crate) async fn list_agent_inventory(&self, list: pb::ListAgentInventory) -> Result<pb::AgentInventory, EngineError> {
+    pub(crate) async fn list_agent_inventory(&self, list: pb::ListAgentInventory, device: &str) -> Result<pb::AgentInventory, EngineError> {
         let target = self
             .inv_target(&list.agent, &list.account, &list.organization_id, &list.workspace_id)
             .await?;
         let state = self.inv_state();
         if !list.refresh
-            && let Some((read, inventory)) = lock(&state.kept).get(&target.keys)
-            && read.elapsed() < INVENTORY_FRESH
+            && let Some(inventory) = lock(&state.kept).cached(&target.keys, device)
         {
-            return Ok(inventory.clone());
+            return Ok(inventory);
         }
-        self.inv_read(&target, &state).await
+        let inventory = self.inv_fresh(&target, &state).await?;
+        lock(&state.kept).replace(&target.keys, &inventory, Some(device));
+        Ok(inventory)
     }
 
     /// `agent_inventory_action` (9.3): `agent_inventory`, `agent_sign_in` for
@@ -417,6 +420,12 @@ impl Engine {
 
     /// Reads the inventory of `target` now, and keeps it (9.2).
     async fn inv_read(&self, target: &Target, state: &Arc<Inventories>) -> Result<pb::AgentInventory, EngineError> {
+        let inventory = self.inv_fresh(target, state).await?;
+        keep(state, &target.keys, &inventory);
+        Ok(inventory)
+    }
+
+    async fn inv_fresh(&self, target: &Target, state: &Arc<Inventories>) -> Result<pb::AgentInventory, EngineError> {
         let mut inventory = match target.kind {
             Kind::Claude => self.inv_claude_inventory(target, state).await?,
             Kind::Codex => self.inv_codex_inventory(target).await?,
@@ -434,7 +443,6 @@ impl Engine {
         inventory.plugins.truncate(INVENTORY_ITEMS_MAX);
         inventory.skills.truncate(INVENTORY_ITEMS_MAX);
         inventory.hooks.truncate(INVENTORY_ITEMS_MAX);
-        keep(state, &target.keys, &inventory);
         Ok(inventory)
     }
 
@@ -581,12 +589,77 @@ impl Engine {
     }
 }
 
-/// Keeps an inventory for its keys (9.2). One older than `INVENTORY_FRESH`
-/// is never given again: it goes.
+// The latest home listing belongs to its receiving device. Retire its
+// receipt under the same lock that replaces or clears the shared inventory.
+#[derive(Default)]
+struct Listings {
+    rows: HashMap<Keys, (Instant, pb::AgentInventory)>,
+    home: HashMap<String, Receipt>,
+}
+
+struct Receipt {
+    keys: Keys,
+    listed: Instant,
+    generation: String,
+}
+
+impl Listings {
+    fn cached(&mut self, keys: &Keys, device: &str) -> Option<pb::AgentInventory> {
+        let (listed, inventory) = self.rows.get(keys)?;
+        if listed.elapsed() >= INVENTORY_FRESH {
+            return None;
+        }
+        let inventory = inventory.clone();
+        self.returned(keys, *listed, device);
+        Some(inventory)
+    }
+
+    fn replace(&mut self, keys: &Keys, inventory: &pb::AgentInventory, device: Option<&str>) {
+        let listed = Instant::now();
+        self.rows.retain(|_, (read, _)| read.elapsed() < INVENTORY_FRESH);
+        self.home
+            .retain(|_, receipt| receipt.keys != *keys && receipt.listed.elapsed() < INVENTORY_FRESH);
+        self.rows.insert(keys.clone(), (listed, inventory.clone()));
+        if let Some(device) = device {
+            self.returned(keys, listed, device);
+        }
+    }
+
+    fn returned(&mut self, keys: &Keys, listed: Instant, device: &str) {
+        if !keys.workspace_id.is_empty() || device.is_empty() {
+            return;
+        }
+        reserve_device(&mut self.home, device, |receipt| receipt.listed);
+        self.home.insert(
+            device.to_owned(),
+            Receipt {
+                keys: keys.clone(),
+                listed,
+                generation: new_id(),
+            },
+        );
+    }
+
+    fn clear(&mut self) {
+        self.rows.clear();
+        self.home.clear();
+    }
+}
+
+fn reserve_device<T>(records: &mut HashMap<String, T>, device: &str, listed: fn(&T) -> Instant) {
+    records.retain(|key, record| key != device && listed(record).elapsed() < INVENTORY_FRESH);
+    if records.len() >= DEVICES_MAX
+        && let Some((oldest, _)) = records.iter().min_by_key(|(_, record)| listed(record))
+    {
+        let oldest = oldest.clone();
+        records.remove(&oldest);
+    }
+}
+
+/// A list returned by an agent action can replace the cache, but only
+/// list_agent_inventory authorizes a checked copy.
 fn keep(state: &Inventories, keys: &Keys, inventory: &pb::AgentInventory) {
-    let mut kept = lock(&state.kept);
-    kept.retain(|_, (read, _)| read.elapsed() < INVENTORY_FRESH);
-    kept.insert(keys.clone(), (Instant::now(), inventory.clone()));
+    lock(&state.kept).replace(keys, inventory, None);
 }
 
 /// The port of a URL: its own, else that of its scheme.

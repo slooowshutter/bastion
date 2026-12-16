@@ -40,6 +40,18 @@ impl std::fmt::Debug for pb::AnswerCurrentTest {
     }
 }
 
+impl std::fmt::Debug for pb::CheckAgentServerCopy {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("CheckAgentServerCopy(<redacted>)")
+    }
+}
+
+impl std::fmt::Debug for pb::AgentServerCopy {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("AgentServerCopy(<redacted>)")
+    }
+}
+
 impl std::fmt::Debug for pb::AnswerCurrentChiefItem {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.write_str("AnswerCurrentChiefItem(<redacted>)")
