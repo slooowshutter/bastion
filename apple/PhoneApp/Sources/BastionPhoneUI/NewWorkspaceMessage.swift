@@ -19,6 +19,7 @@ struct NewWorkspaceMessage: View {
     @FocusState private var writing: Bool
 
     var body: some View {
+        let selection = start.target
         VStack(spacing: 0) {
             HStack(spacing: N.gap) {
                 if reviewing && start.phase == .editing {
@@ -38,7 +39,7 @@ struct NewWorkspaceMessage: View {
                 Spacer(minLength: 0)
                 if composing {
                     headerAction("Review") {
-                        guard scene == .active, start.canReview else { return }
+                        guard scene == .active, selection == start.target, start.canReview else { return }
                         writing = false
                         reviewing = true
                     }
@@ -48,7 +49,7 @@ struct NewWorkspaceMessage: View {
                 } else if start.phase == .editing {
                     headerAction("Create") {
                         writing = false
-                        guard scene == .active else { return }
+                        guard scene == .active, selection == start.target else { return }
                         start.create()
                     }
                     .foregroundStyle(start.canCreate ? C.accent : C.faint)
@@ -72,11 +73,11 @@ struct NewWorkspaceMessage: View {
                         if composing {
                             if let problem = start.draftProblem { detail(problem, color: C.del) }
                         } else {
-                            if start.target != nil {
+                            if start.target != nil && !start.hidesTarget {
                                 modelMenu
                                 if let notice = start.modelNotice { detail(notice) }
-                                if let problem = start.validation { detail(problem, color: C.del) }
                             }
+                            if let problem = start.validation { detail(problem, color: C.del) }
                             detail("Create makes a new branch on the selected Mac. Keep this sheet open. When setup finishes, the first chat starts and your message is sent once.")
                         }
                     } else {
@@ -95,7 +96,7 @@ struct NewWorkspaceMessage: View {
                             .frame(minHeight: M.tap, alignment: .topLeading)
                             .padding(N.gap)
                             .background(RoundedRectangle(cornerRadius: M.cardRadius).fill(C.sunk))
-                            .disabled(start.target == nil)
+                            .disabled(start.target == nil || start.hidesTarget)
                             .accessibilityLabel("First message")
                             .accessibilityIdentifier("newWorkspace.prompt")
                             .id(target?.id)
@@ -126,7 +127,10 @@ struct NewWorkspaceMessage: View {
         .onChange(of: scene) {
             if scene != .active { start.stop() }
         }
-        .onDisappear { start.stop() }
+        .onDisappear {
+            start.filterProjects(on: nil)
+            start.stop()
+        }
     }
 
     private func headerAction(_ title: String, action: @escaping @MainActor () -> Void) -> some View {
@@ -143,24 +147,64 @@ struct NewWorkspaceMessage: View {
         dismiss()
     }
 
-    private var projectMenu: some View {
+    @ViewBuilder private var projectMenu: some View {
         let projects = start.projects
-        return Menu {
-            ForEach(projects) { project in
-                Button {
+        let macs = start.machines(in: projects)
+        let filter = start.filter
+        let selected = start.target
+        let visible = start.visibleProjects(in: projects)
+        if macs.count > 1 {
+            Menu {
+                Button("All Macs") {
+                    guard scene == .active, filter == start.filter else { return }
                     writing = false
-                    if project != start.target { reviewing = false }
-                    start.select(project)
+                    start.filterProjects(on: nil)
+                }
+                ForEach(macs) { mac in
+                    Button {
+                        guard scene == .active, filter == start.filter else { return }
+                        writing = false
+                        start.filterProjects(on: mac)
+                    } label: {
+                        Text(verbatim: mac.label)
+                    }
+                }
+            } label: {
+                HStack(spacing: N.footGap) {
+                    Text("Runs on").foregroundStyle(C.soft)
+                    Spacer(minLength: 0)
+                    Text(verbatim: filter?.label ?? "All Macs")
+                    Image(systemName: "chevron.down")
+                }
+                .phoneFont(S.buttonSize, .medium)
+                .frame(minHeight: M.tap)
+                .contentShape(Rectangle())
+            }
+            .menuStyle(.button)
+            .buttonStyle(PhonePlainStyle())
+            .accessibilityHint("Filter project choices without changing your selection.")
+            .accessibilityIdentifier("newWorkspace.runsOn")
+        }
+        Menu {
+            ForEach(visible) { project in
+                let title = start.projectTitle(project, in: projects)
+                Button {
+                    guard scene == .active, selected == start.target else { return }
+                    writing = false
+                    start.choose(project, titled: title, on: filter)
+                    if start.target != selected { reviewing = false }
                 } label: {
-                    Text(verbatim: start.projectLabel(project, in: projects))
+                    Text(verbatim: title)
                 }
             }
         } label: {
             HStack(spacing: N.footGap) {
-                if let target = start.target {
+                if let target = selected, projects.contains(target) {
                     PhoneProjectBadge(face: target.choice.face, size: N.iconWidth)
                     PhoneDot(color: target.choice.machine.color, size: M.hostDot)
                     Text(verbatim: start.projectLabel(target, in: projects))
+                } else if let filter {
+                    Text(verbatim: "Choose a project on \(filter.label)")
                 } else {
                     Text(projects.isEmpty ? "No connected projects" : "Choose a project and Mac")
                 }
@@ -173,14 +217,22 @@ struct NewWorkspaceMessage: View {
         }
         .menuStyle(.button)
         .buttonStyle(PhonePlainStyle())
-        .disabled(projects.isEmpty)
+        .disabled(visible.isEmpty)
         .accessibilityIdentifier("newWorkspace.target")
+        .onChange(of: macs) {
+            if let filter, macs.count <= 1 || !macs.contains(filter) {
+                start.filterProjects(on: nil)
+            }
+        }
     }
 
     private var modelMenu: some View {
-        Menu {
+        let target = start.target
+        return Menu {
             ForEach(start.models) { model in
                 Button {
+                    guard scene == .active, start.phase == .editing, start.target == target,
+                          !start.hidesTarget, start.models.contains(model) else { return }
                     start.choice = model
                 } label: {
                     Text(verbatim: "\(model.agentName) · \(model.name)")
