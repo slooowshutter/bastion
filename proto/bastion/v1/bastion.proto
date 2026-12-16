@@ -772,6 +772,7 @@ message Command {
     McpHeaderKeys mcp_header_keys = 387;
     ReadRecentTurns read_recent_turns = 388;
     ReadProjectMerges read_project_merges = 389;
+    RunWorkspaceCommand run_workspace_command = 390;
   }
 }
 
@@ -6829,4 +6830,17 @@ message ProjectMerges {
   ReadProjectMerges target = 1;
   repeated ProjectMerge merges = 2;
   bool cut = 3;
+}
+
+// Protocol 2. A reviewed line in a fresh terminal of the selected workspace.
+// The command stays out of logs and stored command results.
+message RunWorkspaceCommand {
+  ReadBranchCommits target = 1;
+  uint64 project_created_ms = 2;
+  string organization_id = 3;
+  uint64 organization_created_ms = 4;
+  bytes origin_sha256 = 5;
+  uint32 port = 6;
+  string command = 7;
+  string git_login_id = 8;
 }

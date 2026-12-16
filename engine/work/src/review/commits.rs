@@ -27,8 +27,20 @@ fn malformed() -> EngineError {
     failed(ErrorCode::ToolFailed, "Git returned incomplete or invalid branch history.")
 }
 
+pub(super) fn check_target(ask: &pb::ReadBranchCommits) -> Result<(), EngineError> {
+    if !is_valid_id(&ask.workspace_id)
+        || !is_valid_id(&ask.project_id)
+        || ask.workspace_created_ms == 0
+        || check_branch_name(&ask.branch).is_err()
+        || check_branch_name(&ask.base_branch).is_err()
+    {
+        return Err(EngineError::invalid("Choose a workspace and its current branch."));
+    }
+    Ok(())
+}
+
 impl Engine {
-    async fn history_workspace(&self, ask: &pb::ReadBranchCommits) -> Result<Ready, EngineError> {
+    pub(super) async fn history_workspace(&self, ask: &pb::ReadBranchCommits) -> Result<Ready, EngineError> {
         let ask = ask.clone();
         self.store_blocking(move |engine| {
             let ready = engine.ready_git(&ask.workspace_id).map_err(|_| changed())?;
@@ -52,22 +64,19 @@ impl Engine {
         .await
     }
 
-    pub(crate) async fn read_branch_commits(&self, ask: pb::ReadBranchCommits) -> Result<pb::BranchCommits, EngineError> {
-        if !is_valid_id(&ask.workspace_id)
-            || !is_valid_id(&ask.project_id)
-            || ask.workspace_created_ms == 0
-            || check_branch_name(&ask.branch).is_err()
-            || check_branch_name(&ask.base_branch).is_err()
-        {
-            return Err(EngineError::invalid("Choose a workspace and its current branch."));
-        }
-        let ready = self.history_workspace(&ask).await?;
+    pub(super) async fn branch_source(&self, ready: &Ready) -> Result<Source, EngineError> {
         check_folder_access(&ready.folder, &self.inner.options.home).await?;
         check_folder_access(Path::new(&ready.project.main_path), &self.inner.options.home).await?;
         regular(&ready.folder.join(".git")).await?;
         self.look_before_git(&ready.folder, &ready.project).await?;
+        Source::read(self.tools().map_err(|_| unreadable())?, ready).await
+    }
+
+    pub(crate) async fn read_branch_commits(&self, ask: pb::ReadBranchCommits) -> Result<pb::BranchCommits, EngineError> {
+        check_target(&ask)?;
+        let ready = self.history_workspace(&ask).await?;
+        let before = self.branch_source(&ready).await?;
         let tools = self.tools().map_err(|_| unreadable())?;
-        let before = Source::read(tools, &ready).await?;
         let main = Path::new(&ready.project.main_path);
         let common = local(tools, main, &["merge-base", &before.head, &before.base]).await?;
         let empty = oid(line(&common)?)? == before.head;
@@ -170,7 +179,7 @@ fn oid(text: &str) -> Result<&str, EngineError> {
 }
 
 #[derive(PartialEq)]
-struct Source {
+pub(super) struct Source {
     folder: (u64, u64),
     common: (u64, u64),
     admin: (u64, u64),
@@ -251,15 +260,15 @@ impl Source {
     }
 }
 
+pub(super) fn line_control(c: char) -> bool {
+    c.is_control() || matches!(c, '\u{061c}' | '\u{200e}' | '\u{200f}' | '\u{2028}'..='\u{202e}' | '\u{2066}'..='\u{2069}')
+}
+
 fn subject(bytes: &[u8]) -> (String, bool) {
     let Ok(raw) = std::str::from_utf8(bytes) else {
         return (String::new(), true);
     };
-    if raw.is_empty()
-        || raw.chars().any(|c| {
-            c.is_control() || matches!(c, '\u{061c}' | '\u{200e}' | '\u{200f}' | '\u{2028}'..='\u{202e}' | '\u{2066}'..='\u{2069}')
-        })
-    {
+    if raw.is_empty() || raw.chars().any(line_control) {
         return (String::new(), true);
     }
     let mut value = crate::logs::redact::hide(raw);

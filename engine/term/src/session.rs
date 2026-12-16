@@ -78,6 +78,7 @@ enum Command {
     Input {
         epoch: u32,
         bytes: Vec<u8>,
+        first_only: bool,
         reply: oneshot::Sender<Result<(), EngineError>>,
     },
     Resize {
@@ -365,11 +366,22 @@ impl TerminalSession {
     /// current epoch, `TERMINAL_EXITED` when the process ended. In both
     /// cases no byte is written.
     pub async fn input(&self, epoch: u32, bytes: &[u8]) -> Result<(), EngineError> {
+        self.send_input(epoch, bytes, false).await
+    }
+
+    /// The workspace launch must not append to text typed from another
+    /// window after the terminal appeared on the host stream.
+    pub async fn first_input(&self, epoch: u32, bytes: &[u8]) -> Result<(), EngineError> {
+        self.send_input(epoch, bytes, true).await
+    }
+
+    async fn send_input(&self, epoch: u32, bytes: &[u8], first_only: bool) -> Result<(), EngineError> {
         let (reply, answer) = oneshot::channel();
         self.ask(
             Command::Input {
                 epoch,
                 bytes: bytes.to_vec(),
+                first_only,
                 reply,
             },
             answer,
@@ -710,7 +722,12 @@ impl Core {
         let exited = self.status.borrow().state == State::Exited;
         let ended = || EngineError::new(ErrorCode::TerminalExited, "the process of this terminal ended");
         match command {
-            Command::Input { epoch, bytes, reply } => {
+            Command::Input {
+                epoch,
+                bytes,
+                first_only,
+                reply,
+            } => {
                 let current = self.status.borrow().epoch;
                 let result = if epoch != current {
                     Err(EngineError::new(
@@ -719,6 +736,11 @@ impl Core {
                     ))
                 } else if exited {
                     Err(ended())
+                } else if first_only && (self.typed || !self.stop_waiters.is_empty()) {
+                    Err(EngineError::new(
+                        ErrorCode::FailedPrecondition,
+                        "The new terminal is no longer unused.",
+                    ))
                 } else if self.waiting.load(Ordering::Relaxed) + bytes.len() > limits::INPUT_QUEUE_BYTES {
                     Err(EngineError::new(
                         ErrorCode::LimitExceeded,
@@ -931,6 +953,36 @@ mod tests {
 
     use super::*;
     use crate::pty::PtyControl;
+
+    #[tokio::test]
+    async fn e4474_only_one_input_can_be_first() -> Result<(), Box<dyn std::error::Error>> {
+        for already_typed in [false, true] {
+            let dir = tempfile::tempdir()?;
+            let spec = SpawnSpec {
+                argv: vec!["/bin/cat".into()],
+                cwd: dir.path().to_path_buf(),
+                env: Vec::new(),
+                cols: limits::DEFAULT_COLS,
+                rows: limits::DEFAULT_ROWS,
+            };
+            let session = TerminalSession::start(spec, dir.path(), None, SessionOptions::default()).await?;
+            let epoch = session.status().borrow().epoch;
+            let stale = session.first_input(epoch.wrapping_add(1), b"old").await;
+            assert_eq!(stale.err().map(|e| e.code), Some(ErrorCode::StaleEpoch));
+            if already_typed {
+                session.input(epoch, b"draft").await?;
+            }
+            let pair = tokio::join!(session.first_input(epoch, b"a"), session.first_input(epoch, b"b"));
+            let results = [pair.0, pair.1];
+            assert_eq!(results.iter().filter(|r| r.is_ok()).count(), usize::from(!already_typed));
+            for error in results.into_iter().filter_map(Result::err) {
+                assert_eq!(error.code, ErrorCode::FailedPrecondition);
+            }
+            session.input(epoch, b"ordinary input\n").await?;
+            session.stop().await;
+        }
+        Ok(())
+    }
 
     /// A writer task on a real PTY, whose redraw pause ends only when the
     /// test says so. The test plays `Core`: it sets the status, then resizes.

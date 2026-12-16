@@ -1116,6 +1116,7 @@ impl Engine {
         match body {
             // An agent on the host speaks as `cli`.
             _ if cli && rule.app_only => refused("Use the app."),
+            Body::RunWorkspaceCommand(_) if !approver => refused("Run a workspace command from Bastion on a Mac."),
             Body::McpHeaderKeys(_) if !caller.local || !approver => refused("Manage header keys on the Mac that runs this server."),
             Body::CheckedChatAction(_) if self.touches_chief(body)? => refused("Open Chief to manage this chat."),
             Body::AnswerApproval(answer) if cli && answer.request_id.starts_with("hub-") => refused("Use the app."),
@@ -1277,6 +1278,7 @@ impl Engine {
             Body::CreateGitLogin(create) => self.create_git_login(&create.name).await.map(Outcome::GitLogin),
             Body::CheckGitLogin(check) => self.check_login(&check.git_login_id).await.map(Outcome::GitLogin),
             Body::OpenTerminal(open) => self.open_terminal(open, local).await.map(Outcome::Terminal),
+            Body::RunWorkspaceCommand(ask) => self.run_workspace_command(ask).await.map(Outcome::Terminal),
             // Part 3 (CONTRACTS-3.md section 11.1).
             Body::CreateChat(create) => self.create_chat(create).await.map(Outcome::Chat),
             Body::UpdateChat(update) => self.update_chat(update).await.map(Outcome::Chat),

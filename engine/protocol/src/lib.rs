@@ -22,6 +22,12 @@ impl std::fmt::Debug for pb::SetMcpSecret {
     }
 }
 
+impl std::fmt::Debug for pb::RunWorkspaceCommand {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("RunWorkspaceCommand(<redacted>)")
+    }
+}
+
 /// A public row also carries a proposed rename before the host checks its label.
 impl std::fmt::Debug for pb::McpHeaderKey {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {

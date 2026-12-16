@@ -22,6 +22,7 @@ use crate::{diff, files, git, pulls, search, shared};
 
 mod artifacts;
 mod commits;
+mod workspace_run;
 
 /// The cause of a git failure that the app is told (CONTRACTS-17.md 2.2
 /// rule 3): the last line that is not empty of what git printed, with the
