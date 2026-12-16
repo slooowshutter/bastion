@@ -1,5 +1,6 @@
 import Foundation
 import BastionKit
+import os
 
 // Card A1802 (CONTRACTS-18.md 6.3 and 6.4). Build it and Asks. Build it
 // starts work from a post or an idea on the host that holds it: a sheet
@@ -61,6 +62,12 @@ fileprivate struct DashboardRetryTarget: Equatable {
     let appGeneration: Int
     let machine: LiveMachineTarget?
     let generation: Int?
+    weak var dashboard: DashboardModel?
+
+    static func == (lhs: Self, rhs: Self) -> Bool {
+        lhs.owner == rhs.owner && lhs.appGeneration == rhs.appGeneration
+            && lhs.machine == rhs.machine && lhs.generation == rhs.generation
+    }
 }
 
 /// The sheet of Build it as the owner fills it.
@@ -79,6 +86,8 @@ struct DashboardBuildDraft: Equatable {
     var connection: ObjectIdentifier?
     fileprivate var retryTarget: DashboardRetryTarget?
     fileprivate var legacyAgents = false
+
+    var reviewDashboard: DashboardModel? { retryTarget?.dashboard }
 
     mutating func choose(_ project: BNProject) {
         projectID = project.projectID
@@ -270,13 +279,13 @@ final class DashboardAsks: ObservableObject {
         let owner = ObjectIdentifier(dashboard)
         guard let work = commands.liveWork else {
             // In-memory dashboards have no pairing or host listener.
-            return .init(owner: owner, appGeneration: dashboard.appGeneration, machine: nil, generation: nil)
+            return .init(owner: owner, appGeneration: dashboard.appGeneration, machine: nil, generation: nil, dashboard: dashboard)
         }
         guard let app = dashboard.registeredApp(), ObjectIdentifier(app.work) == work,
               let machine = LiveMachineTarget.resolve(host, in: app), !machine.welcome.isEmpty,
               ObjectIdentifier(machine.connection) == commands.connectionID(host),
               let generation = app.dashboardGeneration(host) else { return nil }
-        return .init(owner: owner, appGeneration: dashboard.appGeneration, machine: machine, generation: generation)
+        return .init(owner: owner, appGeneration: dashboard.appGeneration, machine: machine, generation: generation, dashboard: dashboard)
     }
 
     private static func buildProjects(_ work: WorkState) -> [BNProject] {
@@ -313,6 +322,36 @@ final class DashboardAsks: ObservableObject {
               ReviewedProject(project) == destination.project,
               reviewedAgent(agent, launch: destination.launch, legacy: destination.legacy, in: work) else { return nil }
         return project
+    }
+
+    /// A sheet can remain open across a reconnect or a registry edit. Only
+    /// describe the destination Start would still accept on the source Mac.
+    func buildSummary(_ draft: DashboardBuildDraft, hostName: String) -> String? {
+        let host = draft.source.hostID
+        guard draft.retryOf == nil, let dashboard, let commands, commands.isReady(host),
+              commands.connectionID(host) == draft.connection, let target = draft.retryTarget,
+              retryTarget(host, commands: commands) == target,
+              let item = DashboardIdeas.existing(dashboard)?.frontItem, DashboardBuildSource(item) == draft.source,
+              !deleting(draft.source.item), let work = work(on: host),
+              let project = draft.projects.first(where: { $0.projectID.utf8.elementsEqual(draft.projectID.utf8) }),
+              let agent = draft.agents.first(where: { $0.agentID.utf8.elementsEqual(draft.agentID.utf8) }),
+              let launch = AgentKinds.launchFingerprint(agent) else { return nil }
+        let destination: Destination = (ReviewedProject(project), target.machine.map { Data($0.welcome.utf8) },
+                                        launch, draft.legacyAgents)
+        guard reviewedProject(draft.projectID, agent: draft.agentID, destination: destination, in: work) != nil else { return nil }
+        let matches = commands.hosts().filter { $0.chip.name == hostName }
+        let agentName = Self.agentName(agent)
+        guard matches.count == 1, matches.first?.chip.id == host, hostName != host, hostName != target.machine?.welcome,
+              project.name != project.projectID, agentName != agent.agentID,
+              [hostName, project.name, agentName].allSatisfy({
+                  OrganizationAccounts.display($0) == $0 && UUID(uuidString: $0) == nil && !ToolCallText.sensitive($0)
+              }) else { return nil }
+        let source = switch draft.source.item {
+        case .idea: "this idea"
+        case .post: "this post"
+        }
+        let note = draft.note.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? "" : " with your note"
+        return "\(hostName) will create a workspace in \(project.name), save \(source) in .context/ and start \(agentName)\(note)."
     }
 
     func retryDraft(for row: DashboardAskRow) -> DashboardBuildDraft? {
@@ -536,7 +575,10 @@ final class DashboardAsks: ObservableObject {
                 case .success(.asks(let list)):
                     problem = openBuild(receipt, in: list, dashboard: dashboard)
                 case .success: problem = "Unexpected answer. Check Asks."
-                case .failure(let error): problem = PairSheetModel.shown(error.text)
+                case .failure(let error):
+                    Logger(subsystem: "com.marclamy.bastion", category: "ideas")
+                        .error("Build chat check failed: \(error.text, privacy: .private)")
+                    problem = "Couldn’t check the chat. Open Asks."
                 }
                 if opening?.id == id { opening = (receipt, visit, id, false, problem) }
             }
@@ -565,7 +607,7 @@ final class DashboardAsks: ObservableObject {
         let records = list.asks.filter { $0.askID == receipt.askID }
         let unavailable = "The chat isn’t available. Check Asks."
         guard records.count == 1, let ask = records.first, receipt.matches(ask) else { return unavailable }
-        if ask.state == "starting" { return "Still starting. Check Asks in a moment." }
+        if ask.state == "starting" { return "Still starting. Click Open chat again in a moment or check Asks." }
         let row = DashboardAskRow(id: .init(hostID: host, id: ask.askID), ask: ask)
         guard case .workspace(_, _, let chat?) = became(row), let target = dashboard.destination(for: chat),
               target.parent.isEmpty, target.project.projectID == receipt.project,
