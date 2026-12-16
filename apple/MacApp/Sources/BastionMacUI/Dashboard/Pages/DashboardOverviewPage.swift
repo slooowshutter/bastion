@@ -1380,6 +1380,7 @@ private struct Timeline: View {
 struct OverviewLaneMoment: Equatable {
     let date: Date
     let title: String
+    private let failedTurn: DashboardLastTurn?
 
     init?(agent: DashboardAgent, offset: TimeInterval? = nil, result: DashboardLastTurn? = nil, wait: UInt64? = nil) {
         guard agent.status != .running, let activity = agent.changedMs else { return nil }
@@ -1389,18 +1390,41 @@ struct OverviewLaneMoment: Equatable {
            wait >= DashboardState.knownFrom, wait <= activity {
             millis = wait
             title = "Waiting since"
+            failedTurn = nil
         } else if correction != nil, let result, result == agent.lastTurn, !result.setAside,
                   result.outcome.completedMs >= DashboardState.knownFrom, result.outcome.completedMs <= activity,
                   (agent.status == .done && result.outcome.status == .completed) ||
                   (agent.status == .failed && result.outcome.status == .failed) {
             millis = result.outcome.completedMs
             title = agent.status == .done ? "Finished at" : "Failed at"
+            failedTurn = agent.status == .failed ? result : nil
         } else {
             millis = activity
             title = "Last change"
+            failedTurn = nil
         }
         let seconds = Double(millis) / 1000
         date = Date(timeIntervalSince1970: seconds - (correction ?? 0))
+    }
+
+    /// A queued start can occupy the inbox row for a previously failed turn.
+    @MainActor private func marksFailure(_ agent: DashboardAgent, in model: DashboardModel) -> Bool {
+        guard let failedTurn, failedTurn == agent.lastTurn, agent.parentID == nil,
+              model.overviewMoments[agent.id] == self, model.inboxStarts[agent.chatKey] == nil else { return false }
+        return model.inbox.filter { $0.chatKey == agent.chatKey } == [agent]
+    }
+
+    @MainActor func failure(for agent: DashboardAgent, in model: DashboardModel) -> OverviewFailure? {
+        marksFailure(agent, in: model) ? OverviewFailure(agent, in: model) : nil
+    }
+
+    @MainActor func canReveal(_ failure: OverviewFailure, for agent: DashboardAgent, in model: DashboardModel,
+                              lane: CGFloat, visible: Bool) -> Bool {
+        guard visible, marksFailure(agent, in: model), position(in: model, lane: lane) != nil,
+              model.shownLeads.contains(agent),
+              let board = model.owner?.dashboard, board.view.window === board.presentationWindow,
+              failure.current(agent, in: model) else { return false }
+        return Self.readings([agent], in: model)[agent.id] == self
     }
 
     @MainActor func position(in model: DashboardModel, lane: CGFloat) -> (x: CGFloat, label: String, atEnd: Bool)? {
@@ -1503,6 +1527,13 @@ private struct LaneRow: View {
                         if !model.isFixture, let item = model.inboxApproval(for: agent),
                            let follow = item.follow, let key = item.frontKey, !model.needsYouAnswer(key).sending {
                             review(follow, label: mark.label)
+                        } else if let moment, let failure = moment.failure(for: agent, in: model) {
+                            reviewButton(mark.label, failure: true) {
+                                guard moment.canReveal(failure, for: agent, in: model, lane: lane, visible: visible) else { return }
+                                reviews.failure = failure
+                                reviews.revealFailure = failure.key
+                            }
+                            .focusable()
                         } else {
                             HStack(spacing: 6) {
                                 if agent.status == .running { DashboardGlyph(icon: .spinner, size: 12, color: tone.text, line: 1.5) }
@@ -1555,17 +1586,21 @@ private struct LaneRow: View {
 
     private func review(_ follow: NeedsYouFollow, label: String) -> some View {
         let keys = OverviewLeadKeys(agent, in: model)
-        let look = model.look
-        return Button {
+        return reviewButton(label, failure: false) {
             guard mark() != nil, moment == (model.overviewMoments[agent.id] ?? OverviewLaneMoment(agent: agent)),
                   keys.canReview(follow, visible: visible) else { return }
             reviews.expanded.insert(follow.visit)
             reviews.reveal = follow.visit
-        } label: {
+        }
+    }
+
+    private func reviewButton(_ label: String, failure: Bool, action: @escaping () -> Void) -> some View {
+        let look = model.look
+        return Button(action: action) {
             ViewThatFits(in: .horizontal) {
                 Text("Review · \(label)").fixedSize()
                 Text("Review").fixedSize()
-                Image(systemName: "hand.raised")
+                Image(systemName: failure ? "exclamationmark.triangle" : "hand.raised")
             }
             .font(look.ui(12.5, .medium)).monospacedDigit()
             .foregroundStyle(look.tone(agent.status).text)
@@ -1574,9 +1609,9 @@ private struct LaneRow: View {
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
-        .accessibilityIdentifier("overview.review." + agent.id)
-        .accessibilityLabel("Review request from \(agent.name) · \(label)")
-        .help("Review request in Needs you · \(label)")
+        .accessibilityIdentifier((failure ? "overview.failure." : "overview.review.") + agent.id)
+        .accessibilityLabel(failure ? "Review failure in \(agent.name) · \(label)" : "Review request from \(agent.name) · \(label)")
+        .help(failure ? "Review failure in Needs you · \(label)" : "Review request in Needs you · \(label)")
         .onAppear { visible = true }
         .onDisappear { visible = false }
     }
