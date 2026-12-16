@@ -8,6 +8,8 @@ struct DataResultProfile: Sendable {
 
     let loaded: Int
     let partial: Bool
+    let generation: Int?
+    private(set) var canChart = false
     private(set) var nulls = 0
     private(set) var missing = 0
     private(set) var masked = 0
@@ -22,34 +24,60 @@ struct DataResultProfile: Sendable {
             && !(result.columns.count == 1 && result.columns.first?.name.uppercased() == "QUERY PLAN")
     }
 
-    init(_ result: BNDataResult, column: Int) throws {
-        guard Self.eligible(result), result.columns.indices.contains(column),
+    static func check(_ result: BNDataResult, column: Int) throws {
+        guard eligible(result), result.columns.indices.contains(column),
               try result.serializedData().count <= Limits.dataResultBytes else { throw Failure.invalid }
+    }
+
+    // Profiles and charts must omit exactly the same private and incomplete values.
+    struct Column {
+        enum Reading { case value(BNDataCell), missing, null, cut, masked }
+        let index: Int
+        let count: Int
+        let hidden: Bool
+        let type: String
+
+        init(_ result: BNDataResult, at index: Int) {
+            self.index = index
+            count = result.columns.count
+            let field = result.columns[index]
+            hidden = DataExport.isPrivate(field) || ToolCallText.sensitive(field.name)
+            type = field.type
+        }
+
+        func reading(_ row: BNDataRow) -> Reading {
+            guard row.cells.indices.contains(index), row.cells.count <= count else { return .missing }
+            let cell = row.cells[index]
+            if cell.cut { return .cut }
+            guard cell.bytes == cell.text.utf8.count, cell.bytes <= Limits.dataCellMaxBytes,
+                  !cell.isNull || cell.bytes == 0 else { return .missing }
+            if cell.isNull { return .null }
+            if hidden || ToolCallText.sensitive(cell.text)
+                || cell.text.contains(/(?i)\[(?:hidden|redacted|masked|omitted)\]|•••|\*\*\*/)
+                || cell.text.wholeMatch(of: /(?i)\s*(?:hidden|redacted|masked|omitted)\s*/) != nil {
+                return .masked
+            }
+            return .value(cell)
+        }
+    }
+
+    init(_ result: BNDataResult, column: Int, generation: Int? = nil) throws {
+        try Self.check(result, column: column)
+        self.generation = generation
         loaded = result.rows.count
         partial = result.more
-        let field = result.columns[column]
-        let hidden = DataExport.isPrivate(field) || ToolCallText.sensitive(field.name)
+        let field = Column(result, at: column)
         var counts: [Data: Int] = [:]
         for row in result.rows {
             try Task.checkCancellation()
-            guard row.cells.indices.contains(column), row.cells.count <= result.columns.count else {
-                missing += 1
-                continue
-            }
-            let cell = row.cells[column]
-            if cell.cut {
-                cut += 1
-            } else if cell.bytes != cell.text.utf8.count || cell.bytes > Limits.dataCellMaxBytes
-                        || (cell.isNull && cell.bytes != 0) {
-                missing += 1
-            } else if cell.isNull {
-                nulls += 1
-            } else if hidden || ToolCallText.sensitive(cell.text)
-                        || cell.text.contains(/(?i)\[(?:hidden|redacted|masked|omitted)\]|•••|\*\*\*/)
-                        || cell.text.wholeMatch(of: /(?i)\s*(?:hidden|redacted|masked|omitted)\s*/) != nil {
-                masked += 1
-            } else {
+            switch field.reading(row) {
+            case .missing: missing += 1
+            case .cut: cut += 1
+            case .null: nulls += 1
+            case .masked: masked += 1
+            case .value(let cell):
                 counts[Data(cell.text.utf8), default: 0] += 1
+                if !canChart { canChart = field.number(cell) != nil }
             }
         }
         distinct = counts.count
@@ -85,17 +113,35 @@ struct DataResultProfile: Sendable {
         let column: Int
 
         @MainActor func read(_ model: DataModel, current: () -> Bool) async throws -> DataResultProfile {
+            try await inspect(model, current: current, expected: nil) { result, generation in
+                try DataResultProfile(result, column: column, generation: generation)
+            }
+        }
+
+        @MainActor func chart(_ model: DataModel, generation: Int, mode: DataResultChart.Mode,
+                              current: () -> Bool) async throws -> DataResultChart {
+            try await inspect(model, current: current, expected: generation) { result, _ in
+                try DataResultChart(result, column: column, mode: mode)
+            }
+        }
+
+        @MainActor private func inspect<Reading: Sendable>(
+            _ model: DataModel, current: () -> Bool, expected: Int?,
+            build: @escaping @Sendable (BNDataResult, Int) throws -> Reading
+        ) async throws -> Reading {
             @MainActor func valid() -> Bool { current() && source == Source(model, visit: source.visit) }
             guard valid(), let connection = model.explainConnection(),
                   let generation = await connection.chatActionGeneration,
+                  expected == nil || expected == generation,
                   await connection.connectionVersion == Limits.protocolVersion, valid(),
                   connection === model.explainConnection(), let answer = model.console else { throw Failure.changed }
             try Task.checkCancellation()
-            let worker = Task.detached { try DataResultProfile(answer, column: column) }
-            let profile = try await withTaskCancellationHandler { try await worker.value } onCancel: { worker.cancel() }
+            let worker = Task.detached { try build(answer, generation) }
+            let reading = try await withTaskCancellationHandler { try await worker.value } onCancel: { worker.cancel() }
             guard await connection.chatActionGeneration == generation, connection === model.explainConnection(), valid()
             else { throw Failure.changed }
-            return profile
+            try Task.checkCancellation()
+            return reading
         }
     }
 }
@@ -107,21 +153,14 @@ struct DataResultProfileBar: View {
     let close: () -> Void
     @State private var profile: DataResultProfile?
     @State private var message: String?
+    @State private var plotting = false
 
     var body: some View {
-        HStack(spacing: 8) {
-            Button(action: close) { Image(systemName: "xmark.circle") }
-                .accessibilityLabel("Close column profile")
-                .accessibilityIdentifier("data.profile.close")
-            Text("Column \(request.column + 1)").font(DataLook.ui(12, .medium))
-            ScrollView(.horizontal) {
-                if let profile {
-                    facts(profile)
-                } else if let message {
-                    Text(verbatim: message).foregroundStyle(DataLook.amber)
-                } else {
-                    Text("Checking loaded rows…")
-                }
+        VStack(alignment: .leading, spacing: 4) {
+            header
+            if plotting, let generation = profile?.generation {
+                DataResultChartView(model: model, request: request, generation: generation,
+                                    current: { plotting && current() }, close: close)
             }
         }
         .font(DataLook.ui(12)).monospacedDigit()
@@ -138,6 +177,31 @@ struct DataResultProfileBar: View {
                 close()
             } catch {
                 message = "The loaded result is incomplete or too large to profile."
+            }
+        }
+    }
+
+    private var header: some View {
+        HStack(spacing: 8) {
+            Button(action: close) { Image(systemName: "xmark.circle") }
+                .accessibilityLabel("Close column profile")
+                .accessibilityIdentifier("data.profile.close")
+            Text("Column \(request.column + 1)").font(DataLook.ui(12, .medium))
+            if profile?.canChart == true {
+                Button(plotting ? "Hide chart" : "Chart") {
+                    if current() { plotting.toggle() }
+                }
+                .help("Plot the loaded rows locally and check for other numeric columns.")
+                .accessibilityIdentifier("data.profile.chart")
+            }
+            ScrollView(.horizontal) {
+                if let profile {
+                    facts(profile)
+                } else if let message {
+                    Text(verbatim: message).foregroundStyle(DataLook.amber)
+                } else {
+                    Text("Checking loaded rows…")
+                }
             }
         }
     }
