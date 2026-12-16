@@ -194,16 +194,25 @@ final class DashboardHub {
     }
 
     func setupServers(_ item: HomeProjectSummary, visit: UUID) -> (@MainActor () -> Void)? {
-        guard servers.isEmpty, let target = access(item, visit: visit),
+        serverSettings(item, visit: visit, empty: true)
+    }
+
+    func addAnotherServer(_ item: HomeProjectSummary, visit: UUID) -> (@MainActor () -> Void)? {
+        serverSettings(item, visit: visit, empty: false)
+    }
+
+    private func serverSettings(_ item: HomeProjectSummary, visit: UUID, empty: Bool) -> (@MainActor () -> Void)? {
+        guard servers.isEmpty == empty, let target = access(item, visit: visit),
               let owner, let work = NeedsYouWork.of(owner),
               let window = owner.owner?.dashboard?.presentationWindow else { return nil }
+        // The version changes with every inventory update. Access also checks the live report before refresh.
         return { [weak self, weak owner, weak work, weak window, version] in
             guard let self, self.version == version, self.canReviewProjectTools,
                   let owner, self.owner === owner, let work, NeedsYouWork.of(owner) === work,
                   let board = owner.owner?.dashboard, board.model === owner, board.canOpenWindow,
                   let window, board.presentationWindow === window,
                   !board.view.visibleRect.isEmpty, !PageCover.isCovered(board.view, in: board.view.visibleRect),
-                  self.servers.isEmpty, self.access(item, visit: visit) == target,
+                  self.servers.isEmpty == empty, self.access(item, visit: visit) == target,
                   self.app?.chat.part5.openAgentsPage != nil else { return }
             self.source?.openServers(item.id.hostID)
         }
