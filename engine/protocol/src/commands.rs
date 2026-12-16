@@ -127,6 +127,8 @@ impl Body {
             Body::SetClaudeNewChatMode(_) => v2("set_claude_new_chat_mode").stored().app_only(),
             Body::SetAccountChange(_) => v2("set_account_change").stored().app_only(),
             Body::SetResetDefault(_) => v2("set_reset_default").stored().app_only(),
+            Body::ReadResetWindow(_) => v2("read_reset_window").app_only(),
+            Body::SetResetWindow(_) => v2("set_reset_window").stored().app_only(),
             Body::ListHabits(_) => v2("list_habits").app_only(),
             Body::ReadHabitActivity(_) => v2("read_habit_activity").app_only(),
             Body::ChangeHabit(_) => v2("change_habit").stored().app_only(),

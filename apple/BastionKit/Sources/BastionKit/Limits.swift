@@ -12,6 +12,9 @@ public enum Limits {
 
     /// Rows per usage report, CONTRACTS-6 §14.
     public static let usageRowsMax = 5_000
+    /// Optional longest waits before reset grace (CONTRACTS-reset-window).
+    public static let resetShortWait: TimeInterval = 5 * 3_600
+    public static let resetDayWait: TimeInterval = 24 * 3_600
     /// Encoded report budget shared with local commit history, CONTRACTS-6 §14.
     public static let usageReportBytes = 786_432
     /// Local workspace warning choices in percent (USAGE_WARN_PERCENTS).

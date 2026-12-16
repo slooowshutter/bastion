@@ -44,6 +44,7 @@ mod project_prompt;
 mod read;
 mod recent_tools;
 mod recent_turns;
+mod reset_window;
 mod run_agent;
 mod start;
 // Part 12 (CONTRACTS-12.md sections 2, 3 and 5): the steps of a start of a
@@ -384,6 +385,10 @@ pub(crate) struct State {
     /// engine continues the chat that waits at a limit. 0: it waits for
     /// the owner.
     continues_at: u64,
+    /// The first stored limit wait of the turn, retained across later notes.
+    wait_since: Option<u64>,
+    /// The selected reset before grace, or why no timer should fire.
+    reset_plan: reset_window::Plan,
     /// The wait that a timer of 9.4 belongs to: each wait gets the next
     /// number, so the timer of an older wait does nothing.
     wait_no: u64,
@@ -1204,6 +1209,7 @@ impl State {
             turn_started_ms: self.running_turn().map(|turn| turn.started_ms).filter(|ms| *ms > 0),
             last_turn: self.last_turn,
             failure_set_aside: self.settable_failure().map(|_| self.failure_set_aside),
+            reset_too_far: (self.session == pb::SessionState::LimitWait && self.reset_plan == reset_window::Plan::Held).then_some(true),
         }
     }
 
@@ -1228,6 +1234,9 @@ impl State {
         // Clients built before Chat.last_turn may omit the display field.
         if expected.last_turn.is_none() {
             current.last_turn = None;
+        }
+        if expected.reset_too_far.is_none() {
+            current.reset_too_far = None;
         }
         if expected.failure_set_aside.is_none() {
             current.failure_set_aside = None;
@@ -1624,6 +1633,7 @@ impl Engine {
             st.row.last_seq += 1;
             event.seq = st.row.last_seq;
             observe_outcome(&mut st.last_turn, &event, event.seq);
+            reset_window::observe(&mut st.wait_since, &event);
             if matches!(event.body, Some(EventBody::TurnStarted(_) | EventBody::TurnCompleted(_))) {
                 st.failure_set_aside = false;
             }
@@ -1669,6 +1679,7 @@ impl Engine {
                 }
                 Some(EventBody::ApprovalResolved(resolved)) => st.pending.retain(|pending| pending.request_id != resolved.request_id),
                 Some(EventBody::TurnStarted(_)) if st.turn.is_none() => {
+                    st.cancel_reset();
                     st.start_prompt = None;
                     st.turn = Some(Turn {
                         turn_id: event.turn_id.clone(),
@@ -3730,24 +3741,6 @@ impl Engine {
         Ok(st.chat())
     }
 
-    /// CONTRACTS-6.md 9.4. Turning the switch on also arms a wait that
-    /// stopped by itself after a failed start.
-    fn set_reset_choice(&self, chat: &Chat, st: &mut State, on: bool) -> Result<(), EngineError> {
-        let value = if on { "on" } else { "off" };
-        self.store(|s| s.set_chat_continue_at_reset(&chat.chat_id, value))?;
-        st.continue_choice = value.to_string();
-        st.wait_no += 1;
-        st.continues_at = 0;
-        if on {
-            st.at_reset = AtReset::No;
-            let busy = st.turn.is_some() || st.again.is_some() || st.again_accepted();
-            if st.limit_wait().is_some() && !busy {
-                self.arm_reset(chat, st);
-            }
-        }
-        Ok(())
-    }
-
     /// Section 7.2: the blocks of a prompt.
     fn check_blocks(&self, workspace_id: &str, blocks: &[pb::PromptBlock]) -> Result<(), EngineError> {
         if blocks.is_empty() || blocks.len() > PROMPT_BLOCKS_MAX {
@@ -4363,8 +4356,7 @@ impl Engine {
         // reset, also when the engine was continuing it; his retry does.
         if st.limit_wait().is_some() || st.at_reset == AtReset::Continued {
             st.at_reset = AtReset::Stopped;
-            st.wait_no += 1;
-            st.continues_at = 0;
+            st.cancel_reset();
         }
         self.park_again(chat, st);
         st.acp.kill_side()
@@ -4398,6 +4390,7 @@ impl Engine {
         // again, as the automatic change of account starts it
         // (CONTRACTS-6.md 9.2), under the account that the chat has now.
         if st.limit_wait().is_some() && st.turn.is_none() && st.again.is_none() && !st.again_accepted() {
+            st.cancel_reset();
             st.again = Some(self.again_of(chat, st));
             self.probe_limits(&st.row.agent, &st.row.account, "turn_start", &chat.chat_id, "");
         }
@@ -4624,6 +4617,8 @@ impl Engine {
         let resets_at_ms = accounts::earliest_reset(&self.fresh_limits(st.decoder.kind(), &st.row.account));
         if let Err(error) = self.record(chat, st, Source::Engine, &notes::limit_wait(resets_at_ms)) {
             tracing::error!(%error, chat = %chat.chat_id, "the note of a wait at a limit could not be written");
+            st.cancel_reset();
+            return;
         }
         self.arm_reset(chat, st);
     }
@@ -4639,75 +4634,35 @@ impl Engine {
     /// a reset and the limit came back with no turn done in between, which
     /// says so in the chat.
     fn arm_reset(&self, chat: &Chat, st: &mut State) {
-        st.wait_no += 1;
-        st.continues_at = 0;
         match st.at_reset {
             AtReset::Continued => {
+                st.cancel_reset();
                 st.at_reset = AtReset::Stopped;
                 let text = "The chat did not go on after the reset, so it waits for you. Continue by hand.";
                 self.notice(chat, st, pb::NoticeLevel::Warning, text);
-                return;
             }
-            AtReset::Stopped => return,
-            AtReset::No => {}
+            AtReset::Stopped => st.cancel_reset(),
+            AtReset::No => self.schedule_reset(chat, st),
         }
-        if !self.continues_at_reset(&chat.workspace_id, st) {
-            return;
-        }
-        let kind = st.decoder.kind();
-        let now = now_ms();
-        let listed = self.reset_accounts(chat, st);
-        let ahead = listed
-            .iter()
-            .map(|account| accounts::ready_at(&self.fresh_limits(kind, account)))
-            .filter(|at| *at > now)
-            .min();
-        // No reset ahead, but the wait's own reset passed (the engine was
-        // down at that moment): its full sample no longer counts, so the
-        // chat goes on now, once.
-        let passed = st.limit_wait().filter(|at| *at != 0 && *at <= now);
-        // Neither, but an account of the list has room and the chat hit no
-        // limit on it: there is nothing to wait for. A start on it failed
-        // (it did not answer in time), or the samples of its limit went
-        // stale. With no such rule the chat waited for days.
-        let room = || {
-            listed
-                .iter()
-                .any(|account| !st.limited.contains(account) && self.can_take(kind, account))
-                .then_some(now)
-        };
-        let Some(reset) = ahead.or(passed).or_else(room) else {
-            return;
-        };
-        let grace = u64::try_from(self.agent_waits().reset_grace.as_millis()).unwrap_or(u64::MAX);
-        st.continues_at = reset.saturating_add(grace).max(now);
-        let (engine, chat_id, wait_no) = (self.clone(), chat.chat_id.clone(), st.wait_no);
-        tokio::spawn(async move { engine.continue_at_reset(chat_id, wait_no).await });
-    }
-
-    /// The accounts that a chat at a limit may go on with (9.4): every
-    /// account of its kind in the order with the automatic change and an
-    /// account that the owner did not choose, else none; and always its own.
-    fn reset_accounts(&self, chat: &Chat, st: &State) -> Vec<String> {
-        let mut accounts = match self.kind_accounts_of(&chat.workspace_id, st.decoder.kind()) {
-            Ok((accounts, true)) if !st.owner_account => accounts,
-            _ => Vec::new(),
-        };
-        if !accounts.contains(&st.row.account) {
-            accounts.push(st.row.account.clone());
-        }
-        accounts
     }
 
     /// Arms 9.4 for every chat that waits at a limit, at the start of the
     /// engine. A reset that passed while the engine was down continues the
     /// chat now, once.
     pub(crate) async fn arm_waits_at_start(&self) {
-        for chat in self.all_chats() {
-            let mut st = chat.state.lock().await;
-            if st.limit_wait().is_some() {
-                self.arm_reset(&chat, &mut st);
-            }
+        if let Err(error) = self
+            .store_blocking(|engine| {
+                for chat in engine.all_chats() {
+                    let mut st = chat.state.blocking_lock();
+                    if st.limit_wait().is_some() {
+                        engine.arm_reset(&chat, &mut st);
+                    }
+                }
+                Ok(())
+            })
+            .await
+        {
+            tracing::error!(%error, "could not check waiting chats at startup");
         }
     }
 
@@ -4745,33 +4700,44 @@ impl Engine {
         let Ok(chat) = self.chat(&chat_id) else { return };
         let mut st = chat.state.lock().await;
         let busy = st.turn.is_some() || st.again.is_some() || st.again_accepted();
-        if st.wait_no != wait_no || st.limit_wait().is_none() || busy {
+        if st.wait_no != wait_no || st.limit_wait().is_none() || busy || self.chats_stopping() {
             return;
         }
-        let archived = self
-            .workspace(&chat.workspace_id)
-            .and_then(|workspace| self.not_archived(&workspace));
-        if archived.is_err() || !self.continues_at_reset(&chat.workspace_id, &st) {
-            st.continues_at = 0;
-            self.publish_chat(&mut st);
+        if chat.stops.load(Ordering::SeqCst) != st.stops_seen || st.at_reset != AtReset::No {
             return;
         }
-        // Every account that reset can be tried again. The first of the
-        // order with room takes the chat; none: a newer sample says that
-        // the limit is still there, and the chat waits for its new reset.
-        st.limited.clear();
-        let kind = st.decoder.kind();
-        let Some(to) = self
-            .reset_accounts(&chat, &st)
-            .into_iter()
-            .find(|account| self.can_take(kind, account))
-        else {
-            self.wait_at_limit(&chat, &mut st);
-            self.publish_chat(&mut st);
-            return;
+        use reset_window::Delivery;
+        let delivery = self.reset_delivery(&chat, &mut st).await;
+        st.cancel_reset();
+        let to = match delivery {
+            Ok(Delivery::Cancel) => {
+                self.publish_chat(&mut st);
+                return;
+            }
+            Ok(Delivery::Held) => {
+                st.reset_plan = reset_window::Plan::Held;
+                self.publish_chat(&mut st);
+                return;
+            }
+            Err(error) => {
+                tracing::error!(%error, "could not check the automatic restart before delivery");
+                self.publish_chat(&mut st);
+                return;
+            }
+            Ok(Delivery::StillFull) => {
+                st.limited.clear();
+                self.wait_at_limit(&chat, &mut st);
+                self.publish_chat(&mut st);
+                return;
+            }
+            Ok(Delivery::Resume(to)) => to,
         };
+        if self.chats_stopping() || chat.stops.load(Ordering::SeqCst) != st.stops_seen {
+            self.publish_chat(&mut st);
+            return;
+        }
+        st.limited.clear();
         st.at_reset = AtReset::Continued;
-        st.continues_at = 0;
         self.notice(
             &chat,
             &mut st,
@@ -4976,6 +4942,8 @@ impl State {
             limited: HashSet::new(),
             owner_account: false,
             continues_at: 0,
+            wait_since: None,
+            reset_plan: reset_window::Plan::Off,
             continue_choice: String::new(),
             wait_no: 0,
             at_reset: AtReset::No,

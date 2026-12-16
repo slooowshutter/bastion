@@ -343,6 +343,7 @@ fn old_chat(chat: &mut pb::Chat) {
     chat.turn_started_ms = None;
     chat.last_turn = None;
     chat.failure_set_aside = None;
+    chat.reset_too_far = None;
 }
 
 fn old_checkpoint(checkpoint: &mut pb::Checkpoint) {

@@ -524,6 +524,10 @@ pub const LIMIT_RESET_GRACE: Duration = Duration::from_secs(60);
 /// that 20 chats do not start in the same second.
 pub const LIMIT_RESET_SPACING: Duration = Duration::from_secs(30);
 
+/// Optional longest waits measured before reset grace (CONTRACTS-reset-window).
+pub const LIMIT_RESET_SHORT_WAIT: Duration = Duration::from_secs(5 * 3_600);
+pub const LIMIT_RESET_DAY_WAIT: Duration = Duration::from_secs(24 * 3_600);
+
 /// Rows of one `usage_query`.
 pub const USAGE_ROWS_MAX: usize = 5_000;
 

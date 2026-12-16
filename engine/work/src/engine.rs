@@ -1279,6 +1279,11 @@ impl Engine {
                 .store_blocking(move |engine| engine.set_claude_new_chat_mode(request))
                 .await
                 .map(done),
+            Body::ReadResetWindow(target) => self
+                .store_blocking(move |engine| engine.read_reset_window(target))
+                .await
+                .map(Outcome::ResetWindow),
+            Body::SetResetWindow(request) => self.store_blocking(move |engine| engine.set_reset_window(request)).await.map(done),
             Body::SetResetDefault(request) => self
                 .store_blocking(move |engine| engine.set_reset_default(request))
                 .await
@@ -2197,6 +2202,7 @@ impl Engine {
                 | Body::ReadChiefAnswers(_)
                 | Body::ReadProjectPrompt(_)
                 | Body::ReadClaudeNewChatMode(_)
+                | Body::ReadResetWindow(_)
                 | Body::ReopenCurrentTest(_)
                 | Body::ReadChatPreview(_)
                 | Body::ReadWorkspaceArtifact(_)
