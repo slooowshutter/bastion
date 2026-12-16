@@ -343,9 +343,13 @@ struct NeedsYouChiefAnswers: View {
     var noteFocus: FocusState<Bool>.Binding? = nil
 
     func action(for choiceID: String) -> () -> Void {
-        {
-            guard model.needsYou.picked == chief.id, model.currentWorkCard(chief.id, token: token) else { return }
-            _ = work.answer(chief, choiceID: choiceID, note: work.notes[chief.id] ?? "")
+        let selection = model.needsYou.failureVisit
+        let note = work.notes[chief.id] ?? ""
+        return {
+            guard model.page == .needsYou, model.needsYou.picked == chief.id, model.needsYou.failureVisit == selection,
+                  model.currentWorkCard(chief.id, token: token),
+                  (work.notes[chief.id] ?? "").utf8.elementsEqual(note.utf8) else { return }
+            _ = work.answer(chief, choiceID: choiceID, note: note)
         }
     }
 
@@ -354,7 +358,8 @@ struct NeedsYouChiefAnswers: View {
         let key = chief.id
         let item = chief.item
         let sending = work.sending[key] != nil
-        let armed = model.needsYouArmed(key) && !sending
+        let armed = model.needsYouArmed(key, card: .chief(chief.card)) && !sending
+            && (work.source.testApp == nil || chief.current != nil)
         let note = work.notes[key] ?? ""
         let hasNote = !note.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
         VStack(alignment: .leading, spacing: NeedsYouChiefMetrics.footGap) {
@@ -412,7 +417,12 @@ private struct NeedsYouChiefNote: View {
     var body: some View {
         let look = model.look
         let key = chief.id
-        let text = Binding<String>(get: { work.notes[key] ?? "" }, set: { work.notes[key] = $0 })
+        let text = Binding<String>(get: { work.notes[key] ?? "" }, set: { value in
+            guard model.page == .needsYou, model.needsYou.picked == key, model.currentWorkCard(key, token: token),
+                  model.needsYou.shown[key]?.card == .chief(chief.card), work.state.chief.contains(chief),
+                  work.sending[key] == nil else { return }
+            work.notes[key] = value
+        })
         let words = Self.words(chief.item)
         let focus = noteFocus ?? $focused
         VStack(alignment: .leading, spacing: NeedsYouOwnMetrics.labelGap) {
@@ -427,7 +437,7 @@ private struct NeedsYouChiefNote: View {
                     .tint(look.accent)
                     .scrollContentBackground(.hidden)
                     .focused(focus)
-                    .disabled(work.sending[key] != nil)
+                    .disabled(work.sending[key] != nil || (work.source.testApp != nil && chief.current == nil))
                     .background {
                         if focus.wrappedValue, chief.item.kind == .question, work.sending[key] == nil {
                             NeedsYouChiefNoteKeys(model: model, work: work, chief: chief, token: token)
@@ -469,7 +479,7 @@ private struct NeedsYouChiefNote: View {
 }
 
 /// A choice of a question: its whole label, as wide as the card, one click to answer.
-private struct NeedsYouChiefOption: View {
+struct NeedsYouChiefOption: View {
     let number: Int?
     let title: String
     let look: DashboardLook

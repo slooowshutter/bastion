@@ -54,7 +54,7 @@ enum NeedsYouPart: Hashable, Sendable {
 @MainActor
 final class NeedsYouModel {
     /// A card takes a click only once it has been in front this long.
-    static let armDelay: TimeInterval = 0.8
+    static let armDelay = Limits.chiefAnswerArmDelay
     /// An answer shows "Sending…" at most this long while its request stays: past it (the host took the answer
     /// and never closed the request), the card is back as it was.
     static let sendingHold: TimeInterval = 30
@@ -87,6 +87,7 @@ final class NeedsYouModel {
         var token: UUID
         var since: TimeInterval
         var workPage: DashboardPageID?
+        var chiefGeneration: Int?
     }
 
     /// The monotonic clock of the delays and holds: a change of the Mac's time moves nothing. A test gives its own.
@@ -261,6 +262,7 @@ extension DashboardModel {
               needsYou.inView.contains(key), let shown = needsYou.shown[key], card == nil || card == shown.card
         else { return false }
         if let origin = shown.workPage, !showsWorkCards(on: origin) { return false }
+        if case .chief(let chief) = shown.card, chief.current != nil, shown.chiefGeneration == nil { return false }
         if needsYouAnswer(key).sending || !needsYouProjectAllows(key) { return false }
         // A millionth of a second of slack: a clock moved by the delay itself has waited it.
         return needsYou.uptime() - shown.since + 1e-6 >= NeedsYouModel.armDelay
@@ -311,6 +313,16 @@ extension DashboardModel {
             needsYou.inView.remove(key)
         }
         restartNeedsYouDelay(key, card: card, token: token, workPage: workPage)
+        // Pin the socket when the choices appear. Fetching its newest generation on click could
+        // otherwise send a retained answer to a connection that never drew this question.
+        if case .chief(let chief) = card, let target = chief.current {
+            Task { [weak self] in
+                guard let generation = await target.machine.connection.chatActionGeneration, let self,
+                      currentWorkCard(key, token: token), needsYou.shown[key]?.card == card else { return }
+                needsYou.shown[key]?.chiefGeneration = generation
+                objectWillChange.send()
+            }
+        }
     }
 
     /// The buttons of the card `key` (drawn with `token`) are at `place` in the scrolled content: a card that moved
@@ -326,7 +338,9 @@ extension DashboardModel {
     private func restartNeedsYouDelay(_ key: String, card: NeedsYouCard, token: UUID, workPage: DashboardPageID? = nil) {
         let previous = needsYou.shown[key]
         let origin = previous?.token == token ? previous?.workPage : workPage
-        needsYou.shown[key] = NeedsYouModel.Shown(card: card, token: token, since: needsYou.uptime(), workPage: origin)
+        let generation = previous?.token == token && previous?.card == card ? previous?.chiefGeneration : nil
+        needsYou.shown[key] = NeedsYouModel.Shown(card: card, token: token, since: needsYou.uptime(),
+                                                workPage: origin, chiefGeneration: generation)
         scheduleNeedsYouRedraw(after: NeedsYouModel.armDelay)
         // The buttons look off at once: the page draws again on the next turn (this comes from a view's update).
         Task { [weak self] in self?.objectWillChange.send() }

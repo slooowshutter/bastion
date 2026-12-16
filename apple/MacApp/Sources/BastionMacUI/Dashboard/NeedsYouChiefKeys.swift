@@ -29,9 +29,9 @@ extension NeedsYouChief {
         let hosts = work.source.hosts().filter { $0.chip.id == hostID }
         guard hosts.count == 1, let host = hosts.first, host.chip.id.utf8.elementsEqual(hostID.utf8) else { return false }
         let items = host.work.chief.items.filter { $0.itemID == item.itemID }
-        guard items.count == 1, let current = items.first, current == item,
-              current.itemID.utf8.elementsEqual(item.itemID.utf8) else { return false }
-        return zip(current.choices, item.choices).allSatisfy { $0.choiceID.utf8.elementsEqual($1.choiceID.utf8) }
+        guard items.count == 1, let raw = items.first, CheckedChiefAnswer.matches(raw, item) else { return false }
+        guard let source = work.source.testApp else { return true }
+        return current != nil && NeedsYouCurrentChief(self, in: source()) == current
     }
 }
 

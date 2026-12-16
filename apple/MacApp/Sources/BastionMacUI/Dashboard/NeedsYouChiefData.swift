@@ -19,6 +19,11 @@ struct NeedsYouChiefCard: Equatable, Sendable {
     /// Host and item.
     let key: String
     let item: BNChiefItem
+    var current: NeedsYouCurrentChief?
+
+    static func == (lhs: Self, rhs: Self) -> Bool {
+        lhs.key == rhs.key && lhs.current == rhs.current && CheckedChiefAnswer.matches(lhs.item, rhs.item)
+    }
 }
 
 /// One open item of Chief on a host.
@@ -32,10 +37,17 @@ struct NeedsYouChief: Equatable, Identifiable, Sendable {
     let project: String
     /// A test: the title of its plan, while the host holds that plan open. Empty otherwise.
     let plan: String
+    var current: NeedsYouCurrentChief?
 
     /// Host and item.
     var id: String { NeedsYouKey.chief(hostID, item.itemID) }
-    var card: NeedsYouChiefCard { NeedsYouChiefCard(key: id, item: item) }
+    var card: NeedsYouChiefCard { NeedsYouChiefCard(key: id, item: item, current: current) }
+
+    static func == (lhs: Self, rhs: Self) -> Bool {
+        lhs.card == rhs.card && lhs.hostID.utf8.elementsEqual(rhs.hostID.utf8)
+            && lhs.hostName.utf8.elementsEqual(rhs.hostName.utf8) && lhs.workspace.utf8.elementsEqual(rhs.workspace.utf8)
+            && lhs.project.utf8.elementsEqual(rhs.project.utf8) && lhs.plan.utf8.elementsEqual(rhs.plan.utf8)
+    }
 
     /// True when it names a workspace that the host lists: that workspace opens from it.
     var opensWorkspace: Bool { !item.workspaceID.isEmpty && !workspace.isEmpty }
