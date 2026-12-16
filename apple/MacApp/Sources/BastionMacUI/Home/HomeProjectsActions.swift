@@ -103,6 +103,7 @@ struct HomeProjectActions: View {
     let selected: @MainActor () -> Bool
     @Environment(\.notionTokens) private var tokens
 
+    @State private var composing: HomeWorkspaceStart?
     @State private var asking: HomeProjectChoice?
     @State private var generation: Int?
     @State private var visible = false
@@ -112,7 +113,13 @@ struct HomeProjectActions: View {
         let ready = controller.creatingFromHome == nil && current != nil
         let gap = HomeOverviewMetrics.lineGap
         VStack(alignment: .leading, spacing: gap) {
-            if let asking {
+            if let composing {
+                HomeWorkspaceComposer(start: composing, model: model, controller: controller, settings: composing.settings) {
+                    guard self.composing === composing else { return }
+                    composing.dismiss()
+                    self.composing = nil
+                }
+            } else if let asking {
                 let unchanged = current == asking
                 if unchanged {
                     Text(verbatim: "Create a workspace in \(item.project.name) on \(item.project.machine)? Approved setup commands will run automatically.")
@@ -143,6 +150,21 @@ struct HomeProjectActions: View {
                         }
                         .disabled(!ready || current?.canCreate != true)
                         .accessibilityIdentifier("home.projects.create")
+                        if let current, current.canCreate, current.addition != nil, !model.isFixture, !item.ambiguous {
+                            Button("What should we build?") {
+                                guard visible, selected(), asking == nil, composing == nil, controller.creatingFromHome == nil,
+                                      controller.homeProject(item.project, in: model) == current else { return }
+                                let mounted = $visible
+                                let currentSelection = selected
+                                composing = HomeWorkspaceStart(item, controller: controller, model: model) {
+                                    mounted.wrappedValue && currentSelection()
+                                }
+                                if composing == nil { controller.notice("Check the selected Mac, project and organization first.") }
+                            }
+                            .disabled(!ready)
+                            .accessibilityHint("Write and review a first message for a new workspace.")
+                            .accessibilityIdentifier("home.projects.compose")
+                        }
                     }
                     if showAdd {
                         Button("Add repository…") {
@@ -175,7 +197,7 @@ struct HomeProjectActions: View {
         }
         .buttonStyle(.bordered)
         .onAppear { visible = true }
-        .onDisappear { visible = false; asking = nil }
+        .onDisappear { visible = false; asking = nil; composing?.dismiss(); composing = nil }
         .task(id: asking) {
             guard let asking, let link = controller.connection(asking.project.id.hostID),
                   ObjectIdentifier(link) == asking.connection else { return }

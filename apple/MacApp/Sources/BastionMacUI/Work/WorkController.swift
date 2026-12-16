@@ -977,9 +977,19 @@ public final class WorkController: ObservableObject {
         }
     }
 
+    /// Reserve the same Home action as blank creation until the whole first message has settled.
+    func startHomeMessage(_ id: AgentsProject.ID, run: @escaping @MainActor () async -> Void) -> Task<Void, Never>? {
+        guard creatingFromHome == nil, creatingHomeOrganization == nil else { return nil }
+        creatingFromHome = id
+        return Task {
+            defer { self.creatingFromHome = nil }
+            await run()
+        }
+    }
+
     /// The host can publish a new row before its reply. Only IDs known before the request are ineligible.
-    private func requestWorkspace(_ command: BNCreateWorkspace, on link: Connection, generation: Int,
-                                  machine: String, project: String) async -> Result<BNWorkspace, CommandFailure> {
+    func requestWorkspace(_ command: BNCreateWorkspace, on link: Connection, generation: Int,
+                          machine: String, project: String) async -> Result<BNWorkspace, CommandFailure> {
         let known = Set(hosts().flatMap { $0.work.workspaces.map(\.workspaceID) })
         let unknown = "Creation in \(project) was not confirmed. Check the workspace list before trying again."
         let result: BNCommandResult
