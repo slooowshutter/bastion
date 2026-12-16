@@ -36,6 +36,25 @@ public struct ClaudePreference: UsageLimitPolicy {
         zip(accounts, expected).allSatisfy { $0.name.utf8.elementsEqual($1.name.utf8) }
     }
 
+    var modeRequest: BNReadClaudeNewChatMode? {
+        guard first, owner.createdMs > 0, Int64(exactly: owner.createdMs) != nil,
+              owner.unknownFields.data.isEmpty, owner.accounts.allSatisfy({ $0.unknownFields.data.isEmpty }) else { return nil }
+        return .with {
+            $0.organizationID = owner.organizationID
+            $0.organizationName = owner.name
+            $0.createdMs = owner.createdMs
+            $0.expectedAccounts = owner.accounts
+        }
+    }
+
+    func matchesMode(_ value: BNClaudeNewChatMode) -> Bool {
+        guard value.unknownFields.data.isEmpty, value.hasTarget, value.target == modeRequest,
+              value.target.organizationName.utf8.elementsEqual(owner.name.utf8),
+              Self.sameNames(value.target.expectedAccounts, owner.accounts),
+              let mode = ClaudeModeEditor.Mode(rawValue: value.mode) else { return false }
+        return value.revision.isEmpty ? mode == .ordered : BastionID.isValid(value.revision)
+    }
+
     public var request: BNPreferClaudeAccount {
         var request = BNPreferClaudeAccount()
         request.organizationID = owner.organizationID
@@ -47,7 +66,8 @@ public struct ClaudePreference: UsageLimitPolicy {
 
     public func confirmation(on machine: String) -> String {
         "On \(machine), new Claude chats in \(owner.name) will try \(account.name) first when it has room. "
-            + "Automatic switching also uses this order at a limit or when the agent process restarts. Running chats stay on their current account."
+            + "This turns off Automatic for new chats. Automatic switching at a limit or when the process restarts still uses this order. "
+            + "Running chats stay on their current account."
     }
 
     public func confirmsChange(from previous: Self) -> Bool {

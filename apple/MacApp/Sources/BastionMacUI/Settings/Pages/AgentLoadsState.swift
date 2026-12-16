@@ -132,6 +132,12 @@ final class AgentLoadsState: ObservableObject {
     @Published private(set) var busy: [String: String] = [:]
     /// Why the host refused the last action of a row.
     @Published private(set) var rowErrors: [String: String] = [:]
+    @Published private(set) var confirmedSwitches: [String: String] = [:]
+    var announceSwitch: (String) -> Void = { message in
+        guard let window = NSApp?.keyWindow, NSWorkspace.shared.isVoiceOverEnabled else { return }
+        NSAccessibility.post(element: window, notification: .announcementRequested,
+                             userInfo: [.announcement: message, .priority: NSAccessibilityPriorityLevel.low.rawValue])
+    }
     /// The plugins whose skills, hooks and servers are open to their names, by ID.
     @Published private(set) var openParts: Set<String> = []
     @Published private(set) var signIn: SignIn?
@@ -148,6 +154,16 @@ final class AgentLoadsState: ObservableObject {
     private var readingNumber: Int?
     /// A copy belongs to one displayed inventory, even if the same keys appear again.
     private var copies: [String: UUID] = [:]
+    private struct Source {
+        let mac: LiveMachineTarget
+        let link: Int
+        let generation: Int
+    }
+    private var source: Source?
+    /// Captured by each menu, including menus still open across a refresh or a new visit.
+    private(set) var switchRevision = UUID()
+    private var switches: [String: UUID] = [:]
+    private var batches: [UUID: Task<Void, Never>] = [:]
     private var signIns = 0
     private var catcher: OAuthCatcher?
 
@@ -172,6 +188,10 @@ final class AgentLoadsState: ObservableObject {
         let now = hostID.flatMap { Self.choices(app, hostID: $0) }
         let wasConnected = choices?.connected ?? false
         if wasConnected, now?.connected != true { endCopies() }
+        if let source, !live(source) {
+            self.source = nil
+            endSwitches()
+        }
         if now != choices { choices = now }
         guard let now else {
             if keys != nil { reset(to: nil) }
@@ -226,6 +246,8 @@ final class AgentLoadsState: ObservableObject {
     /// Other keys: what the section showed of the keys before goes, a sign-in that ran stops, and what was
     /// pasted is dropped, unsent. A reply of the keys before is dropped when it comes.
     private func reset(to next: Keys?) {
+        endSwitches()
+        source = nil
         stopSignIn()
         keys = next
         inventory = nil
@@ -254,6 +276,7 @@ final class AgentLoadsState: ObservableObject {
 
     func disappeared() {
         shown = false
+        endSwitches()
         endCopies()
     }
 
@@ -275,22 +298,29 @@ final class AgentLoadsState: ObservableObject {
         readingNumber = number
         reading = true
         readError = ""
+        let mac = LiveMachineTarget.resolve(keys.hostID, in: app)
+        let link = app?.dashboardGeneration(keys.hostID)
         Task { [weak self] in
             do {
+                let generation = await connection.chatActionGeneration
                 let inventory = try await connection.listAgentInventory(keys.inventory, refresh: refresh)
-                self?.read(inventory, for: keys, number: number)
+                var source: Source?
+                if let mac, let link, let generation, await connection.chatActionGeneration == generation {
+                    source = Source(mac: mac, link: link, generation: generation)
+                }
+                self?.read(inventory, for: keys, number: number, source: source)
             } catch {
                 self?.readFailed(error, for: keys, number: number)
             }
         }
     }
 
-    private func read(_ inventory: BNAgentInventory, for shown: Keys, number: Int) {
-        guard shown == keys else { return }
-        if readingNumber == number {
-            readingNumber = nil
-            reading = false
-        }
+    private func read(_ inventory: BNAgentInventory, for shown: Keys, number: Int, source: Source?) {
+        guard shown == keys, readingNumber == number else { return }
+        readingNumber = nil
+        reading = false
+        guard number >= taken else { return }
+        self.source = source.flatMap { live($0) ? $0 : nil }
         take(inventory, number: number)
     }
 
@@ -305,10 +335,24 @@ final class AgentLoadsState: ObservableObject {
     }
 
     /// An inventory of the keys shown, unless a newer one is shown already.
-    private func take(_ inventory: BNAgentInventory, number: Int) {
+    private func take(_ inventory: BNAgentInventory, number: Int, switching: Bool = false) {
         guard number >= taken else { return }
         taken = number
         endCopies()
+        if switching {
+            switchRevision = UUID()
+            // A later reply can also change another row in the same batch.
+            if !confirmedSwitches.isEmpty, let previous = self.inventory {
+                let old = Dictionary(previous.servers.map { (Data($0.name.utf8), $0.off) }, uniquingKeysWith: { first, _ in first })
+                let unchanged = Set(inventory.servers.compactMap { server -> String? in
+                    guard old[Data(server.name.utf8)] == server.off else { return nil }
+                    return "server:\(server.name)"
+                })
+                confirmedSwitches = confirmedSwitches.filter { unchanged.contains($0.key) }
+            }
+        } else {
+            endSwitches()
+        }
         self.inventory = inventory
     }
 
@@ -317,6 +361,100 @@ final class AgentLoadsState: ObservableObject {
     private func endCopies() {
         for row in copies.keys { busy[row] = nil }
         copies.removeAll()
+    }
+
+    private func live(_ source: Source) -> Bool {
+        let id = source.mac.record.id
+        return app?.dashboardGeneration(id) == source.link && LiveMachineTarget.resolve(id, in: app) == source.mac
+    }
+
+    private func endSwitches() {
+        switchRevision = UUID()
+        for batch in batches.values { batch.cancel() }
+        batches.removeAll()
+        for row in switches.keys { busy[row] = nil }
+        switches.removeAll()
+        if !confirmedSwitches.isEmpty { confirmedSwitches = [:] }
+    }
+
+    private static func change(_ action: BNAgentInventoryAction.OneOf_Action) -> (name: String, off: Bool)? {
+        switch action {
+        case .serverOff(let name): (name, true)
+        case .serverOn(let name): (name, false)
+        default: nil
+        }
+    }
+
+    /// Resolve the default account once, to the account the host actually read.
+    private func switchTarget(_ shown: Keys, source: Source) -> AgentInventoryKeys? {
+        guard self.shown, keys == shown, source.mac.record.id.utf8.elementsEqual(shown.hostID.utf8), live(source),
+              let app, let choices = Self.choices(app, hostID: shown.hostID), choices.connected,
+              choices.agent(shown.inventory.agent) != nil, let inventory else { return nil }
+        let selected = shown.inventory
+        let current = choices.keys(agent: selected.agent, account: selected.account, workspaceID: selected.workspaceID)
+        guard current == shown, current.inventory.organizationID.utf8.elementsEqual(selected.organizationID.utf8),
+              choices.agent(selected.agent)?.id.utf8.elementsEqual(selected.agent.utf8) == true else { return nil }
+        var target = selected
+        if target.account.isEmpty { target.account = inventory.account }
+        return target
+    }
+
+    func switchServers(_ actions: [BNAgentInventoryAction.OneOf_Action], shown: Keys, revision: UUID) {
+        guard revision == switchRevision, self.shown, shown == keys, let inventory else { return }
+        let target = source.flatMap { switchTarget(shown, source: $0) }
+        let batch = UUID()
+        var pending: [(name: String, off: Bool)] = []
+        for action in actions {
+            guard let change = Self.change(action) else { continue }
+            let row = Self.row(of: action)
+            guard busy[row] == nil, !Self.isSigningIn(row, signIn) else { continue }
+            confirmedSwitches[row] = nil
+            guard let target, target.containsServer(change.name, off: !change.off, in: inventory) else {
+                rowErrors[row] = "Refresh to check this server before changing it."
+                continue
+            }
+            switches[row] = batch
+            busy[row] = Self.busyText(of: action)
+            rowErrors[row] = nil
+            pending.append(change)
+        }
+        guard !pending.isEmpty, let source, let target else { return }
+        batches[batch] = Task { [weak self, pending] in
+            defer {
+                if let self {
+                    for row in self.switches.keys where self.switches[row] == batch {
+                        self.switches[row] = nil
+                        self.busy[row] = nil
+                    }
+                    self.batches[batch] = nil
+                }
+            }
+            let host = source.mac.record.isLocal ? nil : source.mac.welcome
+            for (name, off) in pending {
+                let row = "server:\(name)"
+                guard let self, self.switches[row] == batch,
+                      self.switchTarget(shown, source: source) == target,
+                      let before = self.inventory, target.containsServer(name, off: !off, in: before) else { return }
+                self.sent += 1
+                let number = self.sent
+                do {
+                    let updated = try await source.mac.connection.switchAgentServer(
+                        target, name: name, off: off, generation: source.generation, expectedHostID: host)
+                    guard self.switches[row] == batch, number >= self.taken,
+                          self.switchTarget(shown, source: source) == target,
+                          let choices = self.choices, let agent = choices.agent(target.agent) else { return }
+                    self.take(updated, number: number, switching: true)
+                    let state = off ? "off" : "on"
+                    let message = "\(name) is \(state) for \(agent.name) on \(choices.hostName) from the next prompt, across all accounts and folders."
+                    self.confirmedSwitches[row] = message
+                    self.announceSwitch(message)
+                } catch {
+                    guard self.switches[row] == batch, self.live(source) else { return }
+                    self.rowErrors[row] = "Couldn’t confirm this change. Refresh to check the server."
+                    return
+                }
+            }
+        }
     }
 
     private func copyIndex(_ name: String, for keys: AgentInventoryKeys) -> Int? {
@@ -361,6 +499,10 @@ final class AgentLoadsState: ObservableObject {
     /// Several actions, one after the other ("Turn off the <n> that need sign-in or failed", "Turn off all
     /// synced plugins"). Each reply is taken as it comes; the rest stops when the keys change.
     func perform(_ actions: [BNAgentInventoryAction.OneOf_Action], shown: Keys) {
+        if actions.contains(where: { Self.change($0) != nil }) {
+            switchServers(actions, shown: shown, revision: switchRevision)
+            return
+        }
         guard shown == keys, let connection = app?.chat.connection(shown.hostID) else { return }
         let batch = UUID()
         var pending: [BNAgentInventoryAction.OneOf_Action] = []
@@ -601,6 +743,7 @@ final class AgentLoadsState: ObservableObject {
 
     /// The Settings window closes: a sign-in stops and the pasted address goes (card A948b's rule for typed secrets).
     func windowWillClose() {
+        endSwitches()
         endCopies()
         stopSignIn()
     }

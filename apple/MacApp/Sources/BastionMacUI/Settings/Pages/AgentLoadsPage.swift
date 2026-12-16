@@ -63,9 +63,15 @@ struct AgentLoadsSection<Bastion: View>: View {
                     .padding(.top, AgentLoadsMetrics.groupTop - AgentsMetrics.formRowPadding)
             }
             if let keys, let shown {
+                let revision = loads.switchRevision
                 Group {
+                    if !shown.servers.isEmpty, let choices {
+                        Text("Changes apply to all accounts and folders for \(agentName) on \(choices.hostName) from the next prompt.")
+                            .foregroundStyle(AgentsMetrics.mute(tokens))
+                            .text(tokens, SettingsMetrics.descriptionFont)
+                    }
                     ForEach(shown.servers) { group in
-                        AgentLoadsServerGroup(tokens: tokens, loads: loads, keys: keys, group: group)
+                        AgentLoadsServerGroup(tokens: tokens, loads: loads, keys: keys, group: group, revision: revision)
                     }
                     if shown.servers.isEmpty {
                         AgentLoadsEmpty(text: "\(agentName) has no MCP server of its own here.", tokens: tokens)
@@ -276,6 +282,7 @@ private struct AgentLoadsServerGroup: View {
     @ObservedObject var loads: AgentLoadsState
     let keys: AgentLoadsState.Keys
     let group: AgentLoadsShown.ServerGroup
+    let revision: UUID
 
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
@@ -283,7 +290,7 @@ private struct AgentLoadsServerGroup: View {
                 HStack(spacing: SettingsMetrics.rowSpacing - AgentsMetrics.buttonSpacing) {
                     if let title = group.turnOffBrokenTitle {
                         AgentLoadsLink(title: title, isEnabled: group.broken.contains { loads.busy["server:\($0)"] == nil }, tokens: tokens) {
-                            loads.perform(group.broken.map { .serverOff($0) }, shown: keys)
+                            loads.switchServers(group.broken.map { .serverOff($0) }, shown: keys, revision: revision)
                         }
                     }
                     if group.kind == .claudeAI {
@@ -292,7 +299,7 @@ private struct AgentLoadsServerGroup: View {
                 }
             }
             ForEach(group.servers) { server in
-                AgentLoadsServerRow(tokens: tokens, loads: loads, keys: keys, server: server)
+                AgentLoadsServerRow(tokens: tokens, loads: loads, keys: keys, server: server, revision: revision)
                     .id(keys.row(server.id))
             }
         }
@@ -305,6 +312,7 @@ private struct AgentLoadsServerRow: View {
     @ObservedObject var loads: AgentLoadsState
     let keys: AgentLoadsState.Keys
     let server: AgentLoadsShown.Server
+    let revision: UUID
 
     private var dot: Color {
         switch server.dot {
@@ -352,6 +360,11 @@ private struct AgentLoadsServerRow: View {
                     .help(server.plugins.count > 1 ? "From \(server.pluginNames.joined(separator: ", "))" : "")
                     .padding(.leading, AgentsMetrics.dot + AgentsMetrics.dotSpacing)
                     .padding(.top, SettingsMetrics.descriptionGap)
+                    if let message = loads.confirmedSwitches[row] {
+                        Text(message).foregroundStyle(Color(tokens.text)).text(tokens, SettingsMetrics.descriptionFont)
+                            .padding(.leading, AgentsMetrics.dot + AgentsMetrics.dotSpacing)
+                            .padding(.top, SettingsMetrics.descriptionGap)
+                    }
                     if let signIn, !signIn.paste {
                         Text("Finish signing in to \(server.name) in your browser.").foregroundStyle(mute).text(tokens, SettingsMetrics.descriptionFont)
                             .padding(.leading, AgentsMetrics.dot + AgentsMetrics.dotSpacing)
@@ -381,9 +394,13 @@ private struct AgentLoadsServerRow: View {
                     // A choice holds for every account of the agent (CONTRACTS-12.md
                     // 9.4): a chat can move to another account by itself.
                     if server.isOff {
-                        Button("Turn on for every account") { loads.perform(.serverOn(server.id), shown: keys) }
+                        Button("Turn on for every account and folder") {
+                            loads.switchServers([.serverOn(server.id)], shown: keys, revision: revision)
+                        }
                     } else {
-                        Button("Turn off for every account") { loads.perform(.serverOff(server.id), shown: keys) }
+                        Button("Turn off for every account and folder") {
+                            loads.switchServers([.serverOff(server.id)], shown: keys, revision: revision)
+                        }
                     }
                 }
                 .disabled(busy != nil || signIn != nil)

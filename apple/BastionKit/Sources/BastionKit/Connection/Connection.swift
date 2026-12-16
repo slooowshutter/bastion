@@ -820,7 +820,7 @@ public actor Connection {
     public func readProjectPrompt(
         _ target: ProjectPromptTarget, generation: Int, expectedHostID: String
     ) async throws -> BNProjectPrompt {
-        let reply = try await projectPromptReply(.readProjectPrompt(target.request), generation, expectedHostID)
+        let reply = try await settingReply(.readProjectPrompt(target.request), generation, expectedHostID, "the project prompt")
         guard case .projectPrompt(let prompt) = reply, target.matches(prompt) else { throw Self.otherKind }
         return prompt
     }
@@ -839,12 +839,37 @@ public actor Connection {
             $0.expectedRevision = previous.revision
             $0.text = text
         }
-        let reply = try await projectPromptReply(.setProjectPrompt(request), generation, expectedHostID)
+        let reply = try await settingReply(.setProjectPrompt(request), generation, expectedHostID, "the project prompt")
         guard case .done(let done) = reply, done.unknownFields.data.isEmpty else { throw Self.otherKind }
     }
 
-    private func projectPromptReply(
-        _ command: BNCommand.OneOf_Body, _ generation: Int, _ host: String
+    func readClaudeNewChatMode(
+        for policy: ClaudePreference, generation: Int, expectedHostID: String
+    ) async throws -> BNClaudeNewChatMode {
+        guard let request = policy.modeRequest else { throw Self.otherKind }
+        let reply = try await settingReply(.readClaudeNewChatMode(request), generation, expectedHostID, "the new chat setting")
+        guard case .claudeNewChatMode(let mode) = reply, policy.matchesMode(mode) else { throw Self.otherKind }
+        return mode
+    }
+
+    func setClaudeNewChatMode(
+        _ mode: ClaudeModeEditor.Mode, for policy: ClaudePreference, replacing previous: BNClaudeNewChatMode,
+        generation: Int, expectedHostID: String
+    ) async throws {
+        guard policy.matchesMode(previous), mode.rawValue != previous.mode else {
+            throw CommandError(code: .invalidArgument, message: "Check the setting for new chats again.")
+        }
+        let request = BNSetClaudeNewChatMode.with {
+            $0.target = previous.target
+            $0.expectedRevision = previous.revision
+            $0.mode = mode.rawValue
+        }
+        let reply = try await settingReply(.setClaudeNewChatMode(request), generation, expectedHostID, "the new chat setting")
+        guard case .done(let done) = reply, done.unknownFields.data.isEmpty else { throw Self.otherKind }
+    }
+
+    private func settingReply(
+        _ command: BNCommand.OneOf_Body, _ generation: Int, _ host: String, _ setting: String
     ) async throws -> BNCommandResult.OneOf_Result {
         try Task.checkCancellation()
         guard BastionID.isValid(host) else { throw ConnectionError.stopped }
@@ -854,7 +879,7 @@ public actor Connection {
         try checkTarget(generation, host)
         guard reply.unknownFields.data.isEmpty, let result = reply.result else { throw Self.otherKind }
         if case .error(let error) = result {
-            throw CommandError(code: error.code, message: "This Mac could not confirm the project prompt.")
+            throw CommandError(code: error.code, message: "This Mac could not confirm \(setting).")
         }
         return result
     }
@@ -1195,14 +1220,37 @@ public actor Connection {
     ) async throws -> [BNAgentServer] {
         try Task.checkCancellation()
         try checkTarget(generation, expectedHostID)
-        guard BastionID.isValid(expectedHostID), let target = keys.homeServerRequest,
+        guard BastionID.isValid(expectedHostID), keys.homeServerRequest != nil,
               server.off != off, server.status != "unknown", AgentInventoryKeys.projectedServer(server) == server
         else { throw Self.otherKind }
+        let inventory = try await serverSwitchReply(keys, name: server.name, off: off, generation: generation, expectedHostID: expectedHostID)
+        guard let servers = keys.servers(from: inventory),
+              let updated = servers.first(where: { $0.name.utf8.elementsEqual(server.name.utf8) }),
+              updated.status != "unknown", updated.off == off else { throw Self.otherKind }
+        return servers
+    }
+
+    /// The Mac needs all sections of the selected account's home or workspace inventory.
+    public func switchAgentServer(
+        _ keys: AgentInventoryKeys, name: String, off: Bool, generation: Int, expectedHostID: String?
+    ) async throws -> BNAgentInventory {
+        try Task.checkCancellation()
+        try checkTarget(generation, expectedHostID)
+        guard keys.canSwitch(name) else { throw Self.otherKind }
+        let inventory = try await serverSwitchReply(keys, name: name, off: off, generation: generation, expectedHostID: expectedHostID)
+        guard keys.containsServer(name, off: off, in: inventory) else { throw Self.otherKind }
+        return inventory
+    }
+
+    private func serverSwitchReply(
+        _ keys: AgentInventoryKeys, name: String, off: Bool, generation: Int, expectedHostID: String?
+    ) async throws -> BNAgentInventory {
         var command = BNAgentInventoryAction()
-        command.agent = target.agent
-        command.account = target.account
-        command.organizationID = target.organizationID
-        command.action = off ? .serverOff(server.name) : .serverOn(server.name)
+        command.agent = keys.agent
+        command.account = keys.account
+        command.organizationID = keys.organizationID
+        command.workspaceID = keys.workspaceID
+        command.action = off ? .serverOff(name) : .serverOn(name)
         let reply = try await enqueue(.agentInventoryAction(command), id: BastionID.make(), boundTo: generation)
         try Task.checkCancellation()
         try checkTarget(generation, expectedHostID)
@@ -1210,11 +1258,8 @@ public actor Connection {
         if case .error(let error) = reply.result, error.unknownFields.data.isEmpty {
             throw CommandError(code: error.code, message: "Couldn’t confirm the server change. Read the agent’s servers again.")
         }
-        // The projection rejects duplicate names. Only the exact requested name can confirm this switch.
-        guard case .agentInventory(let inventory) = reply.result, let servers = keys.servers(from: inventory),
-              let updated = servers.first(where: { $0.name.utf8.elementsEqual(server.name.utf8) }),
-              updated.status != "unknown", updated.off == off else { throw Self.otherKind }
-        return servers
+        guard case .agentInventory(let inventory) = reply.result else { throw Self.otherKind }
+        return inventory
     }
 
     public func mcpHeaderKeys(
@@ -2400,6 +2445,8 @@ public actor Connection {
             throw CommandError(code: .failedPrecondition, message: "GitHub merges require the current Mac connection.")
         case .readProjectPrompt, .setProjectPrompt:
             throw CommandError(code: .failedPrecondition, message: "Project instructions require the current Mac connection.")
+        case .readClaudeNewChatMode, .setClaudeNewChatMode:
+            throw CommandError(code: .failedPrecondition, message: "New chat settings require the current Mac connection.")
         case .runWorkspaceCommand:
             throw CommandError(code: .failedPrecondition, message: "Review Run on the current Mac connection.")
         case .readHabitActivity:
