@@ -956,6 +956,12 @@ pub(crate) fn ordered_keys_locked(
     let Some(pool) = runtime_pool(&vault, provider, endpoint)? else {
         return Ok(vec![original.value]);
     };
+    for backup in &pool.backups {
+        let value = backup.value.expose();
+        if value.len() > VAULT_VALUE_MAX_BYTES || !voice::is_token(value) {
+            return Err(selection_changed());
+        }
+    }
     let mut seen = HashSet::new();
     let keys: Vec<_> = pool
         .entries(Some(&original))
@@ -1161,6 +1167,73 @@ mod e3152_tests {
     }
 
     const RESOURCE: &str = "https://first.example.com";
+
+    #[test]
+    fn e4437_rejects_damaged_backups_before_returning_any_candidates() -> Result<(), Box<dyn std::error::Error>> {
+        let folder = tempfile::tempdir()?;
+        let paths = Paths::new(folder.path());
+        let original = new_id();
+        let providers = serde_json::json!({
+            "azure": {"endpoint": RESOURCE, "key": original, "region": "test", "set_ms": 1},
+            "openrouter": {"key": original, "set_ms": 1}
+        });
+        voice::write_state_file(&paths, &paths.voice_providers_file(), &serde_json::to_vec(&providers)?)?;
+        let voice = serde_json::json!({"api_key": original, "agent_id": new_id()});
+        voice::write_state_file(&paths, &paths.voice_file(), &serde_json::to_vec(&voice)?)?;
+        for (provider, endpoint) in [(AZURE, RESOURCE), (OPENROUTER_ID, ""), (ELEVENLABS, "")] {
+            let load = || ordered_keys(&paths, provider, endpoint, &original);
+            let mut vault = VaultFile {
+                keys: vec![],
+                pools: vec![pool(provider, endpoint)],
+            };
+            write(&paths, &vault)?;
+            assert_eq!(load()?.len(), 3);
+            for bad in [
+                String::new(),
+                format!(" {}", new_id()),
+                format!("{}\n", new_id()),
+                format!("{}é", new_id()),
+                "a".repeat(VAULT_VALUE_MAX_BYTES + 1),
+            ] {
+                // The second backup is first in the saved order, then last after reversal.
+                vault.pools[0].backups[1].value = Secret::new(bad);
+                for _ in 0..2 {
+                    write(&paths, &vault)?;
+                    let before = std::fs::read(paths.vault_file())?;
+                    assert!(load() == Err(selection_changed()));
+                    assert!(std::fs::read(paths.vault_file())? == before);
+                    vault.pools[0].order.reverse();
+                }
+            }
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn e4437_keeps_the_limit_inclusive_and_validates_only_the_selected_pool() -> Result<(), Box<dyn std::error::Error>> {
+        let folder = tempfile::tempdir()?;
+        let paths = Paths::new(folder.path());
+        let original = new_id();
+        azure(&paths, RESOURCE, &original)?;
+        let mut other = pool(AZURE, "https://second.example.com");
+        other.backups[0].value = Secret::new(String::new());
+        let mut vault = VaultFile {
+            keys: vec![],
+            pools: vec![other],
+        };
+        let load = || ordered_keys(&paths, AZURE, RESOURCE, &original);
+        write(&paths, &vault)?;
+        assert_eq!(load()?.len(), 1);
+        let mut active = pool(AZURE, RESOURCE);
+        let max = "a".repeat(VAULT_VALUE_MAX_BYTES);
+        active.backups[1].value = Secret::new(max.clone());
+        active.backups[0].value = Secret::new(original.clone());
+        vault.pools.push(active);
+        write(&paths, &vault)?;
+        let keys = load()?;
+        assert!(keys.len() == 2 && keys[0].expose() == max && keys[1].expose() == original);
+        Ok(())
+    }
 
     #[test]
     fn e4242_runtime_rejects_ambiguous_orders_only_on_the_selected_resource() -> Result<(), Box<dyn std::error::Error>> {

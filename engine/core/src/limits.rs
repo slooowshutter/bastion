@@ -1455,6 +1455,9 @@ pub const VAULT_NAME_MAX_BYTES: usize = 64;
 /// `value` of any key of the Vault, in UTF-8 bytes.
 pub const VAULT_VALUE_MAX_BYTES: usize = 8_192;
 
+/// Shorter values hide every Unicode scalar (CONTRACTS-18 §2.2).
+pub const VAULT_MASK_MIN_CHARS: usize = 16;
+
 /// Keys of the owner's in the Vault, the built-in rows not counted.
 pub const VAULT_KEYS_MAX: usize = 100;
 

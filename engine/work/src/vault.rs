@@ -23,7 +23,7 @@ pub(crate) use pools::{
 use std::path::{Path, PathBuf};
 use std::sync::{Mutex, MutexGuard};
 
-use bastion_core::limits::{VAULT_KEYS_MAX, VAULT_NAME_MAX_BYTES, VAULT_VALUE_MAX_BYTES};
+use bastion_core::limits::{VAULT_KEYS_MAX, VAULT_MASK_MIN_CHARS, VAULT_NAME_MAX_BYTES, VAULT_VALUE_MAX_BYTES};
 use bastion_core::{EngineError, Paths, Secret};
 use bastion_protocol::ids::new_id;
 use bastion_protocol::pb;
@@ -354,7 +354,7 @@ fn masked(value: &Secret) -> String {
     let chars: Vec<char> = value.expose().chars().collect();
     match chars.len() {
         0 => String::new(),
-        1..16 => DOTS.to_string(),
+        1..VAULT_MASK_MIN_CHARS => DOTS.to_string(),
         n => format!(
             "{}{DOTS}{}",
             chars[..4].iter().collect::<String>(),
