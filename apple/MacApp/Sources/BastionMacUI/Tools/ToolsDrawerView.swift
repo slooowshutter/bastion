@@ -96,6 +96,19 @@ public struct ToolsDrawerModel: Equatable, Sendable {
         }
     }
 
+    /// Only a verified drawer reply has a reading ID. The organization tab
+    /// shares these rows but has no live chat to attach a login warning to.
+    fileprivate func server(named name: String) -> BNMcpServer? {
+        guard readingID != nil else { return servers.first { $0.name == name } }
+        guard !tools.chatID.isEmpty, McpServerForm.isServerName(name), !unknownKeys.contains("server:\(name)") else { return nil }
+        let matches = servers.filter { $0.name == name }
+        guard matches.count == 1, let server = matches.first, server.name.utf8.elementsEqual(name.utf8),
+              BastionID.isValid(server.serverID), servers.filter({ $0.serverID == server.serverID }).count == 1,
+              server.enabled == (server.state != .off),
+              server.state != .needsLogin || (server.transport == .http && server.auth == .oauth) else { return nil }
+        return server
+    }
+
     /// The rows in the order of 11.1, each entry of `tools.tools` once:
     /// 1. `.group("Built-in")`, then the `BUILT_IN` entries in their order,
     ///    then for each agent MCP server (by its order in the list) a
@@ -125,7 +138,7 @@ public struct ToolsDrawerModel: Equatable, Sendable {
             outside.append(entry.server)
         }
         for server in outside {
-            let dot = servers.first { $0.name == server }.map { ToolsDot.of($0.state) } ?? .faint
+            let dot = self.server(named: server).map { ToolsDot.of($0.state) } ?? .faint
             let head = all.first { $0.origin == .outside && $0.server == server && $0.key == "server:\(server)" }
             out.append(.group(title: server, dot: dot, entry: head))
             // A tool left out of the hub has an empty key (10.4 rule 2): it
@@ -297,7 +310,9 @@ public final class ToolsDrawerView: NSView {
             switch row {
             case .group(let title, let dot, let entry):
                 let unknown = entry.map { storedModel.unknownKeys.contains($0.key) } ?? false
-                built.append(ToolsGroupView(title: title, dot: dot, entry: entry, unknown: unknown, first: built.isEmpty, send: send))
+                let report = storedModel.readingID == nil || dot == nil ? nil : storedModel.server(named: title)
+                built.append(ToolsGroupView(
+                    title: title, dot: dot, report: report, entry: entry, unknown: unknown, first: built.isEmpty, send: send))
                 if title == "Built-in", !storedModel.tools.builtinKnown {
                     built.append(ToolsLabelView(text: "The agent did not report its tools yet.", id: ToolsDrawerID.notReported))
                 }
@@ -358,12 +373,22 @@ private final class ToolsLabelView: ToolsItem {
 @MainActor
 private final class ToolsGroupView: ToolsItem {
     private let titleLabel: NSTextField
+    private let loginLabel: NSTextField?
     private let dotView: NSView?
     private let controls: ToolsControls?
     private let topGap: CGFloat
 
-    init(title: String, dot: ToolsDot?, entry: BNToolEntry?, unknown: Bool, first: Bool, send: @escaping @MainActor (ToolsDrawerAction) -> Void) {
+    init(
+        title: String, dot: ToolsDot?, report: BNMcpServer?, entry: BNToolEntry?, unknown: Bool,
+        first: Bool, send: @escaping @MainActor (ToolsDrawerAction) -> Void
+    ) {
         titleLabel = shellLabel(title, font: Theme.Font.ui(Theme.Metric.headerMetaSize, .semibold), color: Theme.Color.soft)
+        let state = report.flatMap { McpServersModel.stateText(for: $0) }
+        if report?.state == .needsLogin, let state {
+            loginLabel = shellLabel(state, font: Theme.Font.ui(Theme.Review.metaSize), color: Theme.Color.soft)
+        } else {
+            loginLabel = nil
+        }
         topGap = first ? 0 : Theme.Review.treeGap
         if let dot {
             let view = FlippedView()
@@ -379,6 +404,17 @@ private final class ToolsGroupView: ToolsItem {
         super.init(frame: .zero)
         identifier = NSUserInterfaceItemIdentifier(ToolsDrawerID.group(title))
         addSubview(titleLabel)
+        if let state {
+            let detail = "\(title), \(state)"
+            titleLabel.setAccessibilityLabel(detail)
+            titleLabel.toolTip = detail
+            dotView?.toolTip = detail
+            loginLabel?.toolTip = detail
+        }
+        if let loginLabel {
+            loginLabel.setAccessibilityElement(false)
+            addSubview(loginLabel)
+        }
         if let dotView { addSubview(dotView) }
         for view in controls?.views ?? [] { addSubview(view) }
     }
@@ -395,7 +431,9 @@ private final class ToolsGroupView: ToolsItem {
         }
     }
 
-    override var rowHeight: CGFloat { topGap + Theme.Review.noteHeight }
+    override var rowHeight: CGFloat {
+        topGap + Theme.Review.noteHeight + (loginLabel.map { fittedSize($0).height } ?? 0)
+    }
 
     override func layout() {
         super.layout()
@@ -409,6 +447,12 @@ private final class ToolsGroupView: ToolsItem {
         let right = controls?.place(rightEdge: bounds.width - toolsInset, midY: midY) ?? bounds.width - toolsInset
         let size = fittedSize(titleLabel)
         titleLabel.frame = NSRect(x: left, y: midY - size.height / 2, width: max(0, right - Theme.Review.treeGap - left), height: size.height)
+        if let loginLabel {
+            let size = fittedSize(loginLabel)
+            let x = min(left, max(toolsInset, bounds.width - toolsInset - size.width))
+            loginLabel.frame = NSRect(
+                x: x, y: topGap + Theme.Review.noteHeight, width: max(0, bounds.width - toolsInset - x), height: size.height)
+        }
     }
 }
 
