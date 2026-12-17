@@ -422,30 +422,16 @@ impl Engine {
         Ok((kind_accounts(&organization, kind.name()), automatic))
     }
 
-    /// A chat that waits at a limit continues by itself after the reset
-    /// (9.4): its own choice when it made one, else
-    /// `Organization.continue_at_reset` is not `off`. A store that does not
-    /// answer: on.
-    pub(super) fn continues_at_reset(&self, workspace_id: &str, st: &super::State) -> bool {
-        match st.continue_choice.as_str() {
-            "on" => return true,
-            "off" => return false,
-            _ => {}
-        }
-        let organization = self
-            .workspace(workspace_id)
-            .and_then(|workspace| self.project(&workspace.project_id))
-            .and_then(|project| self.store(|s| s.organization(&project.organization_id)));
-        !matches!(organization, Ok(Some(organization)) if organization.continue_at_reset == "off")
-    }
-
     /// An account of `kind` can take a chat at a limit (9.2): its fresh
     /// samples of that kind `qualify`, and it has a config folder. An
     /// account other than `a` with no config folder never logged in on
     /// this host: the engine never makes that folder to move a chat there.
     pub(super) fn can_take(&self, kind: AgentKind, account: &str) -> bool {
-        let folder = account_folder(&self.inner.options.home, kind.name(), account);
-        (account == "a" || folder.is_some_and(|folder| folder.is_dir())) && qualifies(&self.fresh_limits(kind, account))
+        self.has_account_folder(kind, account) && qualifies(&self.fresh_limits(kind, account))
+    }
+
+    pub(super) fn has_account_folder(&self, kind: AgentKind, account: &str) -> bool {
+        account == "a" || account_folder(&self.inner.options.home, kind.name(), account).is_some_and(|folder| folder.is_dir())
     }
 
     /// The fresh limit samples of one account of one kind (12.3): of what

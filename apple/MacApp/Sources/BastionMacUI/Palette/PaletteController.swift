@@ -309,14 +309,16 @@ public final class PaletteController: NSObject, NSTextFieldDelegate {
         focusSelected()
     }
 
-    /// Return: the selected row runs; in the step of a color, the color typed is set.
+    /// Return runs the selected row or validates the typed setting.
     func runSelected() {
-        if case .input(let row) = step {
+        switch step {
+        case .input(let row):
             commitInput(row)
-            return
+        case .previewPath:
+            commitPreviewPath()
+        case .root, .pick:
+            run(selected)
         }
-        guard items.indices.contains(selected) else { return }
-        items[selected].run()
     }
 
     func run(_ row: Int) {
@@ -419,6 +421,7 @@ public final class PaletteController: NSObject, NSTextFieldDelegate {
     }
 
     public func control(_ control: NSControl, textView: NSTextView, doCommandBy selector: Selector) -> Bool {
+        if case .previewPath = step, control !== card?.field || control.currentEditor() !== textView { return false }
         switch selector {
         case #selector(NSResponder.moveDown(_:)):
             move(1)

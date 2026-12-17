@@ -67,7 +67,8 @@ public enum CodeLanguage: String, CaseIterable, Equatable, Sendable {
         default:
             break
         }
-        guard let dot = name.lastIndex(of: "."), dot != name.startIndex else { return nil }
+        // Lowercasing can change the byte offset of the extension.
+        guard let dot = lower.lastIndex(of: "."), dot != lower.startIndex else { return nil }
         switch lower[lower.index(after: dot)...] {
         case "swift": return .swift
         case "rs": return .rust

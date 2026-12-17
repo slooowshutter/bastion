@@ -1,6 +1,7 @@
 //! RESP2 for fixed read-only commands. The command, never the input,
 //! chooses the shape of a nested array.
 
+pub(super) mod slowlog;
 pub(super) mod stream;
 
 use bastion_core::EngineError;

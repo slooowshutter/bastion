@@ -104,6 +104,9 @@ struct NeedsYouLimitChoice: Equatable {
         next.chat.activeMs = chat.activeMs
         next.chat.resetsAtMs = chat.resetsAtMs
         next.chat.continuesAtMs = chat.continuesAtMs
+        if UsageWait.resetTooFar(target.chat) {
+            next.chat.clearResetTooFar()
+        }
         return next.chat == chat ? next : nil
     }
 }
@@ -255,8 +258,9 @@ struct NeedsYouLimitCard: View {
         let time = reset > now && reset < .distantFuture ? chat.resetsAtMs : 0
         var line = "Stopped. " + ChatAccounts.limitText(
             account: name, resetsAtMs: time, now: now, timeZone: .current, locale: .current)
+        if UsageWait.resetTooFar(chat) { return line + " " + UsageWait.resetTooFarReason + "." }
         let scheduled = Date(timeIntervalSince1970: Double(chat.continuesAtMs) / 1000)
-        if scheduled > now && scheduled < .distantFuture {
+        if !chat.resetTooFar, scheduled > now && scheduled < .distantFuture {
             line += " " + ChatAccounts.goOnText(
                 continuesAtMs: chat.continuesAtMs, resetsAtMs: time, now: now, timeZone: .current, locale: .current) + "."
         }

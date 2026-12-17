@@ -34,6 +34,14 @@ struct DashboardToolsCall: Equatable {
     let agentID: String
     let item: BNItem
     let atMs: UInt64
+    var hostID: String?
+    var workspace: String?
+
+    func belongs(to host: WorkHost) -> Bool {
+        if let hostID { return hostID.utf8.elementsEqual(host.chip.id.utf8) }
+        // Injected samples predate host-scoped calls.
+        return host.work.chats.contains { $0.chatID == chatID && $0.agent == agentID }
+    }
 }
 
 /// Where the Tools page reads and what its links open: the app's controllers, a test's, or the fixture's sample.
@@ -43,8 +51,10 @@ final class DashboardToolsSource: ObservableObject {
     /// What `check_agent` last said of each agent of a host, by agent.
     let statuses: @MainActor (String) -> [String: BNAgentStatus]
     let isReady: @MainActor (String) -> Bool
+    var hasCurrentWork: @MainActor (String) -> Bool = { _ in false }
     @Published private(set) var checkMacs: [DashboardCheckMac] = []
     private var watchingChecks = false
+    private(set) var setup: DashboardSetupChecks?
     private(set) var hub: DashboardHub?
     private(set) var currentApp: @MainActor (DashboardModel) -> Bool = { _ in true }
     /// The host's MCP servers as its stream gives them; nil: a host the app does not know.
@@ -60,12 +70,30 @@ final class DashboardToolsSource: ObservableObject {
     /// Opens the MCP servers of a host, as its chip menu's "MCP servers…" does: the Settings window's Agents page,
     /// with that host, scrolled to its servers (card A948).
     let openServers: @MainActor (String) -> Void
-    /// The lists read so far, by host. Set by `read(host:)`, or given (the fixture's sample).
-    @Published private(set) var lists: [String: [DashboardToolsList]]
+    @Published private var cachedLists: [String: [DashboardToolsList]]
+    private weak var liveApp: AppModel?
+    private var visit: DashboardToolsVisit?
+
+    var lists: [String: [DashboardToolsList]] {
+        guard hub != nil else { return cachedLists }
+        guard let visit, let id = cachedLists.keys.first, visit.current, current(visit, host: id) else { return [:] }
+        return cachedLists
+    }
+
+    private func current(_ visit: DashboardToolsVisit, host: String) -> Bool {
+        guard self.visit === visit, hasCurrentWork(host) else { return false }
+        if let model = hub?.owner, !currentApp(model) || DashboardToolsSource.of(model) !== self { return false }
+        return true
+    }
+
     /// The part in front and the Mac chosen at the right; kept while the Dashboard shows another page.
     @Published var part = DashboardToolsPart.agents
     /// Nil: the first host.
-    @Published var chosenHost: String?
+    @Published var chosenHost: String? {
+        didSet {
+            if chosenHost != oldValue, hub != nil { stopReading() }
+        }
+    }
     /// Counts the reads, so that an answer for a read that a later one replaced changes nothing.
     private var readNumber: [String: Int] = [:]
     /// Card A967b. The reads under way, by host: a newer read of the host, or the page going, stops one.
@@ -88,7 +116,7 @@ final class DashboardToolsSource: ObservableObject {
         self.readTools = readTools
         self.openSettings = openSettings
         self.openServers = openServers
-        self.lists = lists
+        cachedLists = lists
     }
 
     /// The chats whose lists say what a host's agents may use: for each organization of the host and each agent,
@@ -116,7 +144,25 @@ final class DashboardToolsSource: ObservableObject {
     /// agent. An answer that comes after a newer read of the same host, or for a host the app no longer has, is
     /// dropped.
     func read(host hostID: String) {
-        guard let readTools, let host = hosts().first(where: { $0.chip.id == hostID }) else { return }
+        let host = hosts().first { $0.chip.id == hostID }
+        if hub != nil {
+            stopReading()
+            guard let liveApp, let host, hasCurrentWork(hostID),
+                  let visit = DashboardToolsVisit(host: host, app: liveApp) else { return }
+            self.visit = visit
+            reading[hostID] = Task { @MainActor [weak self] in
+                defer {
+                    if self?.visit === visit { self?.reading[hostID] = nil }
+                }
+                let reply = await visit.read { self?.current(visit, host: hostID) == true }
+                guard let self, !Task.isCancelled, current(visit, host: hostID), let reply else { return }
+                cachedLists = [hostID: reply]
+            }
+            return
+        }
+
+        // Injected sources have no connection or live inventory.
+        guard let readTools, let host else { return }
         let number = (readNumber[hostID] ?? 0) + 1
         readNumber[hostID] = number
         let wanted = Self.chatsToRead(host.work)
@@ -131,7 +177,7 @@ final class DashboardToolsSource: ObservableObject {
                 }
             }
             guard let self, !Task.isCancelled, self.readNumber[hostID] == number, self.hosts().contains(where: { $0.chip.id == hostID }) else { return }
-            self.lists[hostID] = read
+            self.cachedLists[hostID] = read
             self.reading[hostID] = nil
         }
     }
@@ -140,6 +186,10 @@ final class DashboardToolsSource: ObservableObject {
     func stopReading() {
         for task in reading.values { task.cancel() }
         reading = [:]
+        if visit != nil {
+            visit = nil
+            if !cachedLists.isEmpty { cachedLists = [:] }
+        }
     }
 
     /// True while a read of a host is under way.
@@ -159,25 +209,122 @@ final class DashboardToolsSource: ObservableObject {
                 return app.serversModel(onHost: hostID).servers
             },
             allowed: { [weak app] hostID in DashboardToolsAllowedList.of(app?.alwaysAllow, hostID: hostID) },
-            calls: { [weak chat, weak work] in
-                guard let chat, let shown = chat.shown?.chatID else { return [] }
-                return calls(of: chat.state, chatID: shown, agent: work?.hosts().flatMap(\.work.chats).first { $0.chatID == shown }?.agent ?? "")
+            calls: { [weak app] in
+                guard let app else { return [] }
+                return loadedCalls(app)
             },
-            readTools: { [weak work] hostID, chatID in
-                guard let connection = work?.connection(hostID) else { return nil }
-                return try? await connection.listChatTools(chatID)
-            },
+            readTools: nil,
             // The window's opener of Settings pages, as the workspace list's gear uses it.
             openSettings: { [weak work] page in work?.openSettings(page) },
             openServers: { [weak app] hostID in app?.openServersSheet(onHost: hostID) },
             isReady: { [weak chat] hostID in chat?.isReady(hostID) == true })
+        source.liveApp = app
         source.hub = DashboardHub(app: app, source: source)
-        app.followChanges { [weak source] in source?.refreshChecks() }
+        source.setup = DashboardSetupChecks(app, source: source)
+        source.hasCurrentWork = { [weak app] id in currentHost(id, in: app) != nil }
+        app.followChanges { [weak source] in
+            source?.refreshChecks()
+            // A disconnect or pane handoff can leave every dashboard count unchanged.
+            source?.objectWillChange.send()
+        }
         return source
+    }
+
+    // Work survives a reconnect until this connection's first host snapshot.
+    private static func currentHost(_ id: String, in app: AppModel?) -> AppModel.Host? {
+        guard let app, let target = LiveMachineTarget.resolve(id, in: app), !target.welcome.isEmpty,
+              let generation = app.dashboardGeneration(id), let host = app.hosts[id],
+              host.toolSnapshotGeneration == generation, host.state.epoch != nil,
+              app.hosts.values.count(where: { $0.welcomeHostID == target.welcome }) == 1 else { return nil }
+        return host
+    }
+
+    private static func loadedCalls(_ app: AppModel) -> [DashboardToolsCall] {
+        let chat = app.chat
+        guard let shown = chat.shown else { return [] }
+        let key = ChatKey(hostID: shown.hostID, chatID: shown.chatID)
+        guard let host = currentHost(shown.hostID, in: app), BastionID.isValid(host.welcomeHostID),
+              BastionID.isValid(shown.workspaceID), BastionID.isValid(shown.chatID),
+              let selected = app.work.selected, selected.hostID.utf8.elementsEqual(shown.hostID.utf8),
+              selected.workspace.workspaceID.utf8.elementsEqual(shown.workspaceID.utf8),
+              !chat.isBehind(ofChat: shown.chatID, onHost: shown.hostID), chat.sampleState(shown.chatID) == nil,
+              !chat.follows.failed.contains(key), chat.follows.chats[key] == nil,
+              let slot = chat.slots[shown.chatID], slot.chat == shown, let watch = slot.model,
+              !chat.failedToolsWatch(watch), watch.holdsCurrentTranscript(on: host.connection) else { return [] }
+        let state = watch.state
+        // Validate uniqueness on this Mac. A different Mac can legitimately have the same chat ID.
+        let machines = app.work.hosts().filter { $0.chip.id == shown.hostID }
+        guard machines.count == 1, let machine = machines.first,
+              let target = DashboardAgentTarget.targets(machines, chat: chat, fixture: false)[shown.chatID],
+              target.shown == shown, target.matches(state.chat), target.projectCreated > 0,
+              target.projectCreated <= target.workspaceCreated, target.project.projectID == selected.workspace.projectID,
+              target.workspaceCreated == selected.workspace.createdMs, target.chatCreated >= target.workspaceCreated,
+              !selected.workspace.hasError, selected.workspace.moveID.isEmpty, selected.workspace.movedToHostID.isEmpty, selected.workspace.movedMs == 0,
+              let record = machine.work.chats.first(where: { $0.chatID == shown.chatID }),
+              record.chatID.utf8.elementsEqual(shown.chatID.utf8), record.workspaceID.utf8.elementsEqual(shown.workspaceID.utf8),
+              record.nativeSessionID.utf8.elementsEqual(state.chat.nativeSessionID.utf8),
+              record.parentChatID.utf8.elementsEqual(state.chat.parentChatID.utf8),
+              !record.agent.isEmpty, machine.work.agents.count(where: { $0.agentID == record.agent }) == 1,
+              state.lastSeq > 0, state.lastSeq >= record.lastSeq, state.lastSeq >= state.chat.lastSeq else { return [] }
+        let label = [selected.workspace.title, selected.workspace.name].compactMap(OrganizationAccounts.display).first {
+            !$0.contains("@") && !ToolCallText.sensitive($0) && !BastionID.isValid($0)
+        }
+        return summaries(in: state, hostID: shown.hostID, workspace: label)
+    }
+
+    /// Agent titles can be commands or file paths. Only pass fixed categories and verified
+    /// hub names to this page, without parsing arguments or rendering the chat's prose.
+    static func summaries(in state: ChatState, hostID: String, workspace: String?) -> [DashboardToolsCall] {
+        let waiting = Set(state.approvals.map(\.itemID))
+        var metadata = ChatState()
+        metadata.entries = state.entries.compactMap { entry in
+            guard case .item(let item) = entry.body, item.kind == .toolCall, !item.redacted, !item.synthetic,
+                  !entry.isStreaming, !entry.turnID.isEmpty, !waiting.contains(entry.id),
+                  item.status == .completed || item.status == .failed else { return nil }
+            var safe = BNItem()
+            safe.itemID = item.itemID
+            safe.kind = .toolCall
+            safe.status = item.status
+            safe.toolKind = item.toolKind
+            switch item.toolKind {
+            case .read: safe.title = "File read"
+            case .edit: safe.title = "File edit"
+            case .search: safe.title = "Search"
+            case .execute: safe.title = "Command"
+            case .fetch: safe.title = "Web request"
+            case .agent: safe.title = "Agent request"
+            case .question: safe.title = "Question"
+            case .planExit: safe.title = "Plan review"
+            case .mcp:
+                safe.title = "MCP tool"
+                if !item.inputCut, !item.outputCut, !item.textCut, item.inputJson != #"{"cut":true}"# {
+                    safe.name = item.name
+                }
+            case .other: safe.title = "Other tool"
+            default: return nil
+            }
+            return ChatEntry(id: entry.id, turnID: entry.turnID, tsMs: entry.tsMs, body: .item(safe))
+        }
+        let rows = ChatRows.make(metadata, timeZone: .current, locale: .current)
+        // Observe the original transcript so hidden rows still invalidate duplicate IDs.
+        return LoadedToolCall.history(in: state, rows: rows).map { call in
+            var summary = BNItem()
+            summary.kind = .toolCall
+            summary.name = call.line.hubCall.map { "\($0.server) · \($0.tool)" } ?? call.line.name
+            let valid = call.when >= state.chat.createdMs && call.when <= UInt64(Date.distantFuture.timeIntervalSince1970 * 1_000)
+            return DashboardToolsCall(chatID: state.chat.chatID, agentID: state.chat.agent, item: summary,
+                                      atMs: valid ? call.when : 0, hostID: hostID, workspace: workspace)
+        }
+    }
+
+    func calls(on host: WorkHost, in model: DashboardModel) -> [DashboardToolsCall] {
+        guard currentApp(model), hub == nil || liveApp?.chat.shown?.hostID == host.chip.id else { return [] }
+        return calls().filter { $0.belongs(to: host) }
     }
 
     func watchChecks(_ active: Bool) {
         watchingChecks = active
+        if !active { setup?.select(nil) }
         if active {
             refreshChecks()
         } else if !checkMacs.isEmpty {
@@ -190,6 +337,7 @@ final class DashboardToolsSource: ObservableObject {
         guard watchingChecks else { return }
         let current = DashboardCheckMac.connected(in: self)
         if current != checkMacs { checkMacs = current }
+        setup?.refresh()
     }
 
     /// The fixture's: its window's hosts and sample chats, and the sample of part 4 (the Tools drawer's list and

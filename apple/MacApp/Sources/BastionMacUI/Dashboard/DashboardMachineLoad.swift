@@ -221,8 +221,47 @@ final class DashboardMachineLoad: ObservableObject {
         return (reading, reading.at.addingTimeInterval(-target.clockOffset), dates)
     }
 
+    func powerReport(for id: String) -> MachineFacts? {
+        guard case .report(let facts) = details, let (target, _, _) = checked(id),
+              let model = source?.owner, !model.showingProjects, !model.needsYou.windowHidden,
+              !model.needsYou.cover.covered, model.owner?.chief.isOn == false,
+              let board = model.owner?.dashboard, board.canOpenWindow, board.allowsPresentationAction,
+              board.presentationWindow != nil, !board.view.isHiddenOrHasHiddenAncestor,
+              let host = LiveMachineTarget.resolve(id, in: app),
+              host.welcome.utf8.elementsEqual(target.welcome.utf8) else { return nil }
+        return facts
+    }
+
     func detailsState(for id: String) -> Details {
         state(for: id) == .unavailable ? .unavailable : details
+    }
+
+    struct AppsVisit: Hashable {
+        let id: String
+        let name: String
+        let details: UUID
+        let placement: UUID
+    }
+
+    func appsVisit(for id: String) -> AppsVisit? {
+        guard let source, let app, let board = source.owner?.owner?.dashboard,
+              let (host, _, _) = checked(id), host.system == "macos", BastionID.isValid(host.welcome),
+              details != .unsupported, details != .unavailable,
+              let choice = DashboardWorkspaceChoice(id, preference: WorkspaceMachineDefault(app), source: source),
+              choice.currentApp(in: source) === app else { return nil }
+        let name = host.record.name
+        guard TailnetApps.safeName(name), name.utf8.elementsEqual(choice.label.utf8),
+              name != id, name != host.record.deviceID else { return nil }
+        return AppsVisit(id: id, name: name, details: detailsVisit, placement: board.placement)
+    }
+
+    func connectedApps(_ shown: AppsVisit) async throws -> TailnetApps {
+        guard !Task.isCancelled, appsVisit(for: shown.id) == shown,
+              let (host, generation, connection) = checked(shown.id) else { throw CancellationError() }
+        let report = try await connection.tailnetApps(generation: generation, expectedHostID: host.welcome)
+        guard await connection.chatActionGeneration == generation, !Task.isCancelled,
+              appsVisit(for: shown.id) == shown else { throw CancellationError() }
+        return report
     }
 
     func readDetails(_ id: String, visit ticket: UUID) {

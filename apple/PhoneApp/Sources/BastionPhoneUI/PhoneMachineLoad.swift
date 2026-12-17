@@ -64,12 +64,17 @@ struct PhoneMachineLoadButton: View {
     @Environment(\.scenePhase) private var phase
     @State private var showing = false
     @State private var load = PhoneMachineLoad()
+    @State private var apps: PhoneMachineApps?
 
     var body: some View {
         let title = details ? "Check Mac details" : "Load history"
         Button {
             guard phase == .active, !showing, store.loadTarget(mac) == target else { return }
             showing = true
+            if details {
+                let sheet = $showing
+                apps = PhoneMachineApps(mac, store: store, target: target, presented: { sheet.wrappedValue })
+            }
             read()
         } label: {
             Label(title, systemImage: details ? "info.circle" : "chart.xyaxis.line")
@@ -81,9 +86,9 @@ struct PhoneMachineLoadButton: View {
         .buttonStyle(PhonePlainStyle())
         .accessibilityLabel(Text(verbatim: "\(title) for \(mac.machine.name)"))
         .accessibilityIdentifier("machines.health.\(mac.recordID).\(details ? "facts" : "load")")
-        .sheet(isPresented: $showing, onDismiss: { load.clear() }) {
+        .sheet(isPresented: $showing, onDismiss: close) {
             if phase == .active, store.loadTarget(mac) == target {
-                PhoneMachineLoadDetail(name: mac.machine.name, load: load, refresh: { read() })
+                PhoneMachineLoadDetail(name: mac.machine.name, load: load, refresh: { read() }, apps: apps)
             }
         }
         .onChange(of: target) { close() }
@@ -98,6 +103,8 @@ struct PhoneMachineLoadButton: View {
     private func close() {
         showing = false
         load.clear()
+        apps?.close()
+        apps = nil
     }
 }
 
@@ -105,6 +112,7 @@ struct PhoneMachineLoadDetail: View {
     let name: String
     let load: PhoneMachineLoad
     var refresh: @MainActor () -> Void
+    var apps: PhoneMachineApps? = nil
     @Environment(\.dismiss) private var dismiss
 
     var body: some View {
@@ -146,6 +154,10 @@ struct PhoneMachineLoadDetail: View {
                         } else if let facts = load.facts {
                             PhoneMachineFacts(facts: facts)
                         }
+                    }
+                    if load.details, let apps {
+                        Divider()
+                        PhoneMachineAppsPanel(apps: apps)
                     }
                 }
                 .fixedSize(horizontal: false, vertical: true)

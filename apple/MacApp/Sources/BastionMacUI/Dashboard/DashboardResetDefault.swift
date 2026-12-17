@@ -11,17 +11,11 @@ struct DashboardResetDefault: View {
                 .font(look.ui(DashboardMetrics.blockTitleFont, .medium))
                 .foregroundStyle(look.strong)
             if let machine = usage.resetDefaults.first?.machine {
-                Text(verbatim: "On \(machine), chats can resume when the limit resets. Each chat’s own choice wins. Turning this on won’t schedule a restart for chats already waiting without one.")
+                Text(verbatim: "On \(machine), chats can resume when the limit resets. A chat can override the default. The longest wait still applies. Turning this on won’t schedule a restart for chats already waiting without one.")
             }
             ForEach(usage.resetDefaults, id: \.policy.id) { target in
-                let policy = target.policy
                 Rectangle().fill(look.line).frame(height: 0.5)
-                DashboardUsageSwitch(
-                    target: target, look: look, title: policy.owner.name,
-                    switchLabel: "Automatically restart after a limit for \(policy.owner.name) on \(target.machine)",
-                    identifier: "usage-reset-default-\(policy.id)", enabled: true,
-                    resolve: { usage.currentResetDefault(policy.id) }
-                ) { EmptyView() }
+                DashboardResetWindow(usage: usage, target: target, look: look)
             }
         }
         .font(look.ui(DashboardMetrics.bodyFont))

@@ -91,7 +91,7 @@ struct AccountClaudePreference: View {
                 let enabled = active && !editor.locked && live.targets.count > 1
                 AccountRowFrame(
                     label: label,
-                    description: "New Claude chats try this account first when it has room. Running chats keep their account.",
+                    description: "Automatic uses this order to break ties. Check the setting in Usage. Choosing another account here restores account order.",
                     note: active ? editor.change.message : nil, noteIsInfo: editor.change.busy, tokens: tokens
                 ) {
                     ProjectMenuField(

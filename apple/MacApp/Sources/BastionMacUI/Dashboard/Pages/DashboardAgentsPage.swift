@@ -56,6 +56,7 @@ struct DashboardAgentsPage: View {
     /// Each click that puts an agent in front: a narrow tab scrolls to it.
     @State private var clicks = 0
     @State private var folded: Set<String>?
+    @State private var usage = AgentsFleetUsage()
     @State private var leadOrder: [DashboardRowKey] = []
 
     init(model: DashboardModel) {
@@ -67,6 +68,8 @@ struct DashboardAgentsPage: View {
         let state = link.visible(in: model.state)
         let ordered = AgentsData.forTree(state, keeping: leadOrder)
         let front = link.front(in: state)
+        let fleet = AgentsFleetTarget(in: model, link: link, matching: usage.target)
+        let reports = fleet == nil ? [:] : usage.reports
         let visit = link.projectVisit
         GeometryReader { proxy in
             let stacked = proxy.size.width < DashboardAgentsMetrics.sideFrom
@@ -75,13 +78,16 @@ struct DashboardAgentsPage: View {
                 ScrollView {
                     VStack(alignment: .leading, spacing: DashboardMetrics.gap) {
                         AgentsHead(model: model, link: link, state: model.layout() == .notion ? ordered : state) { choose($0, visit: visit) }
+                        if !model.isFixture, let work = model.registeredApp()?.work, model.owner?.work === work {
+                            AgentsFleetControls(model: model, link: link, usage: usage, shown: fleet, updates: work.objectWillChange)
+                        }
                         if !stacked, front != nil || link.showsChief {
                             HStack(alignment: .top, spacing: DashboardMetrics.gap) {
-                                tree(front, in: ordered)
+                                tree(front, in: ordered, reports: reports)
                                 side(front, in: state, visible: visible).frame(width: DashboardAgentsMetrics.side)
                             }
                         } else {
-                            tree(front, in: ordered)
+                            tree(front, in: ordered, reports: reports)
                             side(front, in: state, visible: visible).id(AgentsID.monitor)
                         }
                     }
@@ -153,7 +159,7 @@ struct DashboardAgentsPage: View {
         if scroll { clicks += 1 }
     }
 
-    private func tree(_ front: DashboardAgent?, in state: DashboardState) -> some View {
+    private func tree(_ front: DashboardAgent?, in state: DashboardState, reports: [String: AgentFleetReport]) -> some View {
         let visit = link.projectVisit
         return VStack(alignment: .leading, spacing: DashboardAgentsMetrics.cardGap) {
             AgentsChiefCard(look: model.look, chief: model.chief, selected: link.showsChief) {
@@ -163,15 +169,15 @@ struct DashboardAgentsPage: View {
                 AgentsEmpty(look: model.look, link: link,
                             project: state.emptyProjects.first(where: { $0.id == link.projectID }))
             } else {
-                leads(front, in: AgentsChief.ordinary(state), visit: visit)
+                leads(front, in: AgentsChief.ordinary(state), visit: visit, reports: reports)
             }
         }
     }
 
-    private func leads(_ front: DashboardAgent?, in state: DashboardState, visit: UUID) -> some View {
+    private func leads(_ front: DashboardAgent?, in state: DashboardState, visit: UUID, reports: [String: AgentFleetReport]) -> some View {
         AgentsTree(
             model: model, link: link, state: state, front: front?.id,
-            folded: folded ?? AgentsData.foldedAtFirst(model.state),
+            folded: folded ?? AgentsData.foldedAtFirst(model.state), fleet: reports,
             select: { choose($0, visit: visit) },
             fold: { id in
                 guard visit == link.projectVisit, model.page == .agents, model.allowsDashboardAction else { return }

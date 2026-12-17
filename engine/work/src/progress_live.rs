@@ -196,6 +196,8 @@ impl Engine {
         let dirty = std::mem::take(&mut *lock(&shared.dirty));
         let mut ids = dirty.ids;
         if dirty.all {
+            // A removal can take both the workspace and its progress out of the snapshot.
+            ids.extend(lock(&shared.sent).keys().cloned());
             self.registry().publish(|snapshot| {
                 ids.extend(snapshot.workspaces.iter().map(|workspace| workspace.workspace_id.clone()));
                 // Also those that are gone: their progress leaves the snapshot.
@@ -234,7 +236,7 @@ impl Engine {
 
     /// The facts of a workspace (7.1), or `None` when it has no progress.
     /// Its review file as last looked at (`review_of`).
-    fn progress_facts(&self, workspace_id: &str) -> Result<Option<Facts>, EngineError> {
+    fn progress_facts(&self, workspace_id: &str) -> Result<Option<(Facts, ProjectRow)>, EngineError> {
         let Some((workspace, chats, project)) = self.with_progress(workspace_id)? else {
             return Ok(None);
         };
@@ -245,14 +247,15 @@ impl Engine {
             .unwrap_or_default();
         let answers = self.store(|s| s.test_answers(workspace_id))?;
         let now = now_ms();
-        Ok(Some(Facts {
+        let facts = Facts {
             tests: test_items(&review, &answers, now),
             workspace,
             chats,
             git,
-            base: project.settings.base_branch,
+            base: project.settings.base_branch.clone(),
             now_ms: now,
-        }))
+        };
+        Ok(Some((facts, project)))
     }
 
     /// Looks at the review file of a git workspace (7.4 rule 2) and gives
@@ -324,15 +327,15 @@ impl Engine {
             }
         }
         let _turn = shared.turn.lock().await;
-        let computed = match self.progress_facts(workspace_id) {
-            Ok(facts) => facts.as_ref().map(progress),
+        let facts = match self.progress_facts(workspace_id) {
+            Ok(facts) => facts,
             // The progress sent last stays.
             Err(error) => {
                 tracing::warn!(%error, workspace = %workspace_id, "the progress of a workspace could not be computed");
                 return None;
             }
         };
-        let Some(mut computed) = computed else {
+        let Some((facts, project)) = facts else {
             self.registry().publish(|snapshot| {
                 snapshot.workspace_progress.retain(|old| old.workspace_id != workspace_id);
                 None
@@ -340,8 +343,17 @@ impl Engine {
             lock(&shared.sent).remove(workspace_id);
             lock(&shared.reviews).remove(workspace_id);
             self.inner.push.forget_review(workspace_id);
+            self.inner.activity.forget(workspace_id);
             return None;
         };
+        let mut target = crate::review::activity::scope(&facts.workspace, &project);
+        let origin = if crate::engine::is_host_path(&project.origin_url) {
+            ""
+        } else {
+            &project.origin_url
+        };
+        let mut computed = progress(&facts);
+        let mut observed = None;
         let due = lock(&shared.sent)
             .get(workspace_id)
             .map(|at| *at + PROGRESS_EVERY)
@@ -350,17 +362,46 @@ impl Engine {
         let mut review = None;
         self.registry().publish(|snapshot| {
             // Removed or archived since its facts were read.
-            let has = snapshot
+            let mut workspaces = snapshot
                 .workspaces
                 .iter()
-                .any(|workspace| workspace.workspace_id == workspace_id && has_progress_state(workspace));
-            if !has {
+                .filter(|workspace| workspace.workspace_id == workspace_id && has_progress_state(workspace));
+            let Some(live) = workspaces.next() else {
+                target = None;
                 self.inner.push.forget_review(workspace_id);
                 snapshot.workspace_progress.retain(|old| old.workspace_id != workspace_id);
                 return None;
+            };
+            // The registry can change while the facts are read. Do not transfer a stage to a replacement.
+            let mut projects = snapshot.projects.iter().filter(|row| row.project_id == project.project_id);
+            if live != &facts.workspace
+                || workspaces.next().is_some()
+                || !projects.next().is_some_and(|row| {
+                    row.created_ms == project.created_ms
+                        && row.organization_id == project.organization_id
+                        && row.kind == project.kind as i32
+                        && !row.chief
+                        && row.origin_url == origin
+                        && row.settings.as_ref().is_some_and(|settings| settings.base_branch == facts.base)
+                })
+                || projects.next().is_some()
+            {
+                target = None;
             }
-            let old = snapshot.workspace_progress.iter().position(|old| old.workspace_id == workspace_id);
-            if old.is_some_and(|at| same(&snapshot.workspace_progress[at], &computed)) {
+            let mut prior = snapshot
+                .workspace_progress
+                .iter()
+                .enumerate()
+                .filter(|(_, old)| old.workspace_id == workspace_id);
+            let old = prior.next();
+            if prior.next().is_some() {
+                target = None;
+            }
+            if let Some((_, current)) = old
+                && same(current, &computed)
+            {
+                // The first Ready reading can match the stage already shown during creation.
+                observed = Some((None, current.stage, current.updated_ms));
                 return None;
             }
             if due.is_some() {
@@ -368,14 +409,20 @@ impl Engine {
                 return None;
             }
             computed.updated_ms = now_ms();
+            observed = Some((old.map(|(_, previous)| previous.stage), computed.stage, computed.updated_ms));
             review = self.inner.push.review_changed(snapshot, &computed);
-            match old {
+            match old.map(|(at, _)| at) {
                 Some(at) => snapshot.workspace_progress[at] = computed.clone(),
                 None => snapshot.workspace_progress.push(computed.clone()),
             }
             published = true;
             Some(Event::WorkspaceProgressUpserted(computed))
         });
+        if target.is_none() {
+            self.inner.activity.forget(workspace_id);
+        } else if let Some((previous, current, at_ms)) = observed {
+            self.inner.activity.stage(target, workspace_id, previous, current, at_ms);
+        }
         if let Some(review) = review {
             review.send(self);
         }

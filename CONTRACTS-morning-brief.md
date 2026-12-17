@@ -1,0 +1,11 @@
+# Local morning reminder
+
+This is an iPhone-only calendar reminder for the Morning brief at 8 switch in testing-ui phone-d1.notify-toggles. It is independent of the per-device agent and review alerts in CONTRACTS-notifications.md. No Mac generates, schedules or delivers this reminder. No host or protocol change.
+
+The switch starts off. The description explains that this is one local reminder to check Home at 08:00 each day, not an overnight summary. Use Limits.morningBriefHour for the hour. Follow the phone's local clock even after changes of time zone. No content is fetched in the background. The reminder contains only the app name and a generic invitation to check Home. No project, count, machine, chat, credential, category, action, sound, badge, private payload or deep link.
+
+Use one stable, distinct local notification identifier and a repeating daily UNCalendarNotificationTrigger. Require an existing verified pairing and notification permission. Use the existing permission flow. Never prompt on arrival, activation or reconnect. If permission is absent, keep the switch off and point to Notifications. Never retry a refusal. No real notification center operations from fixtures or tests.
+
+Show the confirmed local schedule. Serialize changes and reconcile the pending request after adding or removing it, on activation and after pairing changes. Never let a delayed add undo an opt-out. Remove only this reminder, including delivered copies, after opt-out, loss of notification permission or loss of the last pairing. Do not require the Mac to be online or keep new per-Mac settings. Reject stale or unexpected content. Surface failures honestly. A missing request never means enabled.
+
+Continue to use the sole system notification delegate. Only the exact local reminder and an ordinary tap may request Home. Never interpret an incoming push as a local reminder. Safely open the existing dashboard rather than restoring the last chat on a cold start. Preserve any draft, modal, live recording, pairing flow, pending approval and active work. If the destination is unsafe, bring the app forward with its current view intact. Never trigger actions, grants, extra detail reads or navigation to any specific chat.

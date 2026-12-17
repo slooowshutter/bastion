@@ -11,6 +11,10 @@ struct DashboardMachineFactsPanel: View {
         VStack(alignment: .leading, spacing: DashboardMachinesMetrics.cardGap) {
             button
             result
+            if let visit = load.appsVisit(for: hostID), visit.name == name {
+                DashboardMachineApps(visit: visit, look: look, load: load)
+                    .id(visit)
+            }
         }
         .font(look.ui(DashboardMetrics.smallFont))
         .foregroundStyle(look.soft)

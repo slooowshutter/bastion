@@ -143,6 +143,19 @@ final class ChatSettings: ObservableObject {
     // Changing a send preference and then restoring it still retires an open picker.
     private(set) var sendRevision = UUID()
     private(set) var modelRevision = UUID()
+    private(set) var projectRevision = UUID()
+
+    func projectChat(_ scope: String) -> [String: String]? {
+        defaults.dictionary(forKey: "settings.projects.chat." + scope) as? [String: String]
+    }
+
+    func saveProjectChat(_ choice: [String: String]?, scope: String) {
+        guard projectChat(scope) != choice else { return }
+        objectWillChange.send()
+        projectRevision = UUID()
+        let key = "settings.projects.chat." + scope
+        if let choice { defaults.set(choice, forKey: key) } else { defaults.removeObject(forKey: key) }
+    }
     /// The models of the agents of the first connected machine. `nil`: no machine is connected.
     private(set) var modelCatalog: [NewChatModel]?
     /// The efforts of Claude Code's list on that machine.

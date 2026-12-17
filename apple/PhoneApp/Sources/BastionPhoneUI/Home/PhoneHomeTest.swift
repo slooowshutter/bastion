@@ -1,3 +1,4 @@
+import BastionKit
 import SwiftUI
 
 private typealias C = PhoneTheme.Color
@@ -19,9 +20,25 @@ struct PhoneHomeTestVisit {
     }
 
     func works(_ test: NeedsYouTest, expanded: @escaping @MainActor () -> Bool) {
+        submit(.works, for: test, expanded: expanded)
+    }
+
+    func later(_ test: NeedsYouTest, expanded: @escaping @MainActor () -> Bool) {
+        submit(.later, for: test, expanded: expanded)
+    }
+
+    func sendNote(_ shown: String, for test: NeedsYouTest, currentNote: @escaping @MainActor () -> String?) {
+        guard NeedsYouAnswers.HomeTestAction.validNote(shown) else { return }
+        submit(.doesNotWork, for: test, note: shown.trimmingCharacters(in: .whitespacesAndNewlines)) {
+            currentNote()?.utf8.elementsEqual(shown.utf8) == true
+        }
+    }
+
+    private func submit(_ answer: BNTestAnswer, for test: NeedsYouTest, note: String = "",
+                        expanded: @escaping @MainActor () -> Bool) {
         guard current(test) else { return }
-        answers.send(.works, note: "", for: test, model: model,
-                     home: .init(visit: id, permits: { visible() && expanded() }, report: report))
+        answers.send(answer, note: note, for: test, model: model,
+                     home: .init(visit: id, permits: { current(test) && expanded() }, report: report, answer: answer))
     }
 }
 
@@ -79,14 +96,10 @@ struct PhoneHomeTest: View {
         let expanded: @MainActor () -> Bool = { review?.id == shown.id && current }
         return VStack(alignment: .leading, spacing: 0) {
             NeedsYouTestInstructions(test: shown.test, ids: ids, permitsOpening: expanded)
-            AnswerButton(title: "Works", filled: true, sending: test.sending == .works,
-                         off: test.sending != nil || !visit.answers.canAnswer(shown.test, model: visit.model)) {
-                guard expanded() else { return }
-                interacted()
-                visit.works(shown.test, expanded: expanded)
-            }
-            .accessibilityIdentifier(ids + ".works")
-            .padding(.top, H.gap)
+            PhoneHomeTestAnswers(test: shown.test, visit: visit, ids: ids, sending: test.sending,
+                                 interacted: interacted, expanded: expanded)
+                .id(shown.id)
+                .padding(.top, H.gap)
             if let failure = test.failure {
                 Text(verbatim: failure).phoneFont(H.detailSize).foregroundStyle(C.amber)
                     .fixedSize(horizontal: false, vertical: true)

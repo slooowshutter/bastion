@@ -13,7 +13,7 @@ extension DashboardBuildDraft: Identifiable {
 /// The words of Build it and of the Asks page.
 enum DashboardAsksWords {
     static let sheetTitle = "Build it"
-    static let sheetText = "Bastion makes a workspace in the project, puts this in its .context/ folder, and starts the agent on it."
+    static let sheetText = "Can’t verify the Mac, project and agent. Check the selection or reopen Build it."
     static let notePlaceholder = "What should it build?"
     static func noProject(_ host: String) -> String { "\(host) has no project yet. Add one in Settings → Projects." }
     static func noteTooLong(_ bytes: Int) -> String { "The note is too long: \(bytes) bytes, \(Limits.buildNoteMaxBytes) at most." }
@@ -35,7 +35,7 @@ enum DashboardAsksWords {
 struct DashboardBuildSheet: View {
     let look: DashboardLook
     @State private var draft: DashboardBuildDraft
-    /// The host's name, for a host with no project.
+    /// The source Mac’s name when the sheet was presented.
     let hostName: String
     let start: (DashboardBuildDraft) -> Void
     /// Start was pressed: a second press, or a held ⌘↩, starts nothing more.
@@ -55,14 +55,23 @@ struct DashboardBuildSheet: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
             Text(draft.retryOf == nil ? DashboardAsksWords.sheetTitle : "Try again on \(hostName)").font(look.ui(16, .semibold)).foregroundStyle(look.strong)
-            Text(draft.retryOf == nil ? DashboardAsksWords.sheetText : "Start creates a new workspace and runs the agent again. The earlier workspace and its files stay on the Mac.")
-                .font(look.ui(12.5)).foregroundStyle(look.soft).lineSpacing(2)
-                .fixedSize(horizontal: false, vertical: true)
-                .padding(.top, 4)
+            Group {
+                if draft.retryOf != nil {
+                    Text("Start creates a new workspace and runs the agent again. The earlier workspace and its files stay on the Mac.")
+                } else if let dashboard = draft.reviewDashboard {
+                    Summary(dashboard: dashboard, draft: draft, hostName: hostName)
+                } else {
+                    Text(DashboardAsksWords.sheetText)
+                }
+            }
+            .font(look.ui(12.5)).foregroundStyle(look.soft).lineSpacing(2)
+            .fixedSize(horizontal: false, vertical: true)
+            .padding(.top, 4)
+            .accessibilityIdentifier("build.summary")
             source.padding(.top, 16)
-            field("Project", aside: "on \(hostName)") {
+            field("Project", aside: draft.retryOf == nil ? nil : "on \(hostName)") {
                 if draft.projects.isEmpty {
-                    Text(DashboardAsksWords.noProject(hostName))
+                    Text(draft.retryOf == nil ? "No project is available. Check the names in Settings → Projects." : DashboardAsksWords.noProject(hostName))
                         .font(look.ui(12.5)).foregroundStyle(look.amber).fixedSize(horizontal: false, vertical: true)
                 } else {
                     menu(draft.project(draft.projectID), glyph: "folder", id: "build.project") {
@@ -154,6 +163,17 @@ struct DashboardBuildSheet: View {
         .background(DashboardLook.mix(look.tokens.raised, 0.16, look.tokens.sheet))
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier("build.sheet")
+    }
+
+    private struct Summary: View {
+        @ObservedObject var dashboard: DashboardModel
+        let draft: DashboardBuildDraft
+        let hostName: String
+
+        var body: some View {
+            let text = DashboardAsks.of(dashboard).buildSummary(draft, hostName: hostName) ?? DashboardAsksWords.sheetText
+            Text(verbatim: text)
+        }
     }
 
     /// What it starts from: the post's author and first line, or the idea's title and first line.

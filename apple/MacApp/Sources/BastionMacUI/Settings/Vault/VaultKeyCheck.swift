@@ -5,12 +5,13 @@ struct VaultKeyCheck: Hashable {
     enum Status: Equatable { case checking, accepted, failed(Problem) }
 
     enum Problem {
-        case changed, refused, rateLimited, unavailable, unconfirmed
+        case changed, refused, paymentRequired, rateLimited, unavailable, unconfirmed
 
         static func reason(_ message: String) -> Self {
             switch message {
             case "This key changed. Refresh the Vault and try again.": .changed
             case "The provider refused this key.", "ElevenLabs refused Text to Speech access.": .refused
+            case "The provider requires payment for this key.": .paymentRequired
             case "The provider rate-limited the check.": .rateLimited
             case "Could not reach the provider.": .unavailable
             default: .unconfirmed
@@ -35,6 +36,7 @@ struct VaultKeyCheck: Hashable {
         switch problem {
         case .changed: "The key list changed. Reopen the Vault to refresh it."
         case .refused: "Key refused for \(scope). Check the key and its permissions."
+        case .paymentRequired: "Payment required for \(scope). Check billing or move this key to last if another key is available."
         case .rateLimited: "Too many requests. Check \(scope) again later."
         case .unavailable: "The host couldn’t reach the provider to check \(scope)."
         case .unconfirmed: "Couldn’t confirm \(scope). Check the saved key and make sure the host is up to date."

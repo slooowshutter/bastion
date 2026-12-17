@@ -113,12 +113,16 @@ final class DashboardUsage: ObservableObject {
     private weak var switchingApp: AppModel?
     @Published private(set) var switching: [AccountSwitchAction.Target] = []
     @Published private(set) var resetDefaults: [UsageChange<ResetDefault>.Target] = []
+    @Published private var resetVisitID = UUID()
     @Published private(set) var waiting: Waiting?
     @Published private var limitOwners: [BNOrganization]?
     private var limitReport: DashboardUsageWarning.Report?
     @Published private(set) var split: WindowSplit?
     private var splitTask: Task<Void, Never>?
     let orderChange = UsageChange<ClaudePreference>()
+    let modeEditor = ClaudeModeEditor()
+    @Published private var modeID = UUID()
+    private(set) var modeReview: ModeVisit?
     let move = DashboardUsageMove()
     @Published private(set) var chosen: UsageChange<ClaudePreference>.Target?
 
@@ -210,17 +214,25 @@ final class DashboardUsage: ObservableObject {
             data = stale
         }
         let source = verifiedHost()
-        if let chosen, preference(for: chosen.policy.account.name) != chosen { clearPreference() }
         let next = source?.switches ?? []
         if switching != next { switching = next }
         let defaults = restartTargets(source)
-        if resetDefaults != defaults { resetDefaults = defaults }
+        if resetDefaults != defaults {
+            resetVisitID = UUID()
+            resetDefaults = defaults
+        }
         let waits = source?.waiting
         if waiting != waits { waiting = waits }
         let owners = source?.work.organizations
         if let limitReport, let owners, !limitReport.matches(owners) { self.limitReport = nil }
         if source == nil, switchingApp?.work.isConnected(data.hostID) != true { limitReport = nil }
         if limitOwners != owners { limitOwners = owners }
+        if let target = chosen ?? orderChange.target {
+            let current = preference(for: target.policy.account.name)
+            orderChange.updated(current)
+            if let chosen, chosen != current { self.chosen = nil }
+        }
+        if let modeReview, modeVisit(for: modeReview.target.policy.account.name) != modeReview { clearMode() }
         if let split, split.request != splitRequest(for: split.request.account) { closeSplit() }
         move.updated(in: self)
         syncDaily()
@@ -276,17 +288,101 @@ final class DashboardUsage: ObservableObject {
 
     func preference(for name: String) -> UsageChange<ClaudePreference>.Target? {
         guard let source = verifiedHost(), source.unambiguous, limitOwners == source.work.organizations,
+              let app = switchingApp, !app.stopping, let revision = app.dashboardGeneration(source.id),
+              let epoch = app.hosts[source.id]?.state.epoch,
               let policy = ClaudePreference(name, in: source.work.organizations),
               policy.owner.accounts.allSatisfy({ OrganizationAccounts.display($0.name) == $0.name }),
               policy.owner.accountChange.isEmpty || ChatAccounts.Change(rawValue: policy.owner.accountChange) != nil
         else { return nil }
-        return .init(hostID: source.id, machine: source.machine, connection: source.connection, policy: policy)
+        return .init(hostID: source.id, machine: source.machine, connection: source.connection, policy: policy,
+                     revision: revision, epoch: epoch)
+    }
+
+    struct ResetVisit: Equatable {
+        let target: ResetWindowEditor.Target
+        let mac: LiveMachineTarget
+        let placement: UUID
+        let registration: Int
+        let forward: Int
+        let id: UUID
+    }
+
+    /// A record ID identifies the selection. The command must use the verified welcome ID.
+    func resetVisit(for first: ResetWindowEditor.Target, checkCover: Bool) -> ResetVisit? {
+        guard let dashboard, let board = dashboard.owner?.dashboard, board.model === dashboard,
+              let app = switchingApp, let mac = LiveMachineTarget.resolve(first.hostID, in: app),
+              mac.connection === first.connection, BastionID.isValid(mac.welcome),
+              mac.record.name.utf8.elementsEqual(first.machine.utf8),
+              let stream = app.dashboardGeneration(first.hostID), let epoch = app.hosts[first.hostID]?.state.epoch,
+              currentResetDefault(first.policy.id) == first, !checkCover || uncovered(in: app) else { return nil }
+        let target = ResetWindowEditor.Target(hostID: mac.welcome, machine: first.machine, connection: mac.connection,
+                                              policy: first.policy, revision: stream, epoch: epoch)
+        return ResetVisit(target: target, mac: mac, placement: board.placement, registration: dashboard.appGeneration,
+                          forward: dashboard.forward, id: resetVisitID)
+    }
+
+    struct ModeVisit: Equatable {
+        let target: ClaudeModeEditor.Target
+        let mac: LiveMachineTarget
+        let placement: UUID
+        let registration: Int
+        let forward: Int
+        var id: UUID
+    }
+
+    func modeVisit(for name: String) -> ModeVisit? {
+        guard let first = preference(for: name), first.policy.first, first.policy.owner.createdMs > 0,
+              let dashboard, let board = dashboard.owner?.dashboard, board.model === dashboard,
+              let app = switchingApp, let mac = LiveMachineTarget.resolve(first.hostID, in: app),
+              mac.connection === first.connection, BastionID.isValid(mac.welcome),
+              app.pairing.protocolVersion(ofHost: first.hostID) == Limits.protocolVersion,
+              mac.record.name.utf8.elementsEqual(first.machine.utf8),
+              let host = app.hosts[first.hostID], let epoch = host.state.epoch,
+              let stream = app.dashboardGeneration(first.hostID),
+              ClaudePreference(name, in: host.work.organizations) == first.policy else { return nil }
+        // The record ID locates this Mac in the app. The connection checks its verified welcome ID.
+        let target = ClaudeModeEditor.Target(hostID: mac.welcome, machine: first.machine, connection: mac.connection,
+                                            policy: first.policy, revision: stream, epoch: epoch)
+        return .init(target: target, mac: mac, placement: board.placement, registration: dashboard.appGeneration,
+                     forward: dashboard.forward, id: modeID)
+    }
+
+    private func currentMode(_ visit: ModeVisit) -> ClaudeModeEditor.Target? {
+        guard !orderChange.busy, !orderChange.prepared, move.pending == nil,
+              modeVisit(for: visit.target.policy.account.name) == visit,
+              let app = switchingApp, uncovered(in: app) else { return nil }
+        return visit.target
+    }
+
+    func editMode(_ choice: ClaudeModeEditor.Mode?, from visit: ModeVisit) async {
+        guard !modeEditor.busy, currentMode(visit) != nil,
+              choice == nil || (modeReview == visit && modeEditor.mode(for: visit.target) != nil) else { return }
+        orderChange.cancel()
+        chosen = nil
+        // A second check retires the buttons that offered the earlier revision.
+        modeID = UUID()
+        var request = visit
+        request.id = modeID
+        modeReview = request
+        let current: @MainActor () -> ClaudeModeEditor.Target? = { [weak self, request] in self?.currentMode(request) }
+        if let choice {
+            await modeEditor.select(choice, for: request.target, current: current)
+        } else {
+            await modeEditor.check(request.target, current: current)
+        }
+    }
+
+    private func clearMode() {
+        modeID = UUID()
+        modeReview = nil
+        modeEditor.clear()
     }
 
     /// There is one pending order for the page, even when several cards can change it.
     func choose(_ target: UsageChange<ClaudePreference>.Target) async {
-        guard move.pending == nil, !target.policy.first, !orderChange.busy, !orderChange.prepared,
+        guard move.pending == nil, !modeEditor.busy, !target.policy.first, !orderChange.busy, !orderChange.prepared,
               preference(for: target.policy.account.name) == target else { return }
+        clearMode()
         chosen = target
         _ = await orderChange.prepare(target, current: { self.preference(for: target.policy.account.name) })
     }
@@ -297,9 +393,10 @@ final class DashboardUsage: ObservableObject {
     }
 
     func clearPreference() {
-        guard chosen != nil else { return }
+        resetVisitID = UUID()
+        clearMode()
         orderChange.updated(nil)
-        chosen = nil
+        if chosen != nil { chosen = nil }
     }
 
     func currentWait(_ target: UsageWaitAction.Target, order: [String]) -> UsageWaitAction.Target? {
@@ -316,7 +413,7 @@ final class DashboardUsage: ObservableObject {
     /// when building a SwiftUI row.
     func moveSource(checkCover: Bool) -> DashboardUsageMove.Source? {
         guard let source = verifiedHost(), source.unambiguous, let dashboard, let app = switchingApp,
-              !app.stopping, !orderChange.busy, !orderChange.prepared,
+              !app.stopping, !modeEditor.busy, !orderChange.busy, !orderChange.prepared,
               let owner = dashboard.owner, let board = owner.dashboard, board.model === dashboard,
               !data.loadingLimits, data.summary.error.isEmpty, let report = limitReport,
               let generation = report.generation, report.matches(source.work.organizations),
@@ -436,9 +533,11 @@ final class DashboardUsage: ObservableObject {
         let host = controller?.host()
         let changed = host?.id != data.hostID || connection !== host?.connection
         guard changed || !data.isLoading else { return }
+        clearMode()
         move.clear()
         clearDaily()
         closeSplit()
+        resetVisitID = UUID()
         asks += 1
         reportAsks += 1
         let mine = asks
@@ -858,7 +957,8 @@ final class DashboardUsage: ObservableObject {
         guard let (visit, host) = workspaceHost(generation: generation), let app = switchingApp else { return nil }
         let targets = DashboardAgentTarget.targets(app.chat.hosts(), chat: app.chat, fixture: false)
         return .init(
-            origin: .init(visit: visit, targets: targets), connection: host.connection,
+            origin: .init(visit: visit, targets: targets, workspaces: host.work.workspaces, chats: host.work.chats),
+            connection: host.connection,
             work: host.work, verifiedOffset: host.verifiedClockOffset)
     }
 
@@ -884,11 +984,13 @@ final class DashboardUsage: ObservableObject {
 
     func workspaceTurns(_ row: DashboardUsageShare, period: SpendRequest, checkCover: Bool) -> DashboardWorkspaceTurns.Source? {
         guard row.opens, row.hostID == period.host, allWorkspaceRows.contains(row),
-              let (source, loaded, app) = workspaceSource(for: period),
-              source.allows(row.id, from: loaded, through: period.interval.upperBound, chat: app.chat),
-              !checkCover || uncovered(in: app)
+              let (source, loaded, app) = workspaceSource(for: period)
         else { return nil }
-        return source
+        var verified = source
+        guard verified.allows(row.id, from: loaded, through: period.interval.upperBound, chat: app.chat),
+              !checkCover || uncovered(in: app) else { return nil }
+        verified.reportOrigin = loaded
+        return verified
     }
 
     // MARK: Daily prices

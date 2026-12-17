@@ -16,14 +16,14 @@ mod pools;
 pub(crate) use pools::provider::save_provider;
 
 pub(crate) use pools::{
-    check_locked_primary, guard_primary, has_voice_backups, key_refused, keys_for_voice_file, legacy_speech_keys, ordered_keys,
-    ordered_keys_locked, retire_labels,
+    check_locked_primary, guard_primary, has_voice_backups, key_refused, keys_for_voice_file, legacy_speech_keys, matches_value,
+    ordered_keys, ordered_keys_locked, retire_labels,
 };
 
 use std::path::{Path, PathBuf};
 use std::sync::{Mutex, MutexGuard};
 
-use bastion_core::limits::{VAULT_KEYS_MAX, VAULT_NAME_MAX_BYTES, VAULT_VALUE_MAX_BYTES};
+use bastion_core::limits::{VAULT_KEYS_MAX, VAULT_MASK_MIN_CHARS, VAULT_NAME_MAX_BYTES, VAULT_VALUE_MAX_BYTES};
 use bastion_core::{EngineError, Paths, Secret};
 use bastion_protocol::ids::new_id;
 use bastion_protocol::pb;
@@ -196,6 +196,7 @@ fn set_key(paths: &Paths, set: &pb::SetVaultKey) -> Result<(pb::Vault, bool), En
             let Some(index) = vault.keys.iter().position(|key| key.key_id == key_id) else {
                 return Err(EngineError::not_found(NOT_IN_VAULT));
             };
+            pools::edit_pool(&vault, key_id, "")?;
             let name = match set.name.trim() {
                 "" => vault.keys[index].name.clone(),
                 _ => checked_name(&vault, &set.name, key_id)?.to_string(),
@@ -229,6 +230,9 @@ fn remove_key(paths: &Paths, key_id: &str) -> Result<(pb::Vault, bool), EngineEr
         }
         return Err(EngineError::not_found(NOT_IN_VAULT));
     };
+    if key_id != X {
+        pools::edit_pool(&vault, key_id, "")?;
+    }
     // A caller of the original single-key command cannot confirm unseen alternatives.
     if pools::has_backups(&vault, key_id) {
         return Err(EngineError::new(
@@ -354,7 +358,7 @@ fn masked(value: &Secret) -> String {
     let chars: Vec<char> = value.expose().chars().collect();
     match chars.len() {
         0 => String::new(),
-        1..16 => DOTS.to_string(),
+        1..VAULT_MASK_MIN_CHARS => DOTS.to_string(),
         n => format!(
             "{}{DOTS}{}",
             chars[..4].iter().collect::<String>(),

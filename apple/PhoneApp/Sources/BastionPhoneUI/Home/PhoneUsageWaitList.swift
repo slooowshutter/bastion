@@ -91,13 +91,14 @@ struct PhoneUsageWaitList: View {
             PhoneUsageToggle<UsageWait>(
                 target: target, current: {
                     guard let live = current(), live.map(\.policy.id) == order else { return nil }
-                    return live.first { $0.policy.id == wait.id && $0.policy.canChange }
+                    return live.first { $0.policy.id == wait.id && $0.policy.canChangeRestart }
                 },
                 scope: "usage.wait", label: "Restart automatically",
                 spoken: "Restart \(wait.title) automatically in \(wait.workspace) on \(target.machine)",
                 question: "Change restart for this chat?",
-                notice: { wait.restartNotice(now: now, timeZone: .current, locale: .current) }, activity: activity)
-                .disabled(!wait.canChange || visit != nil)
+                notice: { wait.restartNotice(now: now, timeZone: .current, locale: .current) },
+                held: wait.resetTooFar, activity: activity)
+                .disabled(!wait.canChangeRestart || visit != nil)
             if let model, let pick = PhoneUsageWaitChoice(target, recordID: recordID, model: model, live: { [available, current] in
                 available() ? current() : nil
             }) {

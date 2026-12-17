@@ -144,7 +144,9 @@ public struct WorkspaceTurnReport: Equatable, Sendable {
     }
 
     init?(_ report: BNUsageReport, hostID: String, workspaceID: String, fromMs: UInt64, toMs: UInt64) {
-        guard !report.cut, report.rows.count <= Limits.usageRowsMax, !hostID.isEmpty, Self.valid(workspaceID, fromMs: fromMs, toMs: toMs) else { return nil }
+        guard !report.cut, report.rows.count <= Limits.usageRowsMax, report.priceCoverage.isEmpty,
+              report.workspaceModels.isEmpty, report.dayCoverage.isEmpty, !hostID.isEmpty,
+              Self.valid(workspaceID, fromMs: fromMs, toMs: toMs) else { return nil }
         var turns = [Turn]()
         for row in report.rows {
             guard row.keys.count == 2,

@@ -83,7 +83,7 @@ final class VoiceProvidersFeed: ObservableObject {
 
     func state(_ hostID: String) -> VoiceProvidersState { states[hostID] ?? VoiceProvidersState() }
 
-    func poolChanged(_ hostID: String, provider: String) {
+    func poolChanged(_ hostID: String, provider: String, excluding secret: String = "") {
         switch provider {
         case "azure", "elevenlabs", "openrouter": break
         default: return
@@ -98,10 +98,10 @@ final class VoiceProvidersFeed: ObservableObject {
             }
             listing.readAgain = listing.reading
         }
-        if !state.reading { read(hostID) }
+        if !state.reading { read(hostID, excluding: secret) }
     }
 
-    func read(_ hostID: String) {
+    func read(_ hostID: String, excluding secret: String = "") {
         guard vault?.requireCurrent(hostID) != false, !state(hostID).reading, state(hostID).busy == nil else { return }
         let visit = visit
         change(hostID) {
@@ -120,7 +120,7 @@ final class VoiceProvidersFeed: ObservableObject {
                 self.read(hostID)
                 return
             }
-            self.took(answer, hostID: hostID, provider: nil)
+            self.took(answer, hostID: hostID, provider: nil, secret: secret)
         }
     }
 
@@ -200,8 +200,8 @@ final class VoiceProvidersFeed: ObservableObject {
         }
         let key = VaultFeed.trimmed(state.key)
         guard !key.isEmpty else { return }
-        if let reason = VaultFeed.nameRefusal(value: key, names: [target.provider.name, state.endpoint],
-                                              pool: target.active, inactive: target.inactive) {
+        if let reason = vault?.entryRefusal(value: key, name: target.provider.name)
+            ?? VaultFeed.nameRefusal(value: key, names: [state.endpoint], pool: target.active, inactive: target.inactive) {
             change(hostID) {
                 if VaultFeed.nameMatchesValue($0.endpoint, key) { $0.endpoint = "" }
                 $0.key = ""
@@ -284,6 +284,7 @@ final class VoiceProvidersFeed: ObservableObject {
     }
 
     private func submit(_ command: BNCommand.OneOf_Body, hostID: String, provider: String, saving endpoint: String? = nil) {
+        let secret = endpoint == nil ? "" : VaultFeed.trimmed(state(hostID).key)
         change(hostID) {
             $0.clearDraft()
             if endpoint != nil { $0.editing = provider }
@@ -298,13 +299,14 @@ final class VoiceProvidersFeed: ObservableObject {
             guard let self, self.visit == visit, self.vault?.requireCurrent(hostID) == true else { return }
             if let endpoint {
                 if !checked, case .success(.voiceProviders) = answer {
-                    self.took(answer, hostID: hostID, provider: provider)
-                    self.vault?.providerChanged(on: hostID, refresh: true)
+                    self.took(answer, hostID: hostID, provider: provider, secret: secret)
+                    self.vault?.providerChanged(on: hostID, refresh: true, excluding: secret)
                     return
                 }
                 // A failed or unexpected reply may follow a committed write. Reconcile both lists without replay.
                 let accepted: Bool
                 if checked, case .success(.vault(let reply)) = answer, reply.checkedProviderEdits,
+                   VaultFeed.safeLabels(in: reply, value: secret),
                    let pool = reply.pools.first(where: { $0.providerID == provider && $0.endpoint == endpoint }) {
                     accepted = reply.supportsCheck(pool)
                 } else {
@@ -315,8 +317,8 @@ final class VoiceProvidersFeed: ObservableObject {
                     $0.busy = nil
                     if !accepted { $0.refused[provider] = "Couldn’t confirm the save. Review the refreshed keys before trying again." }
                 }
-                self.vault?.providerChanged(on: hostID, refresh: true)
-                self.read(hostID)
+                self.vault?.providerChanged(on: hostID, refresh: true, excluding: secret)
+                self.read(hostID, excluding: secret)
                 return
             }
             if checked {
@@ -340,8 +342,13 @@ final class VoiceProvidersFeed: ObservableObject {
     }
 
     private func took(_ answer: DashboardCommands.Answer, hostID: String, provider: String?, secret: String = "") {
+        func safe(_ row: BNVoiceProvider) -> Bool {
+            ![row.providerID, row.name, row.gives, row.endpoint, row.masked, row.found, row.helpURL].contains {
+                VaultFeed.nameMatchesValue($0, secret)
+            }
+        }
         switch answer {
-        case .success(.voiceProviders(let list)):
+        case .success(.voiceProviders(let list)) where secret.isEmpty || list.providers.allSatisfy({ safe($0) }):
             change(hostID) {
                 $0.providers = list.providers
                 $0.error = nil
@@ -359,6 +366,7 @@ final class VoiceProvidersFeed: ObservableObject {
                 reason = DashboardCommandFailure.unexpected.text
             }
             change(hostID) {
+                if !secret.isEmpty { $0.clearDraft() }
                 if let provider { $0.refused[provider] = reason } else { $0.error = reason }
             }
         }
@@ -454,6 +462,9 @@ private struct VaultProviderRow: View {
                     } else {
                         fields
                     }
+                }
+                if let vault = feed.vault, id == "azure" || id == "openrouter" {
+                    VaultPrioritySummary(feed: vault, row: .voice(hostID, provider), tokens: tokens)
                 }
                 if !provider.found.isEmpty {
                     Text(provider.found)

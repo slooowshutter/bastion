@@ -108,6 +108,7 @@ final class SidebarView: FlippedView {
             createdGroupID = nil
             creatingGroupID = nil
             invalidate()
+            (superview as? WorkPanelView)?.refreshUsageWarning()
             onProjectChange?()
             if projectID == nil { syncAgents(explicit: false) }
             if let model = (window?.windowController as? DockWindowController)?.dashboard?.model, model.page == .overview {
@@ -218,6 +219,12 @@ final class SidebarView: FlippedView {
     var sections: [OrganizationSection] = [] {
         didSet {
             guard sections != oldValue || faces != shownFaces else { return }
+            if !sections.elementsEqual(oldValue, by: { current, previous in
+                current.id == previous.id && current.name == previous.name &&
+                    current.projects.elementsEqual(previous.projects) {
+                        $0.id == $1.id && $0.name == $1.name && $0.isGit == $1.isGit
+                    }
+            }) { projectMenuVisit += 1 }
             if let id = projectID, !hasUniqueProject(id) { projectID = nil }
             invalidate()
         }
@@ -480,10 +487,37 @@ final class SidebarView: FlippedView {
 
     // MARK: Project switcher
 
-    /// The host can change while a menu is open. An ID on another host is another project.
+    // Row progress can change while the menu is open. Replacing a project or its owner expires it.
+    private var projectMenuVisit = 0
+    var projectRecords: [String: SidebarProjectRecord] = [:] {
+        didSet { if projectRecords != oldValue { projectMenuVisit += 1 } }
+    }
+    var projectIsCurrent: ((String?, Bool) -> Bool)?
+
     private struct ProjectChoice {
         let hostID: String?
         let projectID: String?
+        let workspaceID: String?
+        let visit: Int
+        let menuVisit: Int
+    }
+
+    private func choice(_ id: String?, workspace: String? = nil) -> ProjectChoice {
+        ProjectChoice(hostID: hostID, projectID: id, workspaceID: workspace, visit: workspaceVisit, menuVisit: projectMenuVisit)
+    }
+
+    private func currentChoice(_ item: NSMenuItem, filtering: Bool = false) -> ProjectChoice? {
+        guard let choice = item.representedObject as? ProjectChoice, choice.hostID == hostID,
+              choice.visit == workspaceVisit, choice.menuVisit == projectMenuVisit,
+              projectIsCurrent?(choice.projectID, filtering) != false else { return nil }
+        if let id = choice.projectID {
+            guard hasUniqueProject(id), let owner = sections.first(where: { $0.projects.contains { $0.id == id } }),
+                  sections.count(where: { $0.id == owner.id }) == 1 else { return nil }
+            if let row = choice.workspaceID {
+                guard owner.projects.first(where: { $0.id == id })?.rows.count(where: { $0.id == row }) == 1 else { return nil }
+            }
+        }
+        return choice
     }
 
     func projectMenu() -> NSMenu {
@@ -495,7 +529,7 @@ final class SidebarView: FlippedView {
             let id = project?.id
             let item = NSMenuItem(title: "\(name) (\(count))", action: #selector(filterProject(_:)), keyEquivalent: "")
             item.target = self
-            item.representedObject = ProjectChoice(hostID: hostID, projectID: id)
+            item.representedObject = choice(id)
             item.state = projectID == id ? .on : .off
             item.image = project.map { ProjectIconRender.image(of: switcherFace($0), side: M.glyph) }
                 ?? NSImage(systemSymbolName: "square.grid.2x2", accessibilityDescription: nil)
@@ -530,7 +564,7 @@ final class SidebarView: FlippedView {
             menu.addItem(.separator())
             let manage = menu.addItem(withTitle: "Manage projects", action: #selector(manageProjects(_:)), keyEquivalent: "")
             manage.target = self
-            manage.representedObject = ProjectChoice(hostID: hostID, projectID: projectID)
+            manage.representedObject = choice(projectID)
             manage.image = NSImage(systemSymbolName: "plus", accessibilityDescription: nil)
             manage.identifier = NSUserInterfaceItemIdentifier(SidebarID.manageProjects)
         }
@@ -545,8 +579,7 @@ final class SidebarView: FlippedView {
     }
 
     @objc private func manageProjects(_ item: NSMenuItem) {
-        guard let choice = item.representedObject as? ProjectChoice, choice.hostID == hostID, choice.projectID == projectID,
-              !isHiddenOrHasHiddenAncestor else { return }
+        guard let choice = currentChoice(item), choice.projectID == projectID, !isHiddenOrHasHiddenAncestor else { return }
         onManageProjects?()
     }
 
@@ -558,8 +591,8 @@ final class SidebarView: FlippedView {
     }
 
     @objc private func filterProject(_ item: NSMenuItem) {
-        guard let choice = item.representedObject as? ProjectChoice else { return }
-        if choice.hostID == hostID, choice.projectID == projectID { onProjectChange?() }
+        guard let choice = currentChoice(item, filtering: true) else { return }
+        if choice.projectID == projectID { onProjectChange?() }
         filterProject(choice.projectID, on: choice.hostID)
     }
 
@@ -698,7 +731,7 @@ final class SidebarView: FlippedView {
         addGroupMenu(to: menu, workspaceID: item.row.id, projectID: item.projectID)
         let settings = NSMenuItem(title: "Project settings…", action: #selector(projectSettings(_:)), keyEquivalent: "")
         settings.target = self
-        settings.representedObject = ProjectChoice(hostID: hostID, projectID: item.projectID)
+        settings.representedObject = choice(item.projectID, workspace: item.row.id)
         settings.identifier = NSUserInterfaceItemIdentifier(SidebarID.projectSettingsItem)
         settings.isEnabled = true
         menu.addItem(settings)
@@ -706,8 +739,7 @@ final class SidebarView: FlippedView {
     }
 
     @objc private func projectSettings(_ item: NSMenuItem) {
-        guard let choice = item.representedObject as? ProjectChoice, choice.hostID == hostID,
-              let projectID = choice.projectID else { return }
+        guard let projectID = currentChoice(item)?.projectID else { return }
         onAction?(.projectSettings(projectID: projectID))
     }
 

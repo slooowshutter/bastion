@@ -54,12 +54,16 @@ struct AgentsBranchRead {
             guard let shown = members[record.chatID] else { continue }
             guard model.agentTargets[record.chatID] == shown, live[record.chatID] == shown,
                   shown.project == identity.project, shown.connection == identity.connection,
-                  shown.matches(record), !app.chat.isBehind(ofChat: record.chatID, onHost: identity.shown.hostID) else { return false }
-            if let held = app.chat.heldState(ofChat: record.chatID, onHost: identity.shown.hostID) {
-                guard shown.matches(held.chat), held.lastSeq == record.lastSeq, held.sessionState == record.state else { return false }
-            }
+                  Self.current(record, as: shown, in: app) else { return false }
         }
         return true
+    }
+
+    @MainActor static func current(_ record: BNChat, as target: DashboardAgentTarget, in app: AppModel) -> Bool {
+        let hostID = target.shown.hostID
+        guard target.matches(record), !app.chat.isBehind(ofChat: record.chatID, onHost: hostID) else { return false }
+        guard let held = app.chat.heldState(ofChat: record.chatID, onHost: hostID) else { return true }
+        return target.matches(held.chat) && held.lastSeq == record.lastSeq && held.sessionState == record.state
     }
 
     @MainActor func current(in model: DashboardModel, link: AgentsLink) async -> Bool {

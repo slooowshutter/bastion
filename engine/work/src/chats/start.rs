@@ -166,10 +166,12 @@ fn count(
     row: &mut ChatRow,
     agent_version: &mut String,
     last_turn: &mut Option<pb::ChatTurnOutcome>,
+    wait_since: &mut Option<u64>,
 ) {
     for event in events.into_iter().filter(|event| event.raw_ref.is_some()) {
         *seq += 1;
         super::observe_outcome(last_turn, &event, *seq);
+        super::reset_window::observe(wait_since, &event);
         if let Some(EventBody::SessionStarted(started)) = event.body {
             row.native_session_id = started.native_session_id;
             *agent_version = started.agent_version;
@@ -183,6 +185,7 @@ struct Reread {
     /// The number of the last stored event.
     seq: u64,
     last_turn: Option<pb::ChatTurnOutcome>,
+    wait_since: Option<u64>,
     turn_no: u32,
     /// The journal ends inside a process.
     in_process: bool,
@@ -234,6 +237,7 @@ fn reread(store: &Store, dir: &Path, chat_id: &str, row: &mut ChatRow, cut: bool
     let mut in_process = known.is_some();
     let mut had_process = known.is_some();
     let mut last_turn = None;
+    let mut wait_since = None;
     let mut agent_version = String::new();
     let mut changed_to = None;
     // The owner asked for a new session (CONTRACTS-5.md 5.5): the process
@@ -305,13 +309,14 @@ fn reread(store: &Store, dir: &Path, chat_id: &str, row: &mut ChatRow, cut: bool
         }
         row.active_ms = record.ts_ms;
         let events = decoder.push(record.source, record.ts_ms, &record.payload, Some(record.at));
-        count(events, &mut seq, row, &mut agent_version, &mut last_turn);
+        count(events, &mut seq, row, &mut agent_version, &mut last_turn, &mut wait_since);
         if forgotten {
             row.native_session_id.clear();
         }
     }
     Ok(Reread {
         last_turn,
+        wait_since,
         decoder,
         seq,
         turn_no,
@@ -353,6 +358,7 @@ fn load(store: &SharedStore, paths: &Paths, mut row: ChatRow) -> Result<State, E
     let rebuild = cut || read.rebuild;
     let Reread {
         mut last_turn,
+        mut wait_since,
         mut decoder,
         mut seq,
         turn_no,
@@ -373,6 +379,7 @@ fn load(store: &SharedStore, paths: &Paths, mut row: ChatRow) -> Result<State, E
             row,
             agent_version,
             &mut last_turn,
+            &mut wait_since,
         );
         Ok::<(), EngineError>(())
     };
@@ -433,6 +440,7 @@ fn load(store: &SharedStore, paths: &Paths, mut row: ChatRow) -> Result<State, E
     }
     let mut state = State::new(row, journal, kind);
     state.last_turn = last_turn;
+    state.wait_since = wait_since;
     if let Some(last) = last_turn.filter(|last| last.status() == pb::TurnStatus::Failed) {
         state.failure_set_aside = store.failure_is_set_aside(&state.row, turn_no, &last)?;
     }

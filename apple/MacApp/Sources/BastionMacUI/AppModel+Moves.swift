@@ -203,6 +203,7 @@ extension AppModel {
     var moveSheetIsOpen: Bool { moves.sheet != nil || oldCopy != nil || addMachine != nil }
 
     func wireMoves() {
+        chat.hasHostSnapshot = { [weak self] recordID in self?.hosts[recordID]?.state.epoch != nil }
         moves.host = { [weak self] recordID in self?.moveHost(recordID) }
         moves.work = { [weak self] recordID in self?.hosts[recordID]?.work }
         moves.changed = { [weak self] in self?.moveSheetChanged() }
@@ -210,13 +211,24 @@ extension AppModel {
             guard let terminal = self?.hosts[recordID]?.state.terminals.first(where: { $0.id == terminalID }) else { return "" }
             return terminal.name.isEmpty ? terminal.title : terminal.name
         }
-        moves.showWorkspace = { [weak self] workspaceID, recordID in self?.work.show(workspaceID: workspaceID, onHost: recordID) }
+        moves.showWorkspace = { [weak self] workspaceID, recordID in
+            guard let self else { return }
+            if let run = self.moveRuns[workspaceID], run.target.recordID == recordID {
+                self.chat.moveReadPositions(in: workspaceID, from: run.source.recordID, to: recordID)
+            }
+            self.work.show(workspaceID: workspaceID, onHost: recordID)
+        }
         work.moveBar = { [weak self] selection in self?.moveBar(selection) }
         work.moveBarAction = { [weak self] button, selection in self?.moveBarAction(button, selection) }
         work.hostName = { [weak self] hostID in self?.moveHosts.record(forHostID: hostID)?.name }
         // Card A926. The menu of a machine of the tab Workspaces, and of a row of its list.
         work.hostMenu = { [weak self] hostID in self?.fullHostChipMenu(forHost: hostID) }
-        work.rowMenu = { [weak self] workspaceID, hostID in self?.workspaceMenu(workspaceID, onHost: hostID) }
+        var lastMenu = UUID()
+        work.rowMenu = { [weak self] workspaceID, hostID in
+            let visit = UUID()
+            lastMenu = visit
+            return self?.workspaceMenu(workspaceID, onHost: hostID) { lastMenu == visit }
+        }
     }
 
     /// The connection of a record for a move, or `nil` when it is not ready.
@@ -263,13 +275,39 @@ extension AppModel {
         return addMoveItems(to: menu, workspace: selected.workspace, hostID: hostID)
     }
 
-    /// Card A926. The menu of a row of the tab Workspaces: the move items of
-    /// its workspace, as the machine's menu has them for the selected one.
-    /// `nil` when it has none.
-    fileprivate func workspaceMenu(_ workspaceID: String, onHost hostID: String) -> NSMenu? {
+    /// A right click on another row must never mark the selected workspace read.
+    fileprivate func workspaceMenu(_ workspaceID: String, onHost hostID: String, current: @escaping @MainActor () -> Bool) -> NSMenu? {
         guard let workspace = hosts[hostID]?.work.workspaces.first(where: { $0.workspaceID == workspaceID }) else { return nil }
-        let menu = addMoveItems(to: nil, workspace: workspace, hostID: hostID)
-        return menu?.items.isEmpty == false ? menu : nil
+        let moves = addMoveItems(to: nil, workspace: workspace, hostID: hostID)
+        guard workspace.state == .ready, let selected = work.selected, selected.hostID == hostID,
+              selected.workspace == workspace, let owner = (host as? DockAppHost)?.controller,
+              canUseWorkspaceMenu(in: owner) else { return moves?.items.isEmpty == false ? moves : nil }
+        let read = owner.workspaceReadAction()
+        let item = DockMenuAction.item("Mark as read") { [weak self, weak owner] in
+            guard let self, let owner, self.canUseWorkspaceMenu(in: owner) else { return }
+            _ = read?()
+        }
+        item.isEnabled = read != nil
+        let menu = moves ?? NSMenu()
+        menu.autoenablesItems = false
+        if !menu.items.isEmpty { menu.addItem(.separator()) }
+        let details = WorkspaceMenuDetails(self, owner)
+        details?.addSummary(to: menu, in: self)
+        menu.addItem(item)
+        details?.addActions(to: menu, in: self, owner: owner, current: current)
+        if let run = projectRun.item(in: self) { menu.addItem(run) }
+        if let preview = ProjectPreview.menuItem(in: self) { menu.addItem(preview) }
+        return menu
+    }
+
+    func canUseWorkspaceMenu(in owner: DockWindowController) -> Bool {
+        guard let window = owner.window, let panel = owner.workShell?.view.list as? WorkPanelView,
+              panel.window === window, !panel.isHiddenOrHasHiddenAncestor, work.isListOpen,
+              owner.work === work, owner.chat === chat, owner.dashboard?.model.registeredApp() === self,
+              !owner.home.isOn, !owner.chief.isOn, !owner.palette.isOpen,
+              !owner.root.hasSheet, window.attachedSheet == nil, !anySheetOpen(), TourPresenter.current == nil
+        else { return false }
+        return true
     }
 
     /// Card A926. The places that the selected workspace can move to now,
@@ -474,6 +512,7 @@ extension AppModel {
         Task {
             do {
                 if try await runner.goOn(plan, source: source, target: target, progress: { _ in }) == .moved {
+                    self.chat.moveReadPositions(in: id, from: ends.source.recordID, to: ends.target.recordID)
                     self.work.show(workspaceID: id, onHost: ends.target.recordID)
                 }
             } catch is CancellationError {
@@ -500,7 +539,10 @@ extension AppModel {
                 let outcome = try await runner.cancel(
                     moveID: workspace.moveID, workspaceID: id, source: source, target: target, targetName: ends.target.name)
                 // The target had finished it: the workspace is there.
-                if outcome == .moved { self.work.show(workspaceID: id, onHost: ends.target.recordID) }
+                if outcome == .moved {
+                    self.chat.moveReadPositions(in: id, from: ends.source.recordID, to: ends.target.recordID)
+                    self.work.show(workspaceID: id, onHost: ends.target.recordID)
+                }
             } catch {
                 self.moveNotice(Self.moveText(error))
             }

@@ -78,6 +78,7 @@ enum Command {
     Input {
         epoch: u32,
         bytes: Vec<u8>,
+        first_only: bool,
         reply: oneshot::Sender<Result<(), EngineError>>,
     },
     Resize {
@@ -113,8 +114,41 @@ enum Ending {
 
 enum ToWriter {
     Bytes(Vec<u8>),
+    First(FirstInput, oneshot::Sender<Result<(), EngineError>>),
     /// Change the size by one row and back.
     Redraw,
+}
+
+/// A Run can still be in the queue or partway through a write when the
+/// writer ends. Release the reservation in either case, even on cancellation.
+struct FirstInput {
+    bytes: Vec<u8>,
+    waiting: Arc<AtomicUsize>,
+}
+
+impl FirstInput {
+    fn new(bytes: Vec<u8>, waiting: &Arc<AtomicUsize>) -> Self {
+        waiting.fetch_add(bytes.len(), Ordering::Relaxed);
+        Self {
+            bytes,
+            waiting: waiting.clone(),
+        }
+    }
+
+    fn finish(self, reply: oneshot::Sender<Result<(), EngineError>>, result: &std::io::Result<()>) {
+        drop(self);
+        let outcome = result
+            .as_ref()
+            .map(|_| ())
+            .map_err(|_| EngineError::new(ErrorCode::Internal, "The terminal could not confirm its first input."));
+        let _ = reply.send(outcome);
+    }
+}
+
+impl Drop for FirstInput {
+    fn drop(&mut self) {
+        self.waiting.fetch_sub(self.bytes.len(), Ordering::Relaxed);
+    }
 }
 
 struct Inner {
@@ -365,11 +399,23 @@ impl TerminalSession {
     /// current epoch, `TERMINAL_EXITED` when the process ended. In both
     /// cases no byte is written.
     pub async fn input(&self, epoch: u32, bytes: &[u8]) -> Result<(), EngineError> {
+        self.send_input(epoch, bytes, false).await
+    }
+
+    /// The workspace launch must not append to text typed from another
+    /// window after the terminal appeared on the host stream. Wait for
+    /// the complete write to the PTY, not just the queue reservation.
+    pub async fn first_input(&self, epoch: u32, bytes: &[u8]) -> Result<(), EngineError> {
+        self.send_input(epoch, bytes, true).await
+    }
+
+    async fn send_input(&self, epoch: u32, bytes: &[u8], first_only: bool) -> Result<(), EngineError> {
         let (reply, answer) = oneshot::channel();
         self.ask(
             Command::Input {
                 epoch,
                 bytes: bytes.to_vec(),
+                first_only,
                 reply,
             },
             answer,
@@ -667,8 +713,10 @@ impl Core {
     /// Gives bytes to the writer and counts them as waiting.
     fn write(&mut self, bytes: Vec<u8>) {
         let len = bytes.len();
-        if self.writer.send(ToWriter::Bytes(bytes)).is_ok() {
-            self.waiting.fetch_add(len, Ordering::Relaxed);
+        self.waiting.fetch_add(len, Ordering::Relaxed);
+        if self.writer.send(ToWriter::Bytes(bytes)).is_err() {
+            self.waiting.fetch_sub(len, Ordering::Relaxed);
+            tracing::debug!("the terminal writer is closed");
         }
     }
 
@@ -710,7 +758,12 @@ impl Core {
         let exited = self.status.borrow().state == State::Exited;
         let ended = || EngineError::new(ErrorCode::TerminalExited, "the process of this terminal ended");
         match command {
-            Command::Input { epoch, bytes, reply } => {
+            Command::Input {
+                epoch,
+                bytes,
+                first_only,
+                reply,
+            } => {
                 let current = self.status.borrow().epoch;
                 let result = if epoch != current {
                     Err(EngineError::new(
@@ -719,11 +772,25 @@ impl Core {
                     ))
                 } else if exited {
                     Err(ended())
+                } else if first_only && (self.typed || !self.stop_waiters.is_empty()) {
+                    Err(EngineError::new(
+                        ErrorCode::FailedPrecondition,
+                        "The new terminal is no longer unused.",
+                    ))
                 } else if self.waiting.load(Ordering::Relaxed) + bytes.len() > limits::INPUT_QUEUE_BYTES {
                     Err(EngineError::new(
                         ErrorCode::LimitExceeded,
                         "the program of this terminal does not read its input, and too much waits already",
                     ))
+                } else if first_only {
+                    // Claim the first input before another command can arrive.
+                    // A dropped writer closes the reply and fails the request.
+                    self.typed = true;
+                    let input = FirstInput::new(bytes, &self.waiting);
+                    if self.writer.send(ToWriter::First(input, reply)).is_err() {
+                        tracing::debug!("the terminal writer closed before its first input");
+                    }
+                    return;
                 } else {
                     self.write(bytes);
                     self.typed = true;
@@ -875,6 +942,11 @@ async fn write_loop<P, F>(
                 waiting.fetch_sub(bytes.len(), Ordering::Relaxed);
                 result
             }
+            ToWriter::First(input, reply) => {
+                let result = writer.write_all(&input.bytes).await;
+                input.finish(reply, &result);
+                result
+            }
             ToWriter::Redraw => {
                 let size = || {
                     let now = status.borrow();
@@ -931,6 +1003,110 @@ mod tests {
 
     use super::*;
     use crate::pty::PtyControl;
+
+    #[tokio::test]
+    async fn e4496_a_paused_writer_does_not_confirm_run() -> Result<(), Box<dyn std::error::Error>> {
+        let mut rig = Rig::start();
+        rig.redraw().await;
+        let waiting = Arc::new(AtomicUsize::new(0));
+        let bytes = b"input\n";
+        let input = FirstInput::new(bytes.to_vec(), &waiting);
+        let (reply, mut answer) = oneshot::channel();
+        rig.queue.send(ToWriter::First(input, reply)).map_err(|_| "writer closed")?;
+        assert_eq!(answer.try_recv(), Err(oneshot::error::TryRecvError::Empty));
+        assert_eq!(waiting.load(Ordering::Relaxed), bytes.len());
+        rig.go.notify_one();
+        answer.await??;
+        assert_eq!(waiting.load(Ordering::Relaxed), 0);
+        rig.finish().await;
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn e4496_failed_and_abandoned_writes_release_the_entire_reservation() {
+        let waiting = Arc::new(AtomicUsize::new(0));
+        let input = || FirstInput::new(b"input\n".to_vec(), &waiting);
+        let (reply, answer) = oneshot::channel();
+        let failure = std::io::Error::from(std::io::ErrorKind::BrokenPipe);
+        input().finish(reply, &Err(failure));
+        assert!(matches!(answer.await, Ok(Err(error)) if error.code == ErrorCode::Internal));
+        assert_eq!(waiting.load(Ordering::Relaxed), 0);
+
+        // The writer can disappear both before and after the queue accepts the input.
+        let (queue, receiver) = mpsc::unbounded_channel();
+        let (reply, answer) = oneshot::channel();
+        assert!(queue.send(ToWriter::First(input(), reply)).is_ok());
+        drop(receiver);
+        assert!(answer.await.is_err());
+        assert_eq!(waiting.load(Ordering::Relaxed), 0);
+        let (reply, answer) = oneshot::channel();
+        assert!(queue.send(ToWriter::First(input(), reply)).is_err());
+        assert!(answer.await.is_err());
+        assert_eq!(waiting.load(Ordering::Relaxed), 0);
+    }
+
+    #[tokio::test]
+    async fn e4496_rejected_input_does_not_claim_the_shell_but_a_lost_acknowledgment_does() -> Result<(), Box<dyn std::error::Error>> {
+        let dir = tempfile::tempdir()?;
+        let spec = SpawnSpec {
+            argv: vec!["/bin/cat".into()],
+            cwd: dir.path().to_path_buf(),
+            env: Vec::new(),
+            cols: limits::DEFAULT_COLS,
+            rows: limits::DEFAULT_ROWS,
+        };
+        let session = TerminalSession::start(spec, dir.path(), None, SessionOptions::default()).await?;
+        let epoch = session.status().borrow().epoch;
+        let oversized = session.first_input(epoch, &vec![0; limits::INPUT_QUEUE_BYTES + 1]).await;
+        assert_eq!(oversized.err().map(|error| error.code), Some(ErrorCode::LimitExceeded));
+        let (reply, answer) = oneshot::channel();
+        session
+            .inner
+            .commands
+            .send(Command::Input {
+                epoch,
+                bytes: b"input\n".to_vec(),
+                first_only: true,
+                reply,
+            })
+            .map_err(|_| "terminal closed")?;
+        drop(answer);
+        let retry = session.first_input(epoch, b"another\n").await;
+        assert_eq!(retry.err().map(|error| error.code), Some(ErrorCode::FailedPrecondition));
+        session.input(epoch, b"ordinary input\n").await?;
+        session.stop().await;
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn e4474_only_one_input_can_be_first() -> Result<(), Box<dyn std::error::Error>> {
+        for already_typed in [false, true] {
+            let dir = tempfile::tempdir()?;
+            let spec = SpawnSpec {
+                argv: vec!["/bin/cat".into()],
+                cwd: dir.path().to_path_buf(),
+                env: Vec::new(),
+                cols: limits::DEFAULT_COLS,
+                rows: limits::DEFAULT_ROWS,
+            };
+            let session = TerminalSession::start(spec, dir.path(), None, SessionOptions::default()).await?;
+            let epoch = session.status().borrow().epoch;
+            let stale = session.first_input(epoch.wrapping_add(1), b"old").await;
+            assert_eq!(stale.err().map(|e| e.code), Some(ErrorCode::StaleEpoch));
+            if already_typed {
+                session.input(epoch, b"draft").await?;
+            }
+            let pair = tokio::join!(session.first_input(epoch, b"a"), session.first_input(epoch, b"b"));
+            let results = [pair.0, pair.1];
+            assert_eq!(results.iter().filter(|r| r.is_ok()).count(), usize::from(!already_typed));
+            for error in results.into_iter().filter_map(Result::err) {
+                assert_eq!(error.code, ErrorCode::FailedPrecondition);
+            }
+            session.input(epoch, b"ordinary input\n").await?;
+            session.stop().await;
+        }
+        Ok(())
+    }
 
     /// A writer task on a real PTY, whose redraw pause ends only when the
     /// test says so. The test plays `Core`: it sets the status, then resizes.

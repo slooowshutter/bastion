@@ -2,7 +2,7 @@ import BastionKit
 import Foundation
 
 enum DataAgentError: String, Error {
-    case production = "Production data can contain personal details. Bastion can’t verify the receiving provider and model, so attachment is blocked."
+    case production = "Production data may contain personal information. You can’t send it from here because Bastion can’t verify the provider and model."
     case source = "Refresh the connection list and open a verified Local or Remote database."
     case destination = "Select an idle chat with a known agent and model on this connected machine."
     case rows = "Select at least one row to attach."
@@ -33,6 +33,13 @@ struct DataAgentFile: Sendable {
     let mediaType: String
     let text: String
     let disclosure: String
+    let previewCounts: String?
+
+    static func isProduction(_ tag: BNDataTag, sources: [BNDataSource]) -> Bool {
+        tag == .production || sources.contains {
+            $0.key.localizedCaseInsensitiveContains("prod") || $0.path.localizedCaseInsensitiveContains("prod")
+        }
+    }
 
     init(result: BNDataResult, selected: IndexSet?) throws {
         let count = result.rows.count
@@ -58,6 +65,18 @@ struct DataAgentFile: Sendable {
         if export.shortened { notes.append("Long values shortened.") }
         if export.omitted { notes.append("Sensitive or binary values masked as [omitted].") }
         disclosure = notes.joined(separator: " ")
+
+        var counts: [String] = []
+        if export.omittedCells > 0 {
+            counts.append("\(export.omittedCells) \(export.omittedCells == 1 ? "cell" : "cells") omitted")
+        }
+        if export.omittedHeaders > 0 {
+            counts.append("\(export.omittedHeaders) \(export.omittedHeaders == 1 ? "header" : "headers") omitted")
+        }
+        if export.visibleCuts > 0 {
+            counts.append("\(export.visibleCuts) \(export.visibleCuts == 1 ? "cell" : "cells") shortened")
+        }
+        previewCounts = counts.isEmpty ? nil : counts.joined(separator: " · ")
     }
 
     static func safeRedisName(_ name: String) -> Bool {
@@ -68,9 +87,7 @@ struct DataAgentFile: Sendable {
     }
 
     init(redis key: BNRedisKey, count: UInt64?, source: BNRedisSource) throws {
-        guard source.tag != .production,
-              !source.source.key.localizedCaseInsensitiveContains("prod"),
-              !source.source.path.localizedCaseInsensitiveContains("prod") else { throw DataAgentError.production }
+        guard !Self.isProduction(source.tag, sources: [source.source]) else { throw DataAgentError.production }
         guard source.tag == .local || source.tag == .remote, source.hasSource,
               !source.source.key.isEmpty, !source.source.path.isEmpty, !source.sourceID.isEmpty,
               key.request.target.sourceID == source.sourceID else { throw DataAgentError.source }
@@ -100,6 +117,7 @@ struct DataAgentFile: Sendable {
         mediaType = "text/plain"
         text = summary
         disclosure = "Only this key label. No values, connection details or live access."
+        previewCounts = nil
     }
 
     init(definition: String, kind: BNDataObjectKind) throws {
@@ -114,6 +132,7 @@ struct DataAgentFile: Sendable {
         mediaType = "text/plain"
         text = definition
         disclosure = "Complete definition from the database. No rows included."
+        previewCounts = nil
     }
 }
 
@@ -141,11 +160,29 @@ final class DataAgentProposal: Identifiable {
         self.current = current
     }
 
-    static func prepare(_ model: DataModel) async throws -> DataAgentProposal {
+    // While the shape preview or upload is in flight, returning to the same
+    // chat cannot revive consent. A chat behind Data may have no watch.
+    private struct ShapeVisit: Equatable {
+        let workspaceCreated: UInt64
+        let choice: UUID?
+        let watch: UUID?
+
+        @MainActor init?(_ target: ShownChat, in chat: ChatController) {
+            guard let selection = chat.selection(), selection.hostID == target.hostID,
+                  selection.workspace.workspaceID == target.workspaceID else { return nil }
+            let pane = chat.slots[target.chatID]
+            let followed = chat.follows.chats[ChatKey(hostID: target.hostID, chatID: target.chatID)]
+            if let pane, pane.chat != target || followed != nil { return nil }
+            if let followed, followed.chat != target { return nil }
+            workspaceCreated = selection.workspace.createdMs
+            choice = chat.chatChoices[target.workspaceID]
+            watch = pane?.approvalVisit ?? followed?.approvalVisit
+        }
+    }
+
+    static func prepare(_ model: DataModel, shape: DataShapeAttachment? = nil) async throws -> DataAgentProposal {
         guard let source = model.selected else { throw DataAgentError.source }
-        guard source.tag != .production,
-              !source.sources.contains(where: { $0.key.localizedCaseInsensitiveContains("prod") || $0.path.localizedCaseInsensitiveContains("prod") })
-        else { throw DataAgentError.production }
+        guard !DataAgentFile.isProduction(source.tag, sources: source.sources) else { throw DataAgentError.production }
         guard model.currentDiscovery, !model.selectedID.isEmpty, model.connectionState(model.selectedID) == .open,
               model.connections.filter({ $0.connectionID == model.selectedID }).count == 1,
               source.tag == .local || source.tag == .remote, source.kind == .sqlite || source.kind == .postgres
@@ -153,10 +190,16 @@ final class DataAgentProposal: Identifiable {
         guard !model.busy, model.error == nil else { throw DataAgentError.changed }
         let render: @Sendable () throws -> DataAgentFile
         let rows = model.selectedRows
+        guard shape == nil || model.page == .rows else { throw DataAgentError.changed }
         switch model.page {
         case .rows:
-            guard let result = model.rows, model.object != nil, !rows.isEmpty else { throw DataAgentError.rows }
-            render = { try DataAgentFile(result: result, selected: rows) }
+            if let shape {
+                let sample = shape.report.shape, source = shape.report.source, group = shape.group
+                render = { try DataAgentFile(shape: sample, group: group, filtered: source.filtered, more: source.more) }
+            } else {
+                guard let result = model.rows, model.object != nil, !rows.isEmpty else { throw DataAgentError.rows }
+                render = { try DataAgentFile(result: result, selected: rows) }
+            }
         case .console:
             guard let result = model.console, model.stoppedQuery == nil, model.consoleStatement?.matchesDocument(model.sql) == true
             else { throw DataAgentError.changed }
@@ -169,17 +212,28 @@ final class DataAgentProposal: Identifiable {
               target.chat.workspaceID == model.workspaceID, let link = chat.connection(model.hostID)
         else { throw DataAgentError.destination }
         let revision = model.exportID, structure = model.structureID
-        let current: @MainActor () -> Bool = { [weak model, weak chat] in
-            guard let model, let chat else { return false }
+        let analyzed = shape?.report.attachmentGeneration(on: link)
+        let visit = shape.flatMap { _ in ShapeVisit(target.chat, in: chat) }
+        let current: @MainActor () -> Bool = { [weak model, weak chat, weak link] in
+            guard let model, let chat, let link, model.attachmentChat() === chat else { return false }
+            if let shape {
+                guard let visit, visit == ShapeVisit(target.chat, in: chat),
+                      analyzed != nil, model.explainConnection() === link, shape.report.source == model.documentSource,
+                      shape.current(shape.report.id, shape.group) else { return false }
+            }
             return model.browsing && !model.busy && model.error == nil && model.currentDiscovery
                 && model.hostID == target.chat.hostID && model.workspaceID == target.chat.workspaceID
                 && model.exportID == revision && model.structureID == structure && model.selectedRows == rows
                 && chat.dataTarget() == target
         }
-        guard let epoch = await link.chatActionGeneration, await link.connectionVersion == Limits.protocolVersion
-        else { throw DataAgentError.destination }
-        let file = try await Task.detached(operation: render).value
-        guard await link.chatActionGeneration == epoch, !Task.isCancelled, current(), model.attachmentChat() === chat
+        guard !Task.isCancelled, current() else { throw DataAgentError.changed }
+        guard await link.connectionVersion == Limits.protocolVersion else { throw DataAgentError.destination }
+        guard !Task.isCancelled, current() else { throw DataAgentError.changed }
+        guard let epoch = await link.chatActionGeneration else { throw DataAgentError.destination }
+        guard !Task.isCancelled, current(), analyzed == nil || epoch == analyzed else { throw DataAgentError.changed }
+        let worker = Task.detached(operation: render)
+        let file = try await withTaskCancellationHandler { try await worker.value } onCancel: { worker.cancel() }
+        guard !Task.isCancelled, current(), await link.chatActionGeneration == epoch, !Task.isCancelled, current()
         else { throw DataAgentError.changed }
         return DataAgentProposal(file: file, target: target, generation: epoch, controller: chat, link: link, source: model, current: current)
     }
@@ -209,8 +263,9 @@ final class DataAgentProposal: Identifiable {
     func confirm(from model: DataModel) async throws {
         guard decision == .waiting else { throw DataAgentError.changed }
         decision = .approved
-        guard source === model, let controller, let link, await link.chatActionGeneration == generation, !Task.isCancelled,
-              decision == .approved, model.attachmentChat() === controller, current() else { throw DataAgentError.changed }
+        guard source === model, let controller, let link, !Task.isCancelled, current(),
+              await link.chatActionGeneration == generation, !Task.isCancelled, decision == .approved,
+              model.attachmentChat() === controller, current() else { throw DataAgentError.changed }
         try controller.attachData(file, to: target, generation: generation, current: current)
     }
 }

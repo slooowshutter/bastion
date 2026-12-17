@@ -177,6 +177,7 @@ struct HomeOverview: View {
         // The page "Needs you"'s own store of tests and to-dos, and the Usage page's asks (none before the window is
         // the app's, as on those pages).
         HomeOverviewPage(model: model, work: NeedsYouWork.of(model) ?? NeedsYouWork.empty, usage: DashboardUsage.forHome(model))
+            .id(ObjectIdentifier(model))
     }
 }
 
@@ -190,10 +191,9 @@ private struct HomeOverviewPage: View {
     @State private var presentation: HomeWorkspaceMode? = .overview
     @StateObject private var selection = HomeWorkspaceSelection()
 
-    var body: some View {
-        let tokens = model.look.tokens
-        let keys = DashboardPageKeys(model)
-        let mode = Binding<HomeWorkspaceMode?>(
+    // Opening a saved view or a Dashboard tile must not replace the owner's last direct choice.
+    private func presentationBinding(_ keys: DashboardPageKeys, fromPicker: Bool = false) -> Binding<HomeWorkspaceMode?> {
+        Binding(
             get: { model.showingProjects ? .projects : presentation },
             set: { choice in
                 guard keys.canPress, model.page == .overview else { return }
@@ -202,8 +202,15 @@ private struct HomeOverviewPage: View {
                 } else {
                     presentation = choice
                     model.leaveProjects()
+                    if fromPicker, let choice { model.workspaceMode = choice }
                 }
             })
+    }
+
+    var body: some View {
+        let tokens = model.look.tokens
+        let keys = DashboardPageKeys(model)
+        let mode = presentationBinding(keys)
         GeometryReader { proxy in
             let width = proxy.size.width
             let column = NotionPage<EmptyView>.column(width: width)
@@ -218,7 +225,8 @@ private struct HomeOverviewPage: View {
                                 .accessibilityIdentifier("home.projects.back")
                         }
                     } else {
-                        HomeOverviewTop(model: model, work: work, selection: selection, presentation: mode)
+                        HomeOverviewTop(model: model, work: work, selection: selection, presentation: mode,
+                                        picker: presentationBinding(keys, fromPicker: true))
                     }
                     Group {
                         if mode.wrappedValue == .overview {
@@ -270,6 +278,7 @@ private struct HomeOverviewTop: View {
     let work: NeedsYouWork
     let selection: HomeWorkspaceSelection
     @Binding var presentation: HomeWorkspaceMode?
+    let picker: Binding<HomeWorkspaceMode?>
     @Environment(\.notionTokens) private var tokens
 
     var body: some View {
@@ -281,6 +290,7 @@ private struct HomeOverviewTop: View {
                     day
                     Spacer(minLength: 0)
                     atWork(working)
+                    workspaces
                     saved
                     views
                 }
@@ -288,17 +298,19 @@ private struct HomeOverviewTop: View {
                     day
                     DashboardFlow(spacing: M.topGap, lineSpacing: M.sinceTop) {
                         atWork(working)
+                        workspaces
                         saved
                     }
                     ViewThatFits(in: .horizontal) {
                         views
-                        Picker("Home view", selection: $presentation) { choices }
+                        Picker("Home view", selection: picker) { choices }
                         .labelsHidden()
                         .pickerStyle(.menu)
                         .accessibilityIdentifier("home.view")
                     }
                 }
             }
+            .accessibilityElement(children: .contain)
             .accessibilityIdentifier(HomeOverviewID.top)
             DashboardFlow(spacing: M.sinceGap, lineSpacing: M.sinceGap / 2) {
                 Text("Since you looked")
@@ -314,6 +326,18 @@ private struct HomeOverviewTop: View {
             .padding(.top, M.sinceTop)
             .accessibilityElement(children: .combine)
             .accessibilityIdentifier(HomeOverviewID.since)
+        }
+    }
+
+    @ViewBuilder private var workspaces: some View {
+        if presentation == .overview {
+            Button("Workspaces", systemImage: "rectangle.grid.2x2") {
+                guard presentation == .overview else { return }
+                presentation = model.workspaceMode
+            }
+            .fixedSize()
+            .accessibilityIdentifier("home.workspaces.open")
+            .accessibilityHint("Open the last Board or Table view")
         }
     }
 
@@ -341,7 +365,7 @@ private struct HomeOverviewTop: View {
     }
 
     private var views: some View {
-        Picker("Home view", selection: $presentation) { choices }
+        Picker("Home view", selection: picker) { choices }
         .labelsHidden()
         .pickerStyle(.segmented)
         .fixedSize()

@@ -232,6 +232,8 @@ final class DashboardMachinesSource: ObservableObject, MachineSleepSource {
     // A card always reads the connection again, never this array.
     private var previous: [Int?] = []
     private var previousTerminals: [DashboardMachineTerminals?] = []
+    private var previousPhones: DashboardMachinePhones?
+    private(set) var phoneVisit = UUID()
 
     func watch(_ visible: Bool) {
         watchFeed(visible)
@@ -241,6 +243,8 @@ final class DashboardMachinesSource: ObservableObject, MachineSleepSource {
             pingChanges = nil
             previous = []
             previousTerminals = []
+            previousPhones = nil
+            phoneVisit = UUID()
             load.refresh()
             return
         }
@@ -262,7 +266,12 @@ final class DashboardMachinesSource: ObservableObject, MachineSleepSource {
         let machines = facts()
         let readings = machines.map { roundTrip($0) }
         let terminals = machines.map { terminalReport($0.id) }
-        guard newSample || readings != previous || terminals != previousTerminals else { return }
+        let phones = app == nil ? nil : DashboardMachinePhones(in: self)
+        guard newSample || readings != previous || terminals != previousTerminals || phones != previousPhones else { return }
+        if phones != previousPhones {
+            phoneVisit = UUID()
+            previousPhones = phones
+        }
         previous = readings
         previousTerminals = terminals
         objectWillChange.send()

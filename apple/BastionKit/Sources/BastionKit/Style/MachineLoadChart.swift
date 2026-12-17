@@ -5,11 +5,32 @@ struct MachineLoadChartState {
     typealias Period = MachineLoadSeries.Period
     typealias Bucket = MachineLoadSeries.Bucket
 
+    enum Reading: String, CaseIterable {
+        case cpuPeak, memoryHigh, memoryLow
+
+        var title: String {
+            switch self {
+            case .cpuPeak: "CPU peak"
+            case .memoryHigh: "Memory high"
+            case .memoryLow: "Memory low"
+            }
+        }
+
+        func sample(in window: MachineLoadSeries.Window) -> BNMachineLoadSample? {
+            switch self {
+            case .cpuPeak: window.peakProcessor
+            case .memoryHigh: window.highMemory
+            case .memoryLow: window.lowMemory
+            }
+        }
+    }
+
     let series: MachineLoadSeries
     private(set) var period = Period.hour
     private(set) var earlier = 0
     private(set) var window: MachineLoadSeries.Window?
     private(set) var selection: Int?
+    private(set) var reading: Reading?
 
     init(_ series: MachineLoadSeries) {
         self.series = series
@@ -22,6 +43,7 @@ struct MachineLoadChartState {
         self.earlier = earlier
         window = next
         selection = nil
+        reading = nil
     }
 
     var index: Int? {
@@ -33,9 +55,18 @@ struct MachineLoadChartState {
         let next = index.addingReportingOverflow(step)
         guard !next.overflow, window.buckets.indices.contains(next.partialValue) else { return }
         selection = next.partialValue
+        reading = nil
+    }
+
+    mutating func inspect(_ choice: Reading) {
+        guard let window, let sample = choice.sample(in: window),
+              let bucket = window.buckets.firstIndex(where: { $0.startMs < sample.atMs && sample.atMs <= $0.endMs }) else { return }
+        selection = bucket
+        reading = choice
     }
 
     mutating func inspect(_ position: CGFloat?, width: CGFloat) {
+        reading = nil
         guard let position, position.isFinite, width.isFinite, width > 0,
               let count = window?.buckets.count, count > 0 else {
             selection = nil
@@ -92,12 +123,33 @@ struct MachineLoadChartState {
         return lines.isEmpty ? nil : lines.joined(separator: "\n")
     }
 
+    private static func counts(_ sample: BNMachineLoadSample) -> String {
+        let processes = sample.processes == 1 ? "1 process" : "\(sample.processes.formatted()) processes"
+        let turns = sample.agents == 1 ? "1 active agent turn" : "\(sample.agents.formatted()) active agent turns"
+        return "\(processes) · \(sample.hasAgents ? turns : "Agent count unavailable")"
+    }
+
+    static func observation(_ choice: Reading, sample: BNMachineLoadSample) -> [String] {
+        let cpu = sample.hasProcessorPercent ? "\(sample.processorPercent)%" : "Unavailable"
+        let memory = sample.hasMemoryPercent ? "\(sample.memoryPercent)%" : "Unavailable"
+        return [
+            "\(choice.title) · Reading at \(time(sample.atMs))",
+            "CPU estimate \(cpu) · Memory \(memory)",
+            counts(sample)
+        ]
+    }
+
+    var details: [String] {
+        guard let window, let index else { return [] }
+        if let reading, let sample = reading.sample(in: window) {
+            return Self.observation(reading, sample: sample)
+        }
+        return Self.detail(window.buckets[index], readAt: series.measuredMs)
+    }
+
     static func detail(_ bucket: Bucket, readAt: UInt64? = nil) -> [String] {
         let interval = "\(time(bucket.startMs)) – \(time(bucket.endMs))"
         guard let last = bucket.last else { return [interval, "No observations in this interval."] }
-        let turns = last.agents == 1 ? "1 active agent turn" : "\(last.agents.formatted()) active agent turns"
-        let agents = last.hasAgents ? turns : "Agent count unavailable"
-        let processes = last.processes == 1 ? "1 process" : "\(last.processes.formatted()) processes"
         var age = ""
         if let readAt, readAt > last.atMs {
             let elapsed = Duration.milliseconds(readAt - last.atMs).formatted(.units(width: .abbreviated))
@@ -107,7 +159,7 @@ struct MachineLoadChartState {
             interval,
             "Processor \(measure(bucket.processor, count: bucket.processorCount))",
             "Memory \(measure(bucket.memory, count: bucket.memoryCount))",
-            "Last reading at \(time(last.atMs))\(age) · \(processes) · \(agents)"
+            "Last reading at \(time(last.atMs))\(age) · \(counts(last))"
         ]
     }
 }
@@ -130,7 +182,7 @@ public struct MachineLoadChart: View {
 
     public var body: some View {
         VStack(alignment: .leading, spacing: 10) {
-            if display.series == series, let window = display.window, let index = display.index {
+            if display.series.reportID == series.reportID, let window = display.window, let index = display.index {
                 ViewThatFits(in: .horizontal) {
                     HStack { periods }.fixedSize()
                     VStack(alignment: .leading) { periods }
@@ -148,7 +200,7 @@ public struct MachineLoadChart: View {
                     .font(.subheadline).monospacedDigit()
                 Text(verbatim: "Averages · \(Display.observations(window.total.count))").font(.headline)
                 legend(window.total)
-                let detail = Display.detail(window.buckets[index], readAt: series.measuredMs)
+                let detail = display.details
                 graph(window.buckets, index: index)
                     .accessibilityElement(children: .ignore)
                     .accessibilityLabel("Machine load by interval")
@@ -162,6 +214,12 @@ public struct MachineLoadChart: View {
                         @unknown default: break
                         }
                     }
+                if window.peakProcessor != nil || window.highMemory != nil {
+                    ViewThatFits(in: .horizontal) {
+                        HStack { readings(window) }.fixedSize()
+                        VStack(alignment: .leading) { readings(window) }
+                    }
+                }
                 VStack(alignment: .leading, spacing: 4) {
                     ForEach(detail.indices, id: \.self) { i in Text(verbatim: detail[i]) }
                 }
@@ -181,7 +239,24 @@ public struct MachineLoadChart: View {
         }
         .lineLimit(nil).fixedSize(horizontal: false, vertical: true)
         .transaction { if reduceMotion { $0.disablesAnimations = true } }
-        .onChange(of: series) { _, value in display = Display(value) }
+        .onChange(of: series.reportID) { display = Display(series) }
+    }
+
+    private func readings(_ window: MachineLoadSeries.Window) -> some View {
+        ForEach(Display.Reading.allCases, id: \.self) { choice in
+            if let sample = choice.sample(in: window) {
+                Button(choice.title) {
+                    guard display.series.reportID == series.reportID, display.window == window else { return }
+                    display.inspect(choice)
+                }
+                .font(.footnote.weight(display.reading == choice ? .semibold : .regular))
+                .buttonStyle(.bordered)
+                .accessibilityLabel(Text(verbatim: "Inspect \(choice.title)"))
+                .accessibilityValue(Text(verbatim: Display.observation(choice, sample: sample).joined(separator: ". ")))
+                .accessibilityAddTraits(display.reading == choice ? .isSelected : [])
+                .accessibilityIdentifier("machine.load.\(choice.rawValue)")
+            }
+        }
     }
 
     private var periods: some View {

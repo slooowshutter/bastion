@@ -177,6 +177,7 @@ pub(crate) struct Inner {
     pub(crate) data: crate::data::Data,
     /// Part 17: the progress of each workspace and its loop (CONTRACTS-17.md 7.6).
     pub(crate) progress: crate::progress::ProgressWatch,
+    pub(crate) activity: crate::review::activity::Recent,
     /// Part 19: the health of this machine, "Keep this Mac awake" and its
     /// restart (CONTRACTS-8.md section 19, `machine.rs`).
     pub(crate) machine: crate::machine::Machine,
@@ -406,7 +407,7 @@ fn check_branch_prefix(prefix: &str) -> Result<(), EngineError> {
 }
 
 /// True for an origin that is a path of the host: it is never sent (3.2).
-fn is_host_path(origin: &str) -> bool {
+pub(crate) fn is_host_path(origin: &str) -> bool {
     // `file:///Users/...` is a path of the host with a scheme before it.
     if origin.get(..7).is_some_and(|scheme| scheme.eq_ignore_ascii_case("file://")) {
         return true;
@@ -550,6 +551,7 @@ impl Engine {
                 talks: Default::default(),
                 data: Default::default(),
                 progress: Default::default(),
+                activity: Default::default(),
                 machine: Default::default(),
                 voice_agents: Default::default(),
                 voice_agent_lock: Mutex::new(()),
@@ -982,6 +984,9 @@ impl Engine {
             snapshot.workspace_groups = workspace_groups;
             snapshot.supports_workspace_pins = true;
             snapshot.supports_idea_deletion = true;
+            snapshot.supports_checked_chief_answers = true;
+            snapshot.supports_checked_server_copy = true;
+            snapshot.supports_reviewed_vault_edits = true;
             None
         });
         Ok(())
@@ -1116,6 +1121,11 @@ impl Engine {
         match body {
             // An agent on the host speaks as `cli`.
             _ if cli && rule.app_only => refused("Use the app."),
+            Body::ReadProjectPrompt(_) | Body::SetProjectPrompt(_) if !approver => {
+                refused("Manage project instructions from Bastion on a Mac.")
+            }
+            Body::RunWorkspaceCommand(_) if !approver => refused("Run a workspace command from Bastion on a Mac."),
+            Body::CheckWorkspaceCommand(_) if !approver => refused("Check a workspace from Bastion on a Mac."),
             Body::McpHeaderKeys(_) if !caller.local || !approver => refused("Manage header keys on the Mac that runs this server."),
             Body::CheckedChatAction(_) if self.touches_chief(body)? => refused("Open Chief to manage this chat."),
             Body::AnswerApproval(answer) if cli && answer.request_id.starts_with("hub-") => refused("Use the app."),
@@ -1266,6 +1276,19 @@ impl Engine {
                 .store_blocking(move |engine| engine.prefer_claude_account(request))
                 .await
                 .map(Outcome::Organization),
+            Body::ReadClaudeNewChatMode(target) => self
+                .store_blocking(move |engine| engine.read_claude_new_chat_mode(target))
+                .await
+                .map(Outcome::ClaudeNewChatMode),
+            Body::SetClaudeNewChatMode(request) => self
+                .store_blocking(move |engine| engine.set_claude_new_chat_mode(request))
+                .await
+                .map(done),
+            Body::ReadResetWindow(target) => self
+                .store_blocking(move |engine| engine.read_reset_window(target))
+                .await
+                .map(Outcome::ResetWindow),
+            Body::SetResetWindow(request) => self.store_blocking(move |engine| engine.set_reset_window(request)).await.map(done),
             Body::SetResetDefault(request) => self
                 .store_blocking(move |engine| engine.set_reset_default(request))
                 .await
@@ -1277,8 +1300,10 @@ impl Engine {
             Body::CreateGitLogin(create) => self.create_git_login(&create.name).await.map(Outcome::GitLogin),
             Body::CheckGitLogin(check) => self.check_login(&check.git_login_id).await.map(Outcome::GitLogin),
             Body::OpenTerminal(open) => self.open_terminal(open, local).await.map(Outcome::Terminal),
+            Body::RunWorkspaceCommand(ask) => self.run_workspace_command(ask).await.map(Outcome::Terminal),
+            Body::CheckWorkspaceCommand(ask) => self.check_workspace_command(command_id, ask).await,
             // Part 3 (CONTRACTS-3.md section 11.1).
-            Body::CreateChat(create) => self.create_chat(create).await.map(Outcome::Chat),
+            Body::CreateChat(create) => self.create_user_chat(create).await.map(Outcome::Chat),
             Body::UpdateChat(update) => self.update_chat(update).await.map(Outcome::Chat),
             Body::SendPrompt(send) => {
                 // Part 30 (CONTRACTS-30.md 2.1): a prompt of the command
@@ -1305,6 +1330,8 @@ impl Engine {
                 .store_blocking(move |engine| engine.read_recent_turns(target))
                 .await
                 .map(Outcome::RecentTurns),
+            Body::ReadProjectMerges(target) => self.read_project_merges(target).await.map(Outcome::ProjectMerges),
+            Body::ReadChiefAnswers(target) => self.read_chief_answers(target).await.map(Outcome::ChiefAnswers),
             Body::ReadChatPreview(target) => self
                 .store_blocking(move |engine| engine.read_chat_preview(target))
                 .await
@@ -1350,6 +1377,7 @@ impl Engine {
             Body::ReadRedisKey(read) => self.read_redis_key(read).await.map(Outcome::RedisKey),
             Body::ReadRedisEntries(read) => self.read_redis_entries(read).await.map(Outcome::RedisEntries),
             Body::ReadRedisServer(read) => self.read_redis_server(read).await.map(Outcome::RedisServerFacts),
+            Body::ReadRedisSlowLog(read) => self.read_redis_slow_log(read).await.map(Outcome::RedisSlowLog),
             Body::ReadRedisMetadata(read) => self.read_redis_metadata(read).await.map(Outcome::RedisMetadata),
             Body::ReadRedisStream(read) => self.read_redis_stream(read).await.map(Outcome::RedisStreamPage),
             Body::SaveArchivedArtifact(save) => self
@@ -1363,6 +1391,7 @@ impl Engine {
             Body::WriteFile(write) => self.write_file(write).await.map(Outcome::File),
             Body::DiffWorkspace(ask) => self.diff_workspace(ask).await.map(Outcome::Diff),
             Body::ReadBranchCommits(ask) => self.read_branch_commits(ask).await.map(Outcome::BranchCommits),
+            Body::ReadWorkspaceActivity(ask) => self.read_workspace_activity(ask).await.map(Outcome::WorkspaceActivity),
             Body::DiffFile(ask) => self.diff_file(ask).await.map(Outcome::FileDiff),
             Body::PushBranch(push) => self.push_branch(push).await,
             Body::CreatePullRequest(create) => self.create_pull_request(create).await.map(Outcome::PullRequest),
@@ -1472,6 +1501,11 @@ impl Engine {
                 .await
                 .map(Outcome::HabitActivity),
             Body::ChangeHabit(change) => self.store_blocking(move |engine| engine.change_habit(change)).await.map(done),
+            Body::ReadProjectPrompt(target) => self
+                .store_blocking(move |engine| engine.read_project_prompt(target))
+                .await
+                .map(Outcome::ProjectPrompt),
+            Body::SetProjectPrompt(change) => self.store_blocking(move |engine| engine.set_project_prompt(change)).await.map(done),
             Body::ListOwnerMemories(_) => self.store_blocking(Engine::list_owner_memories).await.map(Outcome::OwnerMemories),
             Body::ChangeOwnerMemory(change) => self
                 .store_blocking(move |engine| engine.change_owner_memory(change))
@@ -1510,8 +1544,15 @@ impl Engine {
             // Part 12 (CONTRACTS-12.md 4.2), card E1201: `starts.rs`.
             Body::ListChatStarts(list) => self.list_chat_starts(&list).map(Outcome::ChatStarts),
             // Part 12, wave 2 (CONTRACTS-12.md 9.2, 9.3), card E1202: `inventory.rs`.
-            Body::ListAgentInventory(list) => self.list_agent_inventory(list).await.map(Outcome::AgentInventory),
+            Body::ListAgentInventory(list) => self
+                .list_agent_inventory(list, &caller.device_id)
+                .await
+                .map(Outcome::AgentInventory),
             Body::AgentInventoryAction(action) => self.agent_inventory_action(action).await,
+            Body::CheckAgentServerCopy(request) => self
+                .check_agent_server_copy(request, &caller.device_id)
+                .await
+                .map(Outcome::AgentServerCopy),
             Body::FinishAgentSignIn(finish) => self.finish_agent_sign_in(finish).await.map(Outcome::AgentInventory),
             // Part 12, wave 2 (CONTRACTS-12.md 9.6), card E1203: `approval_modes.rs`.
             Body::ListApprovalModes(_) => self.list_approval_modes().map(Outcome::ApprovalModes),
@@ -1524,6 +1565,7 @@ impl Engine {
             // Part 17, wave 2 (CONTRACTS-17.md 7.4), card E1712: `progress.rs`.
             Body::AnswerTestItem(answer) => self.answer_test_item(&answer).await.map(|()| Outcome::Done(pb::Done {})),
             Body::AnswerCurrentTest(answer) => self.answer_current_test(answer).await.map(done),
+            Body::ReopenCurrentTest(check) => self.reopen_current_test(check).await.map(done),
             // Part 18 (CONTRACTS-18.md section 2), card E1803: `vault.rs`.
             Body::ChangeVaultPool(change) if matches!(change.action, Some(pb::change_vault_pool::Action::ConfigureElevenlabs(_))) => {
                 self.configure_elevenlabs(change, caller).await.map(Outcome::Vault)
@@ -1563,6 +1605,7 @@ impl Engine {
             Body::SetWorkspaceLevel(set) => self.set_workspace_level(set).await.map(Outcome::Workspace),
             Body::DecideChiefAction(decide) => self.decide_chief_action(decide).await.map(Outcome::ChiefAction),
             Body::AnswerChiefItem(answer) => self.answer_chief_item(answer).await.map(Outcome::ChiefItem),
+            Body::AnswerCurrentChiefItem(request) => self.answer_current_chief_item(request).await.map(Outcome::ChiefItem),
             Body::ReadPlan(read) => self.read_plan(read).await.map(Outcome::Plan),
             Body::ListPlans(_) => self.list_plans().await.map(Outcome::Plans),
             Body::ChangePlan(change) => self.change_plan(change).await.map(Outcome::Plan),
@@ -1719,7 +1762,7 @@ impl Engine {
                 format!("a project has the name {} already", row.name),
             ));
         }
-        let with_settings = update.settings.is_some();
+        let approval = update.settings.is_some().then_some(update.approve_setup);
         if let Some(settings) = update.settings {
             project_file::check_settings(&settings)?;
             project_file::check_branch_name(&settings.base_branch)?;
@@ -1728,19 +1771,17 @@ impl Engine {
             project_file::write(Path::new(&row.main_path), &settings)?;
             row.settings = settings;
         }
-        self.store(|s| s.update_project(&row))?;
-        if with_settings {
-            // `approve_setup` is the tick of the owner: on approves exactly
-            // this text, off takes a stored approval back (section 6.1,
-            // step 7). An empty text approves nothing.
-            let command = if update.approve_setup {
-                row.settings.setup_command.trim()
-            } else {
-                ""
-            };
-            self.store(|s| s.approve_setup(&row.project_id, command))?;
+        let (row, owner_changed) = self
+            .store_blocking(move |engine| {
+                let changed = engine.store(|s| s.update_project_with_approval(&row, approval))?;
+                Ok((row, changed))
+            })
+            .await?;
+        let project = self.publish_project(&row).await;
+        if owner_changed {
+            self.tools_changed(&row.organization_id, "");
         }
-        Ok(self.publish_project(&row).await)
+        Ok(project)
     }
 
     async fn remove_project(&self, project_id: &str) -> Result<(), EngineError> {
@@ -1891,45 +1932,7 @@ impl Engine {
     }
 
     fn prefer_claude_account(&self, request: pb::PreferClaudeAccount) -> Result<pb::Organization, EngineError> {
-        if !is_valid_id(&request.organization_id) || !is_valid_id(&request.account_id) {
-            return Err(EngineError::invalid("the organization and account must have valid IDs"));
-        }
-        // Compare and move under the same store lock. Never write back the
-        // phone's copy of the organization's settings or Git identity.
-        let updated = self.store(|store| {
-            let mut org = store
-                .organization(&request.organization_id)?
-                .ok_or_else(|| StoreError::NotFound("the organization is gone".into()))?;
-            if org.name != request.organization_name || org.accounts != request.expected_accounts {
-                return Err(StoreError::Refused("the account list changed, review it again".into()));
-            }
-            let mut ids = HashSet::new();
-            let mut names = HashSet::new();
-            let mut slots = Vec::new();
-            for (index, account) in org.accounts.iter().enumerate() {
-                if !is_valid_id(&account.account_id) || !ids.insert(&account.account_id) {
-                    return Err(StoreError::Refused("the organization has invalid account IDs".into()));
-                }
-                if account.agent == "claude" {
-                    let name = account.name.trim().to_lowercase();
-                    if name.is_empty() || !names.insert(name) {
-                        return Err(StoreError::Refused("Claude accounts need distinct names".into()));
-                    }
-                    slots.push(index);
-                }
-            }
-            let place = slots
-                .iter()
-                .position(|&i| org.accounts[i].account_id == request.account_id)
-                .ok_or_else(|| StoreError::Invalid("choose a Claude account in this organization".into()))?;
-            for pair in slots[..=place].windows(2).rev() {
-                org.accounts.swap(pair[0], pair[1]);
-            }
-            if place != 0 {
-                store.update_organization(&org)?;
-            }
-            Ok(org)
-        })?;
+        let updated = self.store(|store| crate::chats::new_chat_mode::prefer(store, request))?;
         self.publish_organization(&updated);
         Ok(updated)
     }
@@ -2193,7 +2196,7 @@ impl Engine {
         if let Err(error) = self.guard(&body, caller, approver) {
             return answer(Err(error));
         }
-        // A private read or credential change belongs to this request alone. Never share it
+        // A private read, credential change or checked reopen belongs to this request alone. Never share it
         // with a concurrent caller that happens to supply the same command ID.
         if matches!(
             body,
@@ -2210,6 +2213,15 @@ impl Engine {
                 | Body::ReadTurnPreview(_)
                 | Body::ReadRecentTools(_)
                 | Body::ReadRecentTurns(_)
+                | Body::ReadProjectMerges(_)
+                | Body::ReadChiefAnswers(_)
+                | Body::AnswerCurrentChiefItem(_)
+                | Body::ReadWorkspaceActivity(_)
+                | Body::CheckAgentServerCopy(_)
+                | Body::ReadProjectPrompt(_)
+                | Body::ReadClaudeNewChatMode(_)
+                | Body::ReadResetWindow(_)
+                | Body::ReopenCurrentTest(_)
                 | Body::ReadChatPreview(_)
                 | Body::ReadWorkspaceArtifact(_)
                 | Body::PreparePullMerge(_)
@@ -2224,12 +2236,15 @@ impl Engine {
                 | Body::ReadRedisKey(_)
                 | Body::ReadRedisEntries(_)
                 | Body::ReadRedisServer(_)
+                | Body::ReadRedisSlowLog(_)
                 | Body::ReadRedisMetadata(_)
                 | Body::ReadRedisStream(_)
         ) {
             return answer(self.run(body, caller, &command_id).await);
         }
-        let stored = Engine::is_stored(&body);
+        // Check reserves a fixed unconfirmed result before starting its shell.
+        // Join a live call first, then let Check claim or read its own result.
+        let stored = Engine::is_stored(&body) && !matches!(body, Body::CheckWorkspaceCommand(_));
         let ttl = limits::COMMAND_RESULT_TTL.as_millis() as u64;
         let stored_result = || {
             if !stored {

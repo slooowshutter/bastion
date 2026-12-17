@@ -83,6 +83,11 @@ impl Keys {
         self.0.is_empty()
     }
 
+    #[cfg(test)]
+    pub(crate) fn e4521_shares_snapshot(&self, other: &Self) -> bool {
+        Arc::ptr_eq(&self.0, &other.0)
+    }
+
     /// The callback stops at response headers. A stream, once accepted, is consumed
     /// outside this loop. In particular a lost connection never replays a paid request.
     pub(crate) async fn attempt<'a, T, E, F: Future<Output = Result<T, (Option<u16>, E)>>>(

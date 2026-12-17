@@ -11,9 +11,19 @@ struct PhoneChangesSheet: View {
     @Environment(\.dismiss) private var dismiss
     @State private var refresh = UUID()
     @State private var checking: PhoneBranchCheck?
+    @State private var opened: PhoneChangesEntry.Scope?
+
+    init(entry: PhoneChangesEntry?, title: String = "Changes") {
+        self.entry = entry
+        self.title = title
+        // A parent can redraw a presented sheet with a freshly resolved entry
+        // for the same key. Only reopening should accept a replacement scope.
+        _opened = State(initialValue: entry?.source()?.scope)
+    }
 
     var body: some View {
-        let source = entry?.source()
+        let candidate = entry?.source()
+        let source = candidate?.scope == opened ? candidate : nil
         VStack(spacing: S.gap) {
             HStack(spacing: S.gap) {
                 Text(verbatim: title).phoneFont(S.sheetTitleSize, .semibold).foregroundStyle(C.text)
@@ -38,8 +48,12 @@ struct PhoneChangesSheet: View {
                     .accessibilityHint("Read local branch history on this Mac")
                     .accessibilityIdentifier("changes.commits")
                 }
-                if source != nil {
-                    Button { refresh = UUID() } label: {
+                if let source {
+                    Button {
+                        guard let current = entry?.source(), current.scope == source.scope,
+                              current.connectionID == source.connectionID, current.key == source.key else { return }
+                        refresh = UUID()
+                    } label: {
                         Image(systemName: "arrow.clockwise")
                             .phoneFont(S.actionSize, .medium)
                             .frame(width: M.tap, height: M.tap)
@@ -69,8 +83,8 @@ struct PhoneChangesSheet: View {
                 .id(step.id)
                 .id(refresh)
             } else if let source, source.key == entry?.id {
-                PhoneChangesRead(machine: source.machine, read: source.list) { diff in
-                    PhoneChangedFiles(source: source, diff: diff)
+                PhoneChangesRead(machine: source.machine, read: { try await PhoneChangesList(source.list()) }) { list in
+                    PhoneChangedFiles(source: source, list: list)
                 }
                 .id(source.key)
                 .id(source.connectionID)
@@ -136,7 +150,8 @@ private struct PhoneChangesRead<Value: Sendable, Content: View>: View {
 
 private struct PhoneChangedFiles: View {
     let source: PhoneChangesSource
-    let diff: BNWorkspaceDiff
+    let list: PhoneChangesList
+    private var diff: BNWorkspaceDiff { list.diff }
     @State private var open: Int?
 
     var body: some View {
@@ -168,10 +183,13 @@ private struct PhoneChangedFiles: View {
                         Text(verbatim: diff.base.isEmpty ? "Workspace" : "Against " + diff.base)
                             .phoneFont(S.subSize).foregroundStyle(C.soft)
                         Spacer(minLength: 0)
-                        PhoneChangeCounts(added: diff.added, removed: diff.removed)
+                        if let totals = list.totals {
+                            PhoneChangeCounts(added: totals.added, removed: totals.removed)
+                                .accessibilityIdentifier("changes.totals")
+                        }
                     }
-                    if diff.cut {
-                        note("Only part of the list is shown. Totals include all changed files.")
+                    if !list.notes.isEmpty {
+                        note(list.notes.joined(separator: " · ")).accessibilityIdentifier("changes.scope")
                     } else if diff.files.isEmpty && diff.skipped.isEmpty {
                         note("No changes in this workspace.")
                     }

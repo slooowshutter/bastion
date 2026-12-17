@@ -125,6 +125,11 @@ final class DockProjectButton: HoverControl {
         PaletteText.line(value, style.tokens.font(DockMetrics.branchFont), Theme.List.mute)
     }
 
+    var portWidth: CGFloat {
+        guard let project, !project.port.isEmpty else { return 0 }
+        return PaletteText.width(line(project.port))
+    }
+
     /// Keep the port separate from the button. Drop the mark before shortening a name that already fits.
     func place(detail: CGRect?, end: CGFloat) {
         leadingWidth = 0
@@ -134,7 +139,7 @@ final class DockProjectButton: HoverControl {
             return
         }
         let gap = DockMetrics.branchSpacing
-        let port = project.port.isEmpty ? 0 : PaletteText.width(line(project.port))
+        let port = portWidth
         let room = end - detail.minX - port - (port == 0 ? 0 : gap)
         let name = PaletteText.width(line(project.name))
         let mark = SidebarMetrics.iconBox + gap
@@ -152,12 +157,12 @@ final class DockProjectButton: HoverControl {
     }
 
     /// Drawn in the title's coordinates, beyond the button's hit area.
-    func drawSeparators() {
+    func drawSeparators(portOffset: CGFloat = 0) {
         if leadingWidth > 0 {
             PaletteText.draw(line("/"), x: frame.maxX + DockMetrics.branchSpacing, midY: frame.midY)
         }
         guard let project, !project.port.isEmpty else { return }
-        PaletteText.draw(line(project.port), x: portX, midY: frame.midY)
+        PaletteText.draw(line(project.port), x: portX + portOffset, midY: frame.midY)
     }
 
     override func draw(_ dirtyRect: NSRect) {

@@ -296,6 +296,7 @@ actor FixtureWorld {
     static let epoch: UInt32 = 1
 
     private var base: BNHostSnapshot
+    private var checkedMerges = false
     private(set) var savedArtifacts = BNSavedArtifacts()
     private var artifactArchive: BNWorkspace?
     private var chats: [BNChat]
@@ -303,6 +304,10 @@ actor FixtureWorld {
     private var stored: [String: [BNAgentEvent]]
     private var hostSeq: UInt64 = 1
     private var sleepMode = BNKeepAwake.off
+    private var newChatMode = "ordered"
+    private var newChatRevision = ""
+    private var resetWindow = "any"
+    private var resetRevision = ""
 
     func sleepHealth(_ value: BNKeepAwake? = nil) -> BNMachineHealth {
         if let value { sleepMode = value }
@@ -649,7 +654,30 @@ actor FixtureWorld {
         guard let index = base.organizations.firstIndex(where: { $0.organizationID == request.organizationID }),
               let changed = PhoneAccountOrder.preferred(request, in: base.organizations[index]) else { return nil }
         base.organizations[index] = changed
+        if newChatMode != "ordered" {
+            newChatMode = "ordered"
+            newChatRevision = BastionID.make()
+        }
         return (changed, told(.organizationUpserted(changed)))
+    }
+
+    func readMode(_ target: BNReadClaudeNewChatMode) -> BNClaudeNewChatMode? {
+        guard let owner = base.organizations.first, owner.organizationID == target.organizationID,
+              owner.name == target.organizationName, owner.createdMs == target.createdMs,
+              owner.accounts == target.expectedAccounts else { return nil }
+        var result = BNClaudeNewChatMode()
+        result.target = target
+        result.mode = newChatMode
+        result.revision = newChatRevision
+        return result
+    }
+
+    func setMode(_ request: BNSetClaudeNewChatMode) -> Bool {
+        guard request.hasTarget, readMode(request.target) != nil, request.expectedRevision == newChatRevision,
+              request.mode == "ordered" || request.mode == "most-room" else { return false }
+        newChatMode = request.mode
+        newChatRevision = BastionID.make()
+        return true
     }
 
     func reconnectHub(_ serverID: String) -> (BNMcpServer, ChiefEvent)? {
@@ -672,6 +700,26 @@ actor FixtureWorld {
         changed.accountChange = request.accountChange
         base.organizations[index] = changed
         return (changed, told(.organizationUpserted(changed)))
+    }
+
+    func readWindow(_ target: BNReadResetWindow) -> BNResetWindow? {
+        guard let owner = base.organizations.first, owner.organizationID == target.organizationID,
+              owner.name.utf8.elementsEqual(target.organizationName.utf8), owner.createdMs == target.createdMs,
+              owner.continueAtReset == target.expectedContinueAtReset else { return nil }
+        var result = BNResetWindow()
+        result.target = target
+        result.window = resetWindow
+        result.revision = resetRevision
+        return result
+    }
+
+    func setWindow(_ request: BNSetResetWindow) -> Bool {
+        guard request.hasTarget, request.target.expectedContinueAtReset != "off", readWindow(request.target) != nil,
+              request.expectedRevision == resetRevision,
+              ResetWindowEditor.Window(rawValue: request.window) != nil else { return false }
+        resetWindow = request.window
+        resetRevision = BastionID.make()
+        return true
     }
 
     func setResetDefault(_ request: BNSetResetDefault) -> (BNOrganization, ChiefEvent)? {
@@ -1200,6 +1248,28 @@ actor FixtureWorld {
         return details
     }
 
+    func projectMerges(_ target: BNReadProjectMerges) -> BNProjectMerges? {
+        guard let project = base.projects.first(where: { $0.projectID == target.projectID }),
+              project.createdMs == target.projectCreatedMs, ProjectMergeReport.repository(project.originURL) == target.repo,
+              let owner = base.organizations.first(where: { $0.organizationID == project.organizationID }),
+              owner.organizationID == target.organizationID, owner.createdMs == target.organizationCreatedMs,
+              owner.gitLoginID == target.gitLoginID else { return nil }
+        var report = BNProjectMerges()
+        report.target = target
+        if target.repo == "bastion-sample/bastion" {
+            var row = BNProjectMerge()
+            row.number = 1
+            row.mergedAt = ISO8601DateFormatter().string(from: Date(timeIntervalSince1970: Double(target.fromMs) / 1000))
+            report.merges = [row]
+            if checkedMerges {
+                row.number = 2
+                report.merges.append(row)
+            }
+            checkedMerges = true
+        }
+        return report
+    }
+
     func mergeTarget() -> BNPullMergeTarget? {
         let id = PhoneShipSample.readyID
         guard let space = base.workspaces.first(where: { $0.workspaceID == id }), space.state == .ready,
@@ -1560,8 +1630,11 @@ enum FixtureContent {
         let split = ProcessInfo.processInfo.arguments.contains("--fixture-usage-split")
         let daily = ProcessInfo.processInfo.arguments.contains("--fixture-usage-daily")
         let turns = ProcessInfo.processInfo.arguments.contains("--fixture-agent-turns")
+        let merges = ProcessInfo.processInfo.arguments.contains("--fixture-project-merges")
         let resetDefault = ProcessInfo.processInfo.arguments.contains("--fixture-reset-default")
-        if daily || turns || resetDefault { organization.createdMs = firstTurnMs }
+        if daily || turns || resetDefault || ProcessInfo.processInfo.arguments.contains("--fixture-account-priority") {
+            organization.createdMs = firstTurnMs
+        }
         if waits || priority || split || daily || turns || resetDefault {
             organization.organizationID = BastionID.make()
             organization.accounts[0].accountID = BastionID.make()
@@ -1575,6 +1648,16 @@ enum FixtureContent {
         }
         // The Ship sheet: a GitHub login, and a GitHub origin for the project (CONTRACTS-6.md 5.1).
         organization.gitLoginID = "login-fixture"
+        if merges {
+            var login = BNGitLogin()
+            login.gitLoginID = BastionID.make()
+            login.name = "Sample"
+            login.state = .loggedIn
+            snapshot.gitLogins = [login]
+            organization.organizationID = BastionID.make()
+            organization.createdMs = firstTurnMs
+            organization.gitLoginID = login.gitLoginID
+        }
         snapshot.organizations = [organization]
         var project = BNProject()
         project.projectID = habits || turns || FixtureChanges.historyEnabled ? BastionID.make() : "proj-fixture"
@@ -1597,7 +1680,11 @@ enum FixtureContent {
             other.organizationID = empty.organizationID
         }
         other.kind = .git
-        if FixtureTransport.receiptFixture {
+        if merges {
+            other.name = project.name
+            other.originURL = "https://github.com/studio/bastion.git"
+        }
+        if FixtureTransport.receiptFixture || merges {
             project.projectID = BastionID.make()
             other.projectID = BastionID.make()
             project.createdMs = firstTurnMs
@@ -2417,6 +2504,18 @@ actor FixtureTransport: Transport {
                 return hostEvents([event]) + [.message(reply)]
             }
             return [.message(reply)] + hostEvents([event])
+        case .readResetWindow(let target) where ProcessInfo.processInfo.arguments.contains("--fixture-reset-default"):
+            guard let result = await world.readWindow(target) else {
+                return failed(command, .failedPrecondition, "The restart default changed.")
+            }
+            reply.commandResult.resetWindow = result
+            return [.message(reply)]
+        case .setResetWindow(let request) where ProcessInfo.processInfo.arguments.contains("--fixture-reset-default"):
+            guard await world.setWindow(request) else {
+                return failed(command, .failedPrecondition, "The longest wait changed.")
+            }
+            reply.commandResult.done = BNDone()
+            return [.message(reply)]
         case .setResetDefault(let request) where ProcessInfo.processInfo.arguments.contains("--fixture-reset-default"):
             guard let (organization, event) = await world.setResetDefault(request) else {
                 return failed(command, .failedPrecondition, "The restart default changed.")
@@ -2429,6 +2528,18 @@ actor FixtureTransport: Transport {
             }
             reply.commandResult.organization = organization
             return [.message(reply)] + hostEvents([event])
+        case .readClaudeNewChatMode(let request) where ProcessInfo.processInfo.arguments.contains("--fixture-account-priority"):
+            guard let result = await world.readMode(request) else {
+                return failed(command, .failedPrecondition, "The accounts changed.")
+            }
+            reply.commandResult.claudeNewChatMode = result
+            return [.message(reply)]
+        case .setClaudeNewChatMode(let request) where ProcessInfo.processInfo.arguments.contains("--fixture-account-priority"):
+            guard await world.setMode(request) else {
+                return failed(command, .failedPrecondition, "The setting changed.")
+            }
+            reply.commandResult.done = BNDone()
+            return [.message(reply)]
         case .preferClaudeAccount(let request) where ProcessInfo.processInfo.arguments.contains("--fixture-account-priority"):
             guard let (organization, event) = await world.prefer(request) else {
                 return failed(command, .failedPrecondition, "The account order changed.")
@@ -2987,6 +3098,12 @@ actor FixtureTransport: Transport {
             guard let git = await world.git(refresh.workspaceID) else { return failed(command, .notFound, "The fixture host holds no such workspace.") }
             if git.state.hasPullRequest { reply.commandResult.pullRequest = git.state.pullRequest } else { reply.commandResult.done = BNDone() }
             return [.message(reply)] + (await gitTold(refresh.workspaceID))
+        case .readProjectMerges(let request) where ProcessInfo.processInfo.arguments.contains("--fixture-project-merges"):
+            guard let report = await world.projectMerges(request) else {
+                return failed(command, .failedPrecondition, "The project changed.")
+            }
+            reply.commandResult.projectMerges = report
+            return [.message(reply)]
         case .preparePullMerge(let request):
             guard let target = await world.mergeTarget(), request.workspaceID == target.workspaceID,
                   request.workspaceCreatedMs == target.workspaceCreatedMs, request.number == target.number else {

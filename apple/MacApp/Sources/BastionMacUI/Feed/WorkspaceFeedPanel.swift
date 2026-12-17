@@ -12,6 +12,7 @@ final class WorkspaceFeedPanel: NSObject, ObservableObject {
     private var active = false
     let figures = FeedFigures()
     let commits = FeedCommits()
+    let recent = FeedRecentActivity()
     private var windowVisible: @MainActor (NSWindow) -> Bool = { $0.occlusionState.contains(.visible) }
     private var visit = UUID()
     @Published private var linkRing: ShowLinkRing?
@@ -19,7 +20,7 @@ final class WorkspaceFeedPanel: NSObject, ObservableObject {
     var headerRing: ShowLinkRing? { linkedDay == nil ? linkRing : nil }
     var dayRing: ShowLinkRing? { linkedDay == nil ? nil : linkRing }
     private var headerTarget: MenuTarget?
-    private var dayVisit = UUID()
+    @Published private var dayVisit = UUID()
     @Published private(set) var activity = WorkspaceFeed.Filter.all
     private let defaults: UserDefaults
     private(set) var turnVisit = UUID()
@@ -76,7 +77,7 @@ final class WorkspaceFeedPanel: NSObject, ObservableObject {
 
     func register() {
         guard let dock = owner?.dock, dock.panel(Self.id) == nil else { return }
-        let view = NSHostingView(rootView: WorkspaceFeedView(panel: self, figures: figures, commits: commits))
+        let view = NSHostingView(rootView: WorkspaceFeedView(panel: self, figures: figures, commits: commits, recent: recent))
         installedView = view
         view.sizingOptions = []
         view.identifier = NSUserInterfaceItemIdentifier(Self.id)
@@ -146,7 +147,14 @@ final class WorkspaceFeedPanel: NSObject, ObservableObject {
         var next = WorkspaceFeed(selection: selection, hosts: hosts, agents: agents)
         if preview { return next }
         if next?.key != feed?.key { visit = UUID() }
-        if let chat = owner?.chat { next?.readWaits(hosts: hosts, chat: chat, visit: visit, now: .now) }
+        if let chat = owner?.chat {
+            if app != nil, let key = next?.key {
+                next?.chatTargets = DashboardAgentTarget.targets(hosts, chat: chat, fixture: false).filter { _, target in
+                    target.shown.hostID == key.hostID && target.shown.workspaceID == key.workspaceID
+                }
+            }
+            next?.readWaits(hosts: hosts, chat: chat, visit: visit, now: .now)
+        }
         return next
     }
 
@@ -200,6 +208,21 @@ final class WorkspaceFeedPanel: NSObject, ObservableObject {
 
     var canCheckCommits: Bool { owner?.palette.isOpen == false }
 
+    private func recentSource(_ target: MenuTarget?, branch: FeedCommits.Target?) -> FeedRecentActivity.Target? {
+        guard canCheckCommits, let target, let branch, let project = target.selection.project,
+              let host = app?.hosts[target.selection.hostID], host.toolSnapshotGeneration == branch.source.generation,
+              let request = RecentWorkspaceActivity.Request(workspace: target.selection.workspace, project: project),
+              request == feed?.recentRequest else { return nil }
+        let owners = host.work.organizations.filter { $0.organizationID == project.organizationID }
+        guard owners.count == 1, let owner = owners.first else { return nil }
+        return .init(branch: branch, request: request, organizationCreated: owner.createdMs)
+    }
+
+    func recentTarget() -> FeedRecentActivity.Target? {
+        let target = currentTarget()
+        return recentSource(target, branch: target.flatMap { commitSource($0) })
+    }
+
     func openCommitChanges(for target: FeedCommits.Target) {
         guard canCheckCommits, commitTarget() == target else { return }
         owner?.review?.openDrawer(.changes)
@@ -208,7 +231,9 @@ final class WorkspaceFeedPanel: NSObject, ObservableObject {
     private func refreshReview() {
         let target = currentTarget()
         if let headerTarget, target != headerTarget { endHeaderLink() }
-        commits.follow(self, target: target.flatMap { commitSource($0) })
+        let branch = target.flatMap { commitSource($0) }
+        commits.follow(self, target: branch)
+        recent.follow(self, target: recentSource(target, branch: branch))
         let next = target.flatMap { app?.review.feedReview(for: $0.selection, visit: reviewVisit) }
         guard review != next else { return }
         if next == nil { reviewVisit = UUID() }
@@ -288,7 +313,7 @@ final class WorkspaceFeedPanel: NSObject, ObservableObject {
     private func dayHeading(_ day: FeedDayLink) -> FeedDayLink.Heading? {
         guard let next = snapshot(preview: true) else { return nil }
         let filter = next.key == feed?.key && next.createdMs == feed?.createdMs ? activity : .all
-        let shown = figures.includingRecords(in: next).including(commits.current?.report)
+        let shown = figures.includingRecords(in: next).including(commits.current?.report).withRecent(recent.current?.report)
         return day.heading(in: shown, layout: layout, filter: filter)
     }
 
@@ -376,7 +401,16 @@ final class WorkspaceFeedPanel: NSObject, ObservableObject {
         if wasActive || !active { follow() }
     }
 
+    func chatAction() -> (DashboardAgent) -> Void {
+        guard app != nil else { return show }
+        return figures.chatAction { [weak self, turnVisit, dayVisit] in
+            self?.turnVisit == turnVisit && self?.dayVisit == dayVisit && self?.currentTarget() != nil
+        }
+    }
+
+    // Standalone fixtures have no paired host or window visibility.
     func show(_ agent: DashboardAgent) {
+        guard app == nil else { return }
         follow()
         guard active, feed?.contains(agent) == true else { return }
         DashboardController.openChat(agent, in: owner)
@@ -402,6 +436,7 @@ private struct WorkspaceFeedView: View {
     @ObservedObject var panel: WorkspaceFeedPanel
     @ObservedObject var figures: FeedFigures
     @ObservedObject var commits: FeedCommits
+    @ObservedObject var recent: FeedRecentActivity
 
     var body: some View {
         Group {
@@ -412,10 +447,11 @@ private struct WorkspaceFeedView: View {
                     }
                 }
                 let branch = commits.current
-                WorkspaceTimeline(feed: figures.includingRecords(in: feed).including(branch?.report),
-                                  show: panel.show, openTest: { panel.needsYou($0, in: feed.key) },
+                let activity = recent.current
+                WorkspaceTimeline(feed: figures.includingRecords(in: feed).including(branch?.report).withRecent(activity?.report),
+                                  show: panel.chatAction(), openTest: { panel.needsYou($0, in: feed.key) },
                                   live: panel.visible, selection: $panel.layout, figures: figures.display, review: review,
-                                  commits: branch, panel: panel)
+                                  commits: branch, recent: activity, panel: panel)
                     .id(feed.key)
             } else {
                 Text("Choose a ready workspace to see its feed.")
@@ -442,13 +478,14 @@ struct WorkspaceTimeline: View {
     private let selection: Binding<WorkspaceFeed.Layout>?
     private let figures: FeedFigures.Display?
     private let commits: FeedCommits.Display?
+    private let recent: FeedRecentActivity.Display?
     private let review: FeedReviewLinks?
     private var layout: WorkspaceFeed.Layout { selection?.wrappedValue ?? localLayout }
 
     init(feed: WorkspaceFeed, show: @escaping (DashboardAgent) -> Void, openTest: @escaping (WorkspaceFeed.Event) -> Void,
          live: Bool, layout: WorkspaceFeed.Layout = .timeline, filter: WorkspaceFeed.Filter = .all,
          selection: Binding<WorkspaceFeed.Layout>? = nil, figures: FeedFigures.Display? = nil, review: FeedReviewLinks? = nil,
-         commits: FeedCommits.Display? = nil, panel: WorkspaceFeedPanel? = nil) {
+         commits: FeedCommits.Display? = nil, recent: FeedRecentActivity.Display? = nil, panel: WorkspaceFeedPanel? = nil) {
         self.panel = panel
         headerRing = panel?.headerRing
         self.feed = feed
@@ -458,6 +495,7 @@ struct WorkspaceTimeline: View {
         self.selection = selection
         self.figures = figures
         self.commits = commits
+        self.recent = recent
         self.review = review
         _localLayout = State(initialValue: layout)
         _localFilter = State(initialValue: filter)
@@ -561,7 +599,8 @@ struct WorkspaceTimeline: View {
             }
             Text(figures?.report == nil
                  ? "Shows chat starts and the latest reported activity for each chat, workspace and test."
-                 : "Recorded turns are shown at their end time for chats still in this workspace. Totals include all reported turns. Other activity shows the latest update.")
+                 : "Recorded turns are shown at their end time for chats still in this workspace. Totals include all reported turns."
+                    + (recent?.report == nil ? " Other activity shows the latest update." : ""))
                 .foregroundStyle(look.soft).font(look.ui(11))
                 .fixedSize(horizontal: false, vertical: true)
         }
@@ -671,7 +710,7 @@ struct WorkspaceTimeline: View {
             }
             if layout == .report || layout == .lanes {
                 let totals = WorkspaceFeed.summary(feed.history + feed.waiting)
-                let changes = feed.history.first { $0.id == "progress" }?.detail ?? ""
+                let changes = feed.lineChanges
                 let facts = [totals, "\(feed.waiting.count) open", changes]
                 Text(facts.filter { !$0.isEmpty }.joined(separator: " · "))
                     .font(look.ui(12, .medium)).monospacedDigit().foregroundStyle(look.body)
@@ -685,6 +724,7 @@ struct WorkspaceTimeline: View {
             }
             if let figures { FeedFigureHeader(figures: figures, look: look) }
             if let commits { FeedCommitHeader(display: commits, look: look) }
+            if let recent { FeedActivityHeader(display: recent, look: look) }
         }
     }
 

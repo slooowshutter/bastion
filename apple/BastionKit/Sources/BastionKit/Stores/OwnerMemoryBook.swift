@@ -52,23 +52,39 @@ public final class OwnerMemoryBook {
     }
 
     nonisolated static func valid(_ book: BNOwnerMemories) throws -> Bool {
-        guard BastionID.isValid(book.revision) || (book.entries.isEmpty && book.revision.isEmpty),
+        // An edit or Undo would recreate only the fields this app understands.
+        guard book.unknownFields.data.isEmpty,
+              BastionID.isValid(book.revision) || (book.entries.isEmpty && book.revision.isEmpty),
               book.entries.count <= Limits.ideaListMax,
               Set(book.entries.map(\.memoryID)).count == book.entries.count,
               try book.serializedData().count <= Limits.ideaListBytes else { return false }
         return book.entries.allSatisfy {
-            BastionID.isValid($0.memoryID) && kinds.contains($0.kind) && $0.learnedMs > 0
+            $0.unknownFields.data.isEmpty && BastionID.isValid($0.memoryID) && kinds.contains($0.kind) && $0.learnedMs > 0
                 && normalized($0.words)?.utf8.elementsEqual($0.words.utf8) == true
         }
     }
 
-    public func groups(matching query: String) -> [(kind: BNOwnerMemoryKind, entries: [BNOwnerMemory])] {
-        let term = query.trimmingCharacters(in: .whitespacesAndNewlines)
-        return Self.kinds.compactMap { kind in
-            let all = term.isEmpty || Self.title(kind).localizedStandardContains(term)
-            let group = entries.filter { $0.kind == kind && (all || $0.words.localizedStandardContains(term)) }
-            return group.isEmpty ? nil : (kind, group)
+    /// A match on the owner source shows all notes but still expands folded groups.
+    public struct Search: Sendable {
+        private let term: String
+        public var active: Bool { !term.isEmpty }
+
+        public init(_ query: String) {
+            term = query.trimmingCharacters(in: .whitespacesAndNewlines)
         }
+
+        public func groups(in entries: [BNOwnerMemory]) -> [(kind: BNOwnerMemoryKind, entries: [BNOwnerMemory])] {
+            let showAll = !active || "You said it".localizedStandardContains(term)
+            return OwnerMemoryBook.kinds.compactMap { kind in
+                let all = showAll || OwnerMemoryBook.title(kind).localizedStandardContains(term)
+                let group = entries.filter { $0.kind == kind && (all || $0.words.localizedStandardContains(term)) }
+                return group.isEmpty ? nil : (kind, group)
+            }
+        }
+    }
+
+    public func groups(matching query: String) -> [(kind: BNOwnerMemoryKind, entries: [BNOwnerMemory])] {
+        Search(query).groups(in: entries)
     }
 
     public private(set) var target: Target?

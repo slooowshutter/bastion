@@ -68,6 +68,13 @@ struct AgentsHead: View {
         } else {
             Text(total).foregroundStyle(look.muted)
         }
+        if let count = AgentsProject.workspaceCount(for: link.projectID, in: state) {
+            let label = count == 1 ? "1 workspace" : "\(count) workspaces"
+            Text(verbatim: label)
+                .foregroundStyle(look.muted)
+                .accessibilityLabel("\(label) with agents")
+                .accessibilityIdentifier("dashboard.agents.workspaceCount")
+        }
         Text("\(all.filter { $0.status == .running }.count) running").foregroundStyle(look.body)
         let waiting = all.filter { $0.status == .needsYou }
         chip(waiting, word: waiting.count == 1 ? "needs you" : "need you", status: .needsYou, look: look)
@@ -136,6 +143,7 @@ struct AgentsTree: View {
     let state: DashboardState
     let front: String?
     let folded: Set<String>
+    var fleet: [String: AgentFleetReport] = [:]
     let select: @MainActor (DashboardAgent) -> Void
     let fold: @MainActor (String) -> Void
     @State private var width: CGFloat = 0
@@ -161,7 +169,8 @@ struct AgentsTree: View {
                         .frame(width: CGFloat(row.branches.count) * indent)
                     }
                     AgentsCard(model: model, agent: row.agent, turn: turns[row.id], stopped: stopped.contains(row.id),
-                               usage: report?.summary(for: row.id, includingChildren: row.childCount > 0),
+                               usage: fleet[row.agent.hostID]?.cardSummary(for: row.id, branch: row.childCount > 0)
+                                   ?? report?.summary(for: row.id, includingChildren: row.childCount > 0),
                                isFront: row.id == front, children: row.childCount, open: !folded.contains(row.id),
                                waitingBelow: row.waitingBelow, keys: AgentsTreeKeys(row.agent, in: model, link: link),
                                select: select) { fold(row.id) }
@@ -444,6 +453,9 @@ struct AgentsMonitor: View {
     @ObservedObject var link: AgentsLink
     let detail: AgentsDetail
     @State private var displayed: (follow: AgentsRequest.Follow, generation: Int)?
+    @State private var folded: AgentsMonitorFold?
+    @State private var handoff: AgentsMonitorFold?
+    @FocusState private var toggleFocused: Bool
     /// The visible part of the page's scroll view, in its space: the request and its buttons must be in it.
     var visible: CGRect = .zero
 
@@ -456,38 +468,20 @@ struct AgentsMonitor: View {
     var body: some View {
         let look = model.look
         let agent = detail.agent
+        let target = AgentsMonitorFold(detail, model: model, link: link)
+        let compact = target != nil && folded == target
         let callout = detail.request != nil && model.layout() == .notion
-        let facts = detail.request == nil ? AgentsDetailFacts(agent, in: model, link: link) : nil
+        let facts = !compact && detail.request == nil ? AgentsDetailFacts(agent, in: model, link: link) : nil
         let turn = detail.request == nil ? DashboardRunningTurn.readings([agent], in: model)[agent.id] : nil
-        let result = detail.request == nil ? agent.lastTurn?.line(for: agent, in: model, link: link) : nil
-        VStack(alignment: .leading, spacing: 14) {
-            HStack(alignment: .top, spacing: 10) {
-                DashboardAgentMark(id: agent.id, look: look)
-                    .overlay {
-                        if let request = detail.request, let displayed, displayed.follow == request.live,
-                           request.commandKeys != nil, !link.arming.tooTall,
-                           !link.isSending(request.requestID, of: agent) {
-                            AgentsApprovalKeys(model: model, link: link, agent: agent, request: request,
-                                               generation: displayed.generation)
-                                .frame(width: DashboardMetrics.tile, height: DashboardMetrics.tile)
-                        }
-                    }
-                VStack(alignment: .leading, spacing: 0) {
-                    Text(agent.name).font(look.ui(DashboardMetrics.nameFont, .medium)).foregroundStyle(look.strong).lineLimit(1)
-                    Text(verbatim: callout ? agent.model : role(agent, harness: facts?.harness))
-                        .font(look.ui(12.5)).foregroundStyle(look.muted)
-                        .lineLimit(facts == nil ? 1 : nil)
-                        .accessibilityIdentifier("agents.facts.role")
-                    if let project = agent.project {
-                        AgentsProjectLink(model: model, link: link, agent: agent, project: project,
-                                          callout: callout, viewport: visible)
-                    }
+        let result = !compact && detail.request == nil ? agent.lastTurn?.line(for: agent, in: model, link: link) : nil
+        VStack(alignment: .leading, spacing: compact ? 6 : 14) {
+            if let target, compact {
+                toggle(target, expanding: true) {
+                    AgentsFoldedMonitor(agent: agent, kinds: AgentsStepChoice.foldedKinds(detail, model: model, link: link),
+                                        turn: turn, look: look)
                 }
-                .frame(maxWidth: .infinity, alignment: .leading)
-                // A read/unread dot cannot distinguish a completed turn from a stopped one.
-                if result == nil || agent.status == .failed {
-                    DashboardBadge(status: agent.status, look: look)
-                }
+            } else {
+                header(look, agent: agent, facts: facts, callout: callout, result: result, target: target)
             }
             if let facts {
                 VStack(alignment: .leading, spacing: 4) {
@@ -505,7 +499,7 @@ struct AgentsMonitor: View {
                 .font(look.ui(DashboardMetrics.smallFont)).foregroundStyle(look.body)
                 .fixedSize(horizontal: false, vertical: true)
             }
-            if let turn {
+            if let turn, !compact {
                 Text(verbatim: turn.label)
                     .font(look.ui(DashboardMetrics.smallFont)).monospacedDigit()
                     .foregroundStyle(look.body)
@@ -536,7 +530,7 @@ struct AgentsMonitor: View {
                     .foregroundStyle(look.tone(agent.status).text)
                     .frame(maxWidth: .infinity, alignment: .leading)
             }
-            steps(look)
+            steps(look, folded: compact)
             if detail.request == nil, let action = link.action(for: agent) {
                 AgentsActionButton(model: model, link: link, action: action)
             } else if detail.request == nil, result != nil, agent.lastTurn?.eligibleFailure != nil {
@@ -561,6 +555,14 @@ struct AgentsMonitor: View {
         .dashboardCard(look)
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier(AgentsID.monitor)
+        .onChange(of: target) {
+            folded = nil
+            handoff = nil
+        }
+        .onDisappear {
+            folded = nil
+            handoff = nil
+        }
         .task(id: detail.request?.live) {
             displayed = nil
             guard let follow = detail.request?.live,
@@ -569,6 +571,67 @@ struct AgentsMonitor: View {
                   follow.target.current(in: model, link: link) === connection else { return }
             displayed = (follow, generation)
             link.arming.restart()
+        }
+    }
+
+    private func header(_ look: DashboardLook, agent: DashboardAgent, facts: AgentsDetailFacts?,
+                        callout: Bool, result: String?, target: AgentsMonitorFold?) -> some View {
+        HStack(alignment: .top, spacing: 10) {
+            DashboardAgentMark(id: agent.id, look: look)
+                .overlay {
+                    if let request = detail.request, let displayed, displayed.follow == request.live,
+                       request.commandKeys != nil, !link.arming.tooTall,
+                       !link.isSending(request.requestID, of: agent) {
+                        AgentsApprovalKeys(model: model, link: link, agent: agent, request: request,
+                                           generation: displayed.generation)
+                            .frame(width: DashboardMetrics.tile, height: DashboardMetrics.tile)
+                    }
+                }
+            VStack(alignment: .leading, spacing: 0) {
+                Text(agent.name).font(look.ui(DashboardMetrics.nameFont, .medium)).foregroundStyle(look.strong).lineLimit(1)
+                Text(verbatim: callout ? agent.model : role(agent, harness: facts?.harness))
+                    .font(look.ui(12.5)).foregroundStyle(look.muted)
+                    .lineLimit(facts == nil ? 1 : nil)
+                    .accessibilityIdentifier("agents.facts.role")
+                if let project = agent.project {
+                    AgentsProjectLink(model: model, link: link, agent: agent, project: project,
+                                      callout: callout, viewport: visible)
+                }
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
+            // A read/unread dot cannot distinguish a completed turn from a stopped one.
+            if result == nil || agent.status == .failed {
+                DashboardBadge(status: agent.status, look: look)
+            }
+            if let target {
+                toggle(target, expanding: false) {
+                    Image(systemName: "chevron.up").font(look.ui(12, .medium)).foregroundStyle(look.muted)
+                        .frame(width: 24, height: 24).contentShape(Rectangle())
+                        .accessibilityLabel("Collapse agent monitor")
+                }
+            }
+        }
+    }
+
+    private func toggle<Label: View>(_ target: AgentsMonitorFold, expanding: Bool,
+                                     @ViewBuilder label: () -> Label) -> some View {
+        Button {
+            guard expanding == (folded == target), target == AgentsMonitorFold(detail, model: model, link: link)
+            else { return }
+            toggleFocused = false
+            handoff = target
+            folded = expanding ? nil : target
+        } label: { label() }
+        .buttonStyle(.plain)
+        .focusable()
+        .focused($toggleFocused)
+        .help(expanding ? "Expand agent monitor" : "Collapse agent monitor")
+        .accessibilityIdentifier(AgentsID.monitor + (expanding ? ".expand" : ".collapse"))
+        .onAppear {
+            if handoff == target {
+                toggleFocused = true
+                handoff = nil
+            }
         }
     }
 
@@ -646,9 +709,11 @@ struct AgentsMonitor: View {
     }
 
     @ViewBuilder
-    private func steps(_ look: DashboardLook) -> some View {
+    private func steps(_ look: DashboardLook, folded: Bool) -> some View {
         let source = link.toolSource(detail.agent)
-        if link.chat == nil {
+        if folded && (source == nil || detail.steps.isEmpty) {
+            EmptyView()
+        } else if link.chat == nil {
             // Before the page finds its window's chats (its first drawing): no word that may not hold.
             EmptyView()
         } else if detail.request?.follow != nil {
@@ -670,7 +735,7 @@ struct AgentsMonitor: View {
         } else if let source {
             AgentsSteps(model: model, link: link, detail: detail, choices: detail.steps.map {
                 AgentsStepChoice(step: $0, source: source, visit: link.accessVisit)
-            })
+            }, folded: folded)
                 .id(source.id)
                 .id(link.accessVisit)
         }

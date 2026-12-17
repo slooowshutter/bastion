@@ -42,7 +42,7 @@ struct NeedsYouTestReceipt: Hashable, Sendable {
         self.answer = answer.rawValue
     }
 
-    private static func safe(_ name: String) -> Bool {
+    static func safe(_ name: String) -> Bool {
         !name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty && !ToolCallText.sensitive(name)
             && !name.unicodeScalars.contains { $0.properties.generalCategory == .control }
     }

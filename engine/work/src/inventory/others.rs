@@ -158,7 +158,7 @@ impl Engine {
     /// `result.config.mcp_servers` of `config/read`, asked in a side process
     /// as 5.9 runs it: in `<root>/state/probe/`, with the environment of the
     /// account and no workspace, at most the wait of a probe.
-    async fn inv_codex_servers(&self, target: &Target) -> Result<Map<String, Value>, String> {
+    pub(super) async fn inv_codex_servers(&self, target: &Target) -> Result<Map<String, Value>, String> {
         let entry = &target.entry;
         let program = self
             .agent_program(entry)
@@ -190,7 +190,7 @@ impl Engine {
     /// The member `mcp` of `<program> debug config`, run in the folder with
     /// the environment of a chat and without `OPENCODE_CONFIG_CONTENT`, at
     /// most `AGENT_STATUS_WAIT` (7.1).
-    async fn inv_opencode_servers(&self, target: &Target) -> Result<Map<String, Value>, String> {
+    pub(super) async fn inv_opencode_servers(&self, target: &Target) -> Result<Map<String, Value>, String> {
         let entry = &target.entry;
         let program = self
             .agent_program(entry)
@@ -249,7 +249,7 @@ fn no_server(target: &Target, server: &str) -> EngineError {
 
 /// The row of a server of an agent's own config: `configured`, its
 /// transport and the host of its URL.
-fn found(name: &str, source: &str, config: &ServerConfig) -> Found {
+pub(super) fn found(name: &str, source: &str, config: &ServerConfig) -> Found {
     let (transport, url) = match config {
         ServerConfig::Stdio { .. } => ("stdio", None),
         ServerConfig::Http { url, sse: false, .. } => ("http", Some(url)),
@@ -294,7 +294,7 @@ fn texts(value: &Value) -> Vec<String> {
 
 /// A server of Codex's `mcp_servers`: `url` (Streamable HTTP, with
 /// `http_headers`), or `command`, `args` and `env`.
-fn codex_config(entry: &Value) -> ServerConfig {
+pub(super) fn codex_config(entry: &Value) -> ServerConfig {
     if let Some(url) = entry["url"].as_str() {
         return ServerConfig::Http {
             url: url.to_string(),
@@ -314,7 +314,7 @@ fn codex_config(entry: &Value) -> ServerConfig {
 
 /// A server of OpenCode's `mcp`: `local` (`command` as a list,
 /// `environment`) or `remote` (`url`, `headers`).
-fn opencode_config(entry: &Value) -> ServerConfig {
+pub(super) fn opencode_config(entry: &Value) -> ServerConfig {
     match entry["type"].as_str() {
         Some("local") => {
             let mut command = texts(&entry["command"]).into_iter();

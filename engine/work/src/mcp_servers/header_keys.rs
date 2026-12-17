@@ -2,6 +2,7 @@
 //! forward an envelope as a header because the prefix is not an HTTP value.
 
 use super::{Engine, EngineError, ErrorCode, McpServerRow, SERVER_CHANGED, Secret, pb};
+use crate::vault::matches_value;
 use bastion_core::limits::{SECRET_MAX_BYTES, VAULT_KEYS_MAX, VAULT_NAME_MAX_BYTES};
 use bastion_protocol::ids::{is_valid_id, new_id};
 use pb::mcp_header_keys::Action;
@@ -140,23 +141,23 @@ impl Envelope {
         Ok(Some(Secret::new(format!("{PREFIX}{encoded}"))))
     }
 
-    // Old lists allowed a label equal to the credential after the scheme.
+    // Old lists could embed complete credentials in longer labels.
     // Derive stable aliases from public IDs without rewriting stored labels.
     fn aliases(&self) -> HashMap<String, String> {
         let mut aliases = HashMap::new();
         let credentials: Vec<_> = self
             .keys
             .iter()
-            .filter_map(|key| credential(&self.header_name, &key.value))
+            .map(|key| (&key.value, credential(&self.header_name, &key.value)))
             .collect();
-        if credentials.is_empty() {
-            return aliases;
-        }
         let private = |name: &str| {
             let part = credential(&self.header_name, name);
-            credentials.iter().any(|(scheme, secret)| {
-                name.eq_ignore_ascii_case(secret)
-                    || part.is_some_and(|(prefix, rest)| prefix.eq_ignore_ascii_case(scheme) && rest.eq_ignore_ascii_case(secret))
+            credentials.iter().any(|(value, parsed)| {
+                matches_value(name, value)
+                    || parsed.is_some_and(|(scheme, secret)| {
+                        matches_value(name, secret)
+                            || part.is_some_and(|(prefix, rest)| prefix.eq_ignore_ascii_case(scheme) && matches_value(rest, secret))
+                    })
             })
         };
         let mut names: HashSet<_> = self.keys.iter().map(|key| key.name.to_ascii_lowercase()).collect();
@@ -164,9 +165,22 @@ impl Envelope {
             let id = key.key_id.split_once('-').map_or(key.key_id.as_str(), |(part, _)| part);
             let mut label = format!("Private key ({id})");
             let mut next = 1;
-            while private(&label) || self.keys.iter().any(|entry| entry.value == label) || !names.insert(label.to_ascii_lowercase()) {
+            let mut compact = false;
+            loop {
+                if private(&label) {
+                    // A suffix cannot hide a secret in the fixed prefix. Compact
+                    // names stay below the masking threshold for a full list,
+                    // so each existing name or secret excludes at most one.
+                    compact = true;
+                } else if names.insert(label.to_ascii_lowercase()) {
+                    break;
+                }
                 next += 1;
-                label = format!("Private key ({id}) {next}");
+                label = if compact {
+                    format!("#{id}-{next}")
+                } else {
+                    format!("Private key ({id}) {next}")
+                };
             }
             aliases.insert(key.key_id.clone(), label);
         }
@@ -308,6 +322,117 @@ mod tests {
             value: value.into(),
             ..Default::default()
         })
+    }
+
+    #[test]
+    fn e4515_full_values_and_scheme_credentials_use_the_scalar_boundary() -> Result<(), EngineError> {
+        use bastion_core::limits::VAULT_MASK_MIN_CHARS;
+
+        let marker: String = format!("é{}", new_id()).chars().take(VAULT_MASK_MIN_CHARS).collect();
+        let short: String = marker.chars().take(VAULT_MASK_MIN_CHARS - 1).collect();
+        let mut row = server();
+        for (header, scheme) in [("Authorization", "Custom"), ("X-Api-Key", "Bearer")] {
+            row.header_name = header.into();
+            for prefix in [String::new(), format!("{scheme}   ")] {
+                let long_value = format!("{prefix}{marker}");
+                let label = format!("Work ({})", marker.to_uppercase());
+                let error = Envelope::new(&row)
+                    .edit(add(&label, &long_value))
+                    .expect_err("embedded value accepted");
+                assert!(error.message == invalid().message);
+                let short_value = format!("{prefix}{short}");
+                Envelope::new(&row).edit(add(&format!("Work ({short})"), &short_value))?;
+                assert!(Envelope::new(&row).edit(add(&short.to_uppercase(), &short_value)).is_err());
+            }
+            assert!(
+                Envelope::new(&row)
+                    .edit(add(&format!("{scheme} {short}"), &format!("{scheme}   {short}")))
+                    .is_err()
+            );
+        }
+        let opaque = format!("ordinary {marker}");
+        Envelope::new(&row).edit(add(&marker, &opaque))?;
+        assert!(Envelope::new(&row).edit(add(&format!("{opaque} backup"), &opaque)).is_err());
+        Ok(())
+    }
+
+    #[test]
+    fn e4515_edits_check_every_label_against_every_credential() -> Result<(), EngineError> {
+        let row = server();
+        let marker = new_id();
+        let value = format!("Bearer {marker}");
+        let label = format!("Work {}", marker.to_uppercase());
+        let mut list = Envelope::new(&row);
+        list.edit(add("Work", &value))?;
+        assert!(list.edit(add(&label, &new_id())).is_err());
+
+        let mut list = Envelope::new(&row);
+        list.edit(add(&label, &new_id()))?;
+        assert!(list.edit(add("Work", &value)).is_err());
+
+        let mut list = Envelope::load(&row, Some(Secret::new(new_id())))?;
+        list.edit(add(&label, &new_id()))?;
+        assert!(
+            list.edit(Action::Replace(pb::McpHeaderValue {
+                key_id: PRIMARY.into(),
+                value: value.clone(),
+                ..Default::default()
+            }))
+            .is_err()
+        );
+
+        let mut list = Envelope::load(&row, Some(Secret::new(new_id())))?;
+        list.edit(add("Work", &value))?;
+        assert!(
+            list.edit(Action::Rename(pb::McpHeaderKey {
+                key_id: PRIMARY.into(),
+                name: label
+            }))
+            .is_err()
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn e4515_legacy_embedded_values_keep_stable_safe_aliases_through_repair() -> Result<(), Box<dyn std::error::Error>> {
+        let row = server();
+        let id = new_id();
+        let prefix = id.split_once('-').ok_or("missing ID segment")?.0;
+        // A secret in the old alias itself would survive every numeric suffix.
+        let marker = format!("Private key ({prefix})");
+        let mut old = Envelope::load(&row, Some(Secret::new(format!("Bearer {marker}"))))?;
+        old.keys.push(Entry {
+            key_id: id.clone(),
+            name: format!("{marker} backup"),
+            value: new_id(),
+        });
+        let slot = old.stored()?.ok_or("empty fixture")?;
+        let load = || Envelope::load(&row, Some(slot.clone()));
+        let names = |list: &Envelope| list.reply(pb::McpHeaderTarget::default(), new_id()).keys;
+        let mut list = load()?;
+        let public = names(&list);
+        assert!(public == names(&load()?));
+        assert!(public.iter().all(|key| valid_name(&key.name) && !matches_value(&key.name, &marker)));
+        assert!(public[0].name != public[1].name);
+        assert!(list.stored()?.ok_or("empty list")?.expose() == slot.expose());
+        assert!(load()?.edit(Action::RemoveId(PRIMARY.into())).is_err());
+        assert!(
+            load()?
+                .edit(Action::Replace(pb::McpHeaderValue {
+                    key_id: PRIMARY.into(),
+                    value: new_id(),
+                    ..Default::default()
+                }))
+                .is_err()
+        );
+        list.edit(Action::Rename(pb::McpHeaderKey {
+            key_id: id,
+            name: "Spare".into(),
+        }))?;
+        assert!(names(&list)[1].name == "Spare");
+        assert!(values(&row, list.stored()?.ok_or("empty list")?)? == values(&row, slot)?);
+        list.edit(Action::RemoveId(PRIMARY.into()))?;
+        Ok(())
     }
 
     #[test]

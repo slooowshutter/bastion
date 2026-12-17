@@ -245,7 +245,7 @@ pub(crate) fn is_thread_id(engine: &Engine, thread_id: &str) -> bool {
         }),
         Ok(None) => false,
         Err(error) => {
-            tracing::error!(%error, "a thread could not be read: its wake is dropped");
+            tracing::error!(code = ?error.code, "a thread could not be read: its wake is dropped");
             false
         }
     }
@@ -1416,6 +1416,38 @@ fn answered_line(item: &pb::ChiefItem) -> String {
 }
 
 impl Engine {
+    /// E4616. Hold the same lock as report replacement and legacy answers
+    /// through publication, then deliver the wake outside both locks.
+    pub(crate) async fn answer_current_chief_item(&self, request: pb::AnswerCurrentChiefItem) -> Result<pb::ChiefItem, EngineError> {
+        let (Some(answer), Some(expected)) = (request.answer, request.expected_item) else {
+            return Err(EngineError::invalid("A Chief item and answer are required."));
+        };
+        self.store_blocking(move |engine| {
+            let item = {
+                let _one = lock(&engine.inner.chief.wake.items);
+                let items = engine.registry().host_snapshot().chief_items;
+                let mut same_id = items.iter().filter(|item| item.item_id == expected.item_id);
+                if same_id.next() != Some(&expected) || same_id.next().is_some() {
+                    return Err(failed(
+                        ErrorCode::FailedPrecondition,
+                        "The Chief item has changed. Review it again.",
+                    ));
+                }
+                let item = engine
+                    .store(|store| store.answer_current_chief_item(expected, answer, now_ms()))
+                    .map_err(|error| match error.code {
+                        ErrorCode::InvalidArgument | ErrorCode::FailedPrecondition => error,
+                        _ => EngineError::new(error.code, "The Chief answer could not be saved."),
+                    })?;
+                engine.publish_stored_chief_item(&item);
+                item
+            };
+            engine.chief_item_answered(&item);
+            Ok(item)
+        })
+        .await
+    }
+
     /// `answer_chief_item` (section 7 rules 1 to 3): stores the choice and
     /// the note with `answered_ms`, publishes the item
     /// (`publish_chief_item`), sends `ChiefEvent::ItemAnswered` and wakes
@@ -1462,11 +1494,15 @@ impl Engine {
             self.publish_chief_item(&item)?;
             item
         };
+        self.chief_item_answered(&item);
+        Ok(item)
+    }
+
+    fn chief_item_answered(&self, item: &pb::ChiefItem) {
         self.chief_event(ChiefEvent::ItemAnswered {
             item_id: item.item_id.clone(),
         });
-        self.chief_wake(&item.thread_id, &answered_line(&item));
-        Ok(item)
+        self.chief_wake(&item.thread_id, &answered_line(item));
     }
 }
 

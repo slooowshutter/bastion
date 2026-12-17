@@ -106,10 +106,10 @@ final class DockChatHost: ChatHost {
         if let chat, let selection = chat.selection() {
             var candidates: [String: BNChat] = [:]
             for record in chat.chats(ofWorkspace: selection.workspace.workspaceID, onHost: selection.hostID) {
-                let dot = chat.dot(of: record)
+                let dot = chat.dot(of: record, onHost: selection.hostID)
                 if dot != .idle { marks[record.chatID] = dot }
                 if dot == .idle || dot == .unread, record.hasLastTurn, record.lastTurn.status == .failed,
-                   !record.failureSetAside, chat.slots[record.chatID] == nil,
+                   !record.failureSetAside, chat.slots[record.chatID]?.chat.hostID != selection.hostID,
                    chat.heldState(ofChat: record.chatID, onHost: selection.hostID) == nil {
                     candidates[record.chatID] = record
                 }

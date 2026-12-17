@@ -7,6 +7,8 @@ public struct WorkspaceUsageTurns<Visit: Equatable>: View {
     private let scope: Reader.Scope
     private let rows: [WorkspaceUsageTask]
     private let branches: WorkspaceUsageBranches
+    private let family: WorkspaceFamilyRead?
+    @StateObject private var familyReader = WorkspaceFamilyReader<Visit>()
     @State private var folds: Set<String>?
     @FocusState private var focusedTask: String?
     private var folded: Set<String> { folds ?? branches.initiallyFolded }
@@ -22,6 +24,7 @@ public struct WorkspaceUsageTurns<Visit: Equatable>: View {
     public init?(
         visit: Visit, hostID: String, workspaceID: String, interval: Range<UInt64>,
         chats: [BNChat], running: Set<String> = [], hostNow: Date? = nil,
+        family: WorkspaceFamilyRead? = nil,
         current: @escaping @MainActor (AgentTurnReport.Request) -> Bool,
         readTurns: @escaping @MainActor (AgentTurnReport.Request) async throws -> AgentTurnReport,
         readCalls: @escaping @MainActor (AgentTurnCalls.Request) async throws -> AgentTurnCalls,
@@ -31,6 +34,7 @@ public struct WorkspaceUsageTurns<Visit: Equatable>: View {
         let rows = WorkspaceUsageTask.rows(workspaceID: workspaceID, interval: interval, chats: chats, running: running, hostNow: hostNow)
         guard !rows.isEmpty else { return nil }
         self.rows = rows
+        self.family = family
         branches = WorkspaceUsageBranches(rows: rows, chats: chats)
         scope = Reader.Scope(visit: visit, host: Data(hostID.utf8), interval: interval, workspace: workspaceID)
         self.current = current
@@ -40,6 +44,7 @@ public struct WorkspaceUsageTurns<Visit: Equatable>: View {
     }
 
     public var body: some View {
+        let active = familyReader.shown(in: scope, branches: branches, folded: folded, source: family)
         VStack(alignment: .leading, spacing: 8) {
             Text("Current chats").font(.subheadline.weight(.semibold))
             Text("Each chat shows its own recorded turns for this period.")
@@ -47,7 +52,13 @@ public struct WorkspaceUsageTurns<Visit: Equatable>: View {
             ForEach(branches.visible(folded: folded)) { member in
                 let row = member.task
                 VStack(alignment: .leading, spacing: 5) {
-                    heading(member)
+                    heading(member, active: active)
+                    if let total = active?.summary(for: member) {
+                        Text(verbatim: total)
+                            .monospacedDigit()
+                            .accessibilityLabel(Text(verbatim: "\(row.title) · \(total)"))
+                            .accessibilityIdentifier("usage.turns.family.total." + row.id)
+                    }
                     if row.running {
                         WorkspaceRunningLabel(row: row, observed: observed)
                             .accessibilityIdentifier("usage.turns.running." + row.id)
@@ -66,19 +77,24 @@ public struct WorkspaceUsageTurns<Visit: Equatable>: View {
         .privacySensitive()
         .onChange(of: scope) { reset() }
         .onChange(of: branches.links) { reset() }
+        .onChange(of: familyReader.selection != nil && active == nil) { _, stale in
+            if stale { familyReader.close() }
+        }
         .onChange(of: rows) {
             if let shown = reader.selection, !rows.contains(where: shown.matches) { reader.close() }
         }
         .onDisappear { reset() }
         .onKeyPress(.escape) {
-            guard reader.selection != nil else { return .ignored }
-            reader.close()
+            if reader.selection != nil { reader.close() }
+            else if familyReader.selection != nil { familyReader.close() }
+            else { return .ignored }
             return .handled
         }
     }
 
     private func reset() {
         reader.close()
+        familyReader.close()
         focusedTask = nil
         folds = nil
     }
@@ -87,12 +103,15 @@ public struct WorkspaceUsageTurns<Visit: Equatable>: View {
         var next = folded
         if close { next.insert(id) } else { next.remove(id) }
         folds = next
+        if close, familyReader.selection?.root == id { familyReader.close() }
         let visible = branches.visible(folded: next)
         reader.retainSelection(in: visible)
         if let focusedTask, !visible.contains(where: { $0.id == focusedTask }) { self.focusedTask = id }
     }
 
-    @ViewBuilder private func heading(_ member: WorkspaceUsageBranches.Member) -> some View {
+    @ViewBuilder private func heading(
+        _ member: WorkspaceUsageBranches.Member, active: WorkspaceFamilyReader<Visit>.Selection?
+    ) -> some View {
         if let parent = member.parentTitle {
             Label {
                 Text(verbatim: "Sub-agent · \(member.task.title)").fontWeight(.medium)
@@ -114,6 +133,33 @@ public struct WorkspaceUsageTurns<Visit: Equatable>: View {
             }
             .accessibilityLabel(Text(verbatim: "\(title) for \(member.task.title)"))
             .accessibilityIdentifier("usage.turns.branch." + member.id)
+            if !closed, let family {
+                familyButton(member, source: family, phase: active?.root == member.id ? active?.phase : nil)
+            }
+        }
+    }
+
+    @ViewBuilder private func familyButton(
+        _ member: WorkspaceUsageBranches.Member, source: WorkspaceFamilyRead, phase: WorkspaceFamilyReader<Visit>.Phase?
+    ) -> some View {
+        let revision = familyReader.revision
+        let hide = switch phase {
+        case .reading, .ready: true
+        case .unavailable, nil: false
+        }
+        let title = hide ? "Hide family usage" : "Show family usage"
+        Button(title) {
+            guard revision == familyReader.revision, !folded.contains(member.id) else { return }
+            if hide { familyReader.close() }
+            else { familyReader.open(member.id, in: scope, branches: branches, source: source, revision: revision) }
+        }
+        .accessibilityLabel(Text(verbatim: "\(title) for \(member.task.title)"))
+        .accessibilityIdentifier("usage.turns.family." + (hide ? "hide." : "read.") + member.id)
+        if case .reading = phase {
+            Text("Reading family usage…").foregroundStyle(.secondary)
+        } else if case .unavailable = phase {
+            Text("Couldn’t verify usage for this family. Try again.")
+                .accessibilityIdentifier("usage.turns.family.error." + member.id)
         }
     }
 

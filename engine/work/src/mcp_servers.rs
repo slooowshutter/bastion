@@ -115,7 +115,7 @@ pub(crate) struct Servers {
     /// `set_mcp_secret` from its read of the row to its write, and
     /// `finish_mcp_login` from its last check of the row to its secrets. So no
     /// write of another connection comes between a check and what it allows.
-    trust: tokio::sync::Mutex<()>,
+    trust: Arc<tokio::sync::Mutex<()>>,
 }
 
 /// Each server by `server_id`, and the last generation given to a runner,
@@ -172,7 +172,7 @@ impl Servers {
             login_path: tokio::sync::OnceCell::new(),
             flows: OnceLock::new(),
             publishing: Mutex::new(()),
-            trust: tokio::sync::Mutex::new(()),
+            trust: Arc::new(tokio::sync::Mutex::new(())),
         }
     }
 
@@ -493,10 +493,23 @@ impl Engine {
     /// secrets and its `always` rows (6.1). Answers at once with the state
     /// `CONNECTING` (or `OFF`); the connection runs after the answer.
     pub(crate) async fn upsert_mcp_server(&self, upsert: pb::UpsertMcpServer) -> Result<pb::McpServer, EngineError> {
+        self.upsert_mcp_server_checked(upsert, |_, _| Ok(())).await
+    }
+
+    /// A reviewed copy checks the same source and conflicts under the store lock at insertion.
+    pub(crate) async fn upsert_mcp_server_checked(
+        &self,
+        upsert: pb::UpsertMcpServer,
+        verify: impl Fn(&bastion_store::Store, &[McpServerRow]) -> Result<(), EngineError> + Send + 'static,
+    ) -> Result<pb::McpServer, EngineError> {
         let server = upsert.server.ok_or_else(|| EngineError::invalid("a server"))?;
         let (transport, auth) = check_server(&server)?;
         // The checks against the other rows; the old row of this server.
-        let checked = |all: &[McpServerRow]| -> Result<Option<McpServerRow>, EngineError> {
+        let candidate = server.clone();
+        let checked = move |store: &bastion_store::Store| -> Result<Option<McpServerRow>, EngineError> {
+            let server = &candidate;
+            let all = store.mcp_servers()?;
+            verify(store, &all)?;
             let existing = all.iter().find(|row| row.server_id == server.server_id).cloned();
             if all.iter().any(|row| row.name == server.name && row.server_id != server.server_id) {
                 return Err(EngineError::new(
@@ -522,8 +535,13 @@ impl Engine {
         };
         // Until the row is written: a check that passes here still holds at
         // the write, so no secret is removed for a write that is then refused.
-        let trust = self.inner.servers.trust.lock().await;
-        let existing = checked(&self.store(|s| s.mcp_servers())?)?;
+        let trust = self.inner.servers.trust.clone().lock_owned().await;
+        let (existing, checked) = self
+            .store_blocking(move |engine| {
+                let existing = engine.store(|store| Ok(checked(store)))??;
+                Ok((existing, checked))
+            })
+            .await?;
         let row = McpServerRow {
             server_id: server.server_id.clone(),
             name: server.name.clone(),
@@ -580,21 +598,35 @@ impl Engine {
                 tracing::error!(%error, server = %row.name, slot = %slot, "a secret of a server that points elsewhere was not removed");
             }
         }
-        let written = self.store(|s| {
-            // Another connection may have written since the first checks:
-            // they run again with the write.
-            if let Err(error) = checked(&s.mcp_servers()?) {
-                return Ok(Err(error));
-            }
-            let reset = s.upsert_mcp_server(&row, reset_always, now_ms())?;
-            memory.set_server(row.clone());
-            if renamed || reset_always {
-                let tools = s.mcp_tools()?.into_iter().filter(|t| t.server_id == row.server_id).collect();
-                memory.set_tools(&row.server_id, tools);
-                memory.set_tool_states(s.tool_states()?);
-            }
-            Ok(Ok(reset))
-        });
+        // Keep the trust lock with the write even if the caller drops its
+        // future while the blocking thread waits for the store.
+        let to_write = row.clone();
+        let (written, trust) = self
+            .store_blocking(move |engine| {
+                let row = to_write;
+                let memory = engine
+                    .inner
+                    .tool_memory
+                    .get()
+                    .ok_or_else(|| EngineError::internal("the server update", "tool memory is missing"))?;
+                let written = engine.store(|s| {
+                    // Another connection may have written since the first checks:
+                    // they run again with the write.
+                    if let Err(error) = checked(s) {
+                        return Ok(Err(error));
+                    }
+                    let reset = s.upsert_mcp_server(&row, reset_always, now_ms())?;
+                    memory.set_server(row.clone());
+                    if renamed || reset_always {
+                        let tools = s.mcp_tools()?.into_iter().filter(|t| t.server_id == row.server_id).collect();
+                        memory.set_tools(&row.server_id, tools);
+                        memory.set_tool_states(s.tool_states()?);
+                    }
+                    Ok(Ok(reset))
+                });
+                Ok((written, trust))
+            })
+            .await?;
         let reset = match written.and_then(|written| written) {
             Ok(reset) => reset,
             Err(error) => {

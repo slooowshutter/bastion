@@ -10,6 +10,7 @@ struct HomeProjectSummary: Identifiable {
     let kind: String
     let projectKind: BNProjectKind
     let createdMs: UInt64
+    let origin: Data
     let repository: String?
     let unavailable: Bool
     let rows: [HomeWorkspace]
@@ -50,7 +51,8 @@ struct HomeProjectSummary: Identifiable {
                 }
                 result.append(Self(project: project, organization: owner?.name ?? "", organizationID: record.organizationID,
                                    organizationKey: owner?.id, ambiguous: ambiguous, kind: kind, projectKind: record.kind,
-                                   createdMs: record.createdMs, repository: repository, unavailable: away || ambiguous,
+                                   createdMs: record.createdMs, origin: Data(record.originURL.utf8),
+                                   repository: repository, unavailable: away || ambiguous,
                                    rows: ambiguous ? [] : workspaces))
             }
         }
@@ -101,8 +103,14 @@ struct HomeProjects<Row: View>: View {
         titleWhenPicked = opened
     }
 
+    private func currentProject(in items: [HomeProjectSummary]) -> AgentsProject.ID? {
+        if let requested = opened ?? selected { return requested }
+        if focus == nil, let preferred = WorkspaceMachineDefault.preferred(in: items, model: model) { return preferred }
+        return items.first?.id
+    }
+
     private func stillSelected(_ item: HomeProjectSummary) -> Bool {
-        guard (opened ?? selected ?? projects.first?.id) == item.id, focus == nil || focus == item.organizationKey else { return false }
+        guard currentProject(in: projects) == item.id, focus == nil || focus == item.organizationKey else { return false }
         return item.current(in: work)
     }
 
@@ -110,10 +118,10 @@ struct HomeProjects<Row: View>: View {
         let notion = model.layout() == .notion
         let showOwners = model.showsProjectOrganizations && (!organizations.isEmpty || focus != nil || (notion && model.owner?.work != nil))
         if !projects.isEmpty || showOwners {
-            let requested = opened ?? selected
             let scope = focus
             let items = projects.filter { scope == nil || $0.organizationKey == scope }
-            let current = requested == nil ? items.first : items.first { $0.id == requested }
+            let requested = currentProject(in: items)
+            let current = items.first { $0.id == requested }
             let wide = width >= M.wideFrom
             let layout = wide ? AnyLayout(HStackLayout(alignment: .top, spacing: M.columnGap))
                 : AnyLayout(VStackLayout(alignment: .leading, spacing: M.groupGap))
@@ -172,6 +180,8 @@ struct HomeProjects<Row: View>: View {
             .onChange(of: projects.map(\.id)) { _, ids in
                 if !notion, let selected, !ids.contains(selected) { self.selected = nil }
             }
+            // Give the group its own identifier without replacing the controls inside it.
+            .accessibilityElement(children: .contain)
             .accessibilityIdentifier("home.projects")
         } else {
             Text("No projects yet").foregroundStyle(Color(tokens.soft))
@@ -243,6 +253,13 @@ struct HomeProjects<Row: View>: View {
                     stillSelected(item)
                 }
                 .id(item.id)
+                if !item.unavailable, !item.ambiguous, item.projectKind == .git {
+                    VStack(alignment: .leading, spacing: M.rowGap) {
+                        HomeProjectMerges(controller: controller, model: model, item: item) { stillSelected(item) }
+                        HomeBranchLines(controller: controller, model: model, item: item) { stillSelected(item) }
+                    }
+                    .id(item.id)
+                }
             }
             if model.offersProjectTools, !item.unavailable, !item.ambiguous,
                let source = DashboardToolsSource.of(model), source.hub != nil {

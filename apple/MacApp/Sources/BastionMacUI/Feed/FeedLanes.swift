@@ -69,7 +69,8 @@ struct FeedLanes: View {
                     .help("Only current approvals with a verified time are included. Overlaps count once.")
                     .accessibilityIdentifier("feed.wait.day")
             }
-            FeedStrip(day: day, lanes: lanes, bars: waits.visible(in: lanes), visible: day.events.filter(filter.includes),
+            let turns = FeedLaneDay.turnSpans(on: day, in: days, now: now, calendar: calendar)
+            FeedStrip(day: day, lanes: lanes, bars: waits.visible(in: lanes), turns: turns, visible: day.events.filter(filter.includes),
                       filter: $filter, look: look, now: now, reader: reader, show: show, openPending: openPending, commits: commits,
                       calendar: calendar, inspection: source(on: day))
                 .id(StripID(day: day.id, report: revision))
@@ -135,6 +136,7 @@ private struct FeedStrip: View {
     let day: WorkspaceFeed.Day
     let lanes: [WorkspaceFeed.Lane]
     let bars: [String: Range<UInt64>]
+    let turns: [String: Range<UInt64>]
     let visible: [Event]
     @Binding var filter: WorkspaceFeed.Filter
     let look: DashboardLook
@@ -184,18 +186,14 @@ private struct FeedStrip: View {
 
     private var plot: some View {
         LazyVStack(alignment: .leading, spacing: 0) {
-            if let first = day.events.last, let last = day.events.first {
-                let start = min(first.ms, bars.values.map { $0.lowerBound }.min() ?? first.ms)
-                let end = max(last.ms, bars.values.first?.upperBound ?? last.ms)
+            if let first = day.events.last {
+                let axis = FeedLaneAxis(day: day, waits: bars, turns: turns, now: now, calendar: calendar)
                 HStack(spacing: 0) {
                     Text("Local time").lineLimit(1).laneHeading()
-                    if first.date == nil || start == end {
+                    if first.date == nil {
                         Text(first.laneClock(calendar)).frame(maxWidth: .infinity)
                     } else {
-                        let style = Date.FormatStyle(date: .omitted, time: .shortened, calendar: calendar, timeZone: calendar.timeZone)
-                        Text(Date(timeIntervalSince1970: Double(start) / 1000).formatted(style))
-                        Spacer(minLength: 0)
-                        Text(Date(timeIntervalSince1970: Double(end) / 1000).formatted(style))
+                        FeedLaneClock(axis: axis)
                     }
                 }
                 .font(look.ui(11)).monospacedDigit().foregroundStyle(look.soft)
@@ -215,12 +213,13 @@ private struct FeedStrip: View {
                         .accessibilityElement(children: .ignore).accessibilityLabel(lane.caption)
                         .accessibilityIdentifier(lane.id.map { "feed.lane.chat." + $0 } ?? "feed.lane.workspace")
                         GeometryReader { area in
-                            let columns = max(1, Int(area.size.width / 26))
-                            let marks = lane.marks(from: start, to: end, columns: columns)
+                            let columns = axis.columns(area.size.width)
+                            let marks = lane.marks(from: axis.start, to: axis.end, columns: columns)
                             Rectangle().fill(look.line).frame(height: 1).offset(y: area.size.height / 2)
-                            if let id = lane.id, let span = bars[id], start < end {
-                                waitBar(span, from: start, to: end, columns: columns, size: area.size)
+                            if let id = lane.id, let span = bars[id] {
+                                waitBar(span, axis: axis, size: area.size)
                             }
+                            durations(lane, axis: axis)
                             ForEach(marks, id: \.column) { mark in
                                 if let event = mark.events.first {
                                     button(event, group: mark.events)
@@ -247,12 +246,32 @@ private struct FeedStrip: View {
         .overlay(RoundedRectangle(cornerRadius: look.innerRadius).strokeBorder(look.hairline))
     }
 
-    private func waitBar(_ span: Range<UInt64>, from start: UInt64, to end: UInt64, columns: Int, size: CGSize) -> some View {
-        // The first and last mark are centered in their columns.
-        let inset = columns > 1 ? size.width / CGFloat(columns) / 2 : 0
-        let scale = (size.width - 2 * inset) / CGFloat(end - start)
-        let left = inset + CGFloat(span.lowerBound - start) * scale
-        let width = CGFloat(span.upperBound - span.lowerBound) * scale
+    private func durations(_ lane: WorkspaceFeed.Lane, axis: FeedLaneAxis) -> some View {
+        let active = lit
+        let scope = filter
+        let ink = look.soft
+        let spans = turns
+        return Canvas { context, size in
+            if let now = axis.current {
+                let x = axis.x(now, width: size.width)
+                context.fill(Path(CGRect(x: x, y: 0, width: 1, height: size.height)), with: .color(ink.opacity(0.45)))
+            }
+            for event in lane.events {
+                guard let span = spans[event.id] else { continue }
+                let left = axis.x(span.lowerBound, width: size.width)
+                let right = axis.x(span.upperBound, width: size.width)
+                let frame = CGRect(x: left, y: size.height / 2 - 7, width: right - left, height: 14)
+                let opacity = event.id == active ? 1.0 : scope.includes(event) ? 0.55 : 0.25
+                context.fill(Path(roundedRect: frame, cornerRadius: 4), with: .color(ink.opacity(opacity)))
+            }
+        }
+        .allowsHitTesting(false)
+        .accessibilityHidden(true)
+    }
+
+    private func waitBar(_ span: Range<UInt64>, axis: FeedLaneAxis, size: CGSize) -> some View {
+        let left = axis.x(span.lowerBound, width: size.width)
+        let width = axis.x(span.upperBound, width: size.width) - left
         return RoundedRectangle(cornerRadius: 4)
             .fill(look.amber.opacity(0.14))
             .overlay(RoundedRectangle(cornerRadius: 4).strokeBorder(look.amber.opacity(0.6)))
@@ -311,6 +330,8 @@ private struct FeedStrip: View {
         Group {
             if let open = event.commitChanges(in: commits) {
                 FeedCommitLink(event: event, calendar: calendar, open: open) { contents(event) }
+            } else if event.observed {
+                contents(event).modifier(FeedActivityLabel(event: event, calendar: calendar)).focusable()
             } else {
                 contents(event).focusable()
             }

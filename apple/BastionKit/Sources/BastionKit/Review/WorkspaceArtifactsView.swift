@@ -14,6 +14,8 @@ import SwiftUI
     private var archive: ArchivedArtifactBrowser?
     private var liveListing: WorkspaceArtifact.Listing?
     private var savedRead: (@MainActor () async throws -> WorkspaceArtifact)?
+    weak var library: SavedArtifactLibrary?
+    private(set) var savedEntry: SavedArtifactList.Entry?
     private let current: @MainActor () -> Bool
     private var window: RGB
     private(set) var task: Task<Void, Never>?
@@ -55,6 +57,7 @@ import SwiftUI
         path = nil
         listing = nil
         savedRead = nil
+        savedEntry = nil
         archive = nil
         liveListing = nil
         phase = .stale
@@ -67,6 +70,7 @@ import SwiftUI
         task = nil
         path = nil
         savedRead = nil
+        savedEntry = nil
         phase = listPhase
     }
 
@@ -142,6 +146,8 @@ import SwiftUI
         guard archive == nil, atList, active else { return }
         self.path = path
         savedRead = read
+        // Two workspaces can have identical pages at the same path.
+        savedEntry = library?.selection?.item
         fetch(path)
     }
 
@@ -206,6 +212,64 @@ import SwiftUI
     }
 }
 
+/// Saving a file does not change which copy the reader opened.
+struct ArtifactSourceDetails: View {
+    let origin: String
+    let size: String
+    private(set) var saved: String?
+    private(set) var archived: String?
+    @Binding private var expanded: Bool
+
+    init?(_ reader: WorkspaceArtifactReader, expanded: Binding<Bool>) {
+        guard reader.active, let library = reader.library, library.active else { return nil }
+        let page: WorkspaceArtifact
+        switch reader.phase {
+        case .rendering(let artifact), .ready(let artifact, _): page = artifact
+        default: return nil
+        }
+        _expanded = expanded
+        let bytes = page.html.utf8.count
+        size = bytes == 1 ? "1 byte" : "\(bytes.formatted()) bytes"
+        switch page.origin {
+        case .workspace:
+            guard !library.browsing, !library.showingArchives else { return nil }
+            origin = "Workspace file"
+        case .saved:
+            guard let entry = reader.savedEntry, let choice = library.selection, choice.id == entry.id,
+                  entry.path.utf8.elementsEqual(page.path.utf8), entry.revision == page.revision,
+                  entry.wire.bytes == UInt64(bytes) else { return nil }
+            do { try choice.list.check(entry, in: choice.space) }
+            catch { return nil }
+            origin = "Saved copy"
+            saved = artifactDate(entry.savedMs)
+            if choice.space.state == .archived { archived = artifactDate(choice.space.archivedMs) }
+        case .archived(let visit):
+            guard let archive = library.archive, let list = archive.list, list.visit == visit,
+                  list.paths.contains(where: { $0.utf8.elementsEqual(page.path.utf8) }) else { return nil }
+            origin = "Archived file"
+            archived = artifactDate(archive.source.workspace.archivedMs)
+        }
+    }
+
+    var body: some View {
+        DisclosureGroup(isExpanded: $expanded) {
+            VStack(alignment: .leading) {
+                Text(verbatim: size)
+                if let saved { Text("Saved \(saved)") }
+                if let archived { Text("Archived \(archived)") }
+                Text("The preview shows only the first screen. Scripts and linked resources are disabled.")
+                Text("This page can’t read Bastion data, use Vault keys or contact agents.")
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .accessibilityElement(children: .combine)
+        } label: {
+            Text("\(origin) · Static preview")
+        }
+        .font(.footnote).foregroundStyle(.secondary)
+        .accessibilityIdentifier("artifacts.details")
+    }
+}
+
 /// A local viewer for one verified workspace visit. The presenting app
 /// invalidates current when the visit is replaced, covered or dismissed.
 @MainActor public struct WorkspaceArtifactsView: View {
@@ -227,6 +291,7 @@ import SwiftUI
     @AccessibilityFocusState private var spoken: Bool
     @State private var source = false
     @State private var expanded = false
+    @State private var showingDetails = false
 
     public init(workspaceName: String, window: RGB, saved: SavedArtifactAccess? = nil,
                 list: @escaping @MainActor () async throws -> WorkspaceArtifact.Listing,
@@ -339,6 +404,7 @@ import SwiftUI
         .onAppear {
             focused = true
             spoken = true
+            reader.library = library
             if active, case .idle = reader.phase {
                 if reader.libraryOnly { library.open() } else { reader.load(opening: requestedPath) }
             }
@@ -349,6 +415,7 @@ import SwiftUI
         .onChange(of: reader.path) { _, _ in
             source = false
             expanded = false
+            showingDetails = false
         }
         .onChange(of: window) { _, value in reader.update(window: value) }
         .onDisappear { reader.dismiss(); library.dismiss() }
@@ -436,35 +503,41 @@ import SwiftUI
             SavedArtifactControls(library: library, reader: reader, page: page)
         }
         HStack {
-            Button(source ? "Preview" : "Source") { source.toggle() }
-                .accessibilityIdentifier("artifacts.source")
+            Button(source ? "Preview" : "Source") {
+                showingDetails = false
+                source.toggle()
+            }
+            .accessibilityIdentifier("artifacts.source")
             if !source, image != nil {
                 Button(expanded ? "Fit width" : "Full size") { expanded.toggle() }
                     .accessibilityIdentifier("artifacts.expand")
             }
         }
-        Text("Static preview of the first screen. Scripts and linked resources are disabled.")
-            .font(.footnote).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
-        Divider()
-        if source {
-            ScrollView {
-                Text(verbatim: page.html).font(.system(.callout, design: .monospaced))
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                    .accessibilityIdentifier("artifacts.html")
+        ScrollView {
+            VStack(alignment: .leading) {
+                ArtifactSourceDetails(reader, expanded: $showingDetails)
+                Divider()
+                if source {
+                    Text(verbatim: page.html).font(.system(.callout, design: .monospaced))
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .accessibilityIdentifier("artifacts.html")
+                } else if let image {
+                    let picture = Image(image, scale: 1, label: Text("Static preview"))
+                        .resizable().scaledToFit()
+                        .allowsHitTesting(false)
+                        .accessibilityIdentifier("artifacts.image")
+                    if expanded {
+                        ScrollView(.horizontal) { picture.frame(width: CGFloat(Limits.artifactPreviewWidth)) }
+                    } else {
+                        picture
+                    }
+                } else if loading {
+                    ProgressView("Drawing preview…")
+                } else {
+                    Text("No preview available. You can still read the source.")
+                    retry
+                }
             }
-        } else if let image {
-            ScrollView(expanded ? [.horizontal, .vertical] : .vertical) {
-                Image(image, scale: 1, label: Text("Static preview"))
-                    .resizable().scaledToFit()
-                    .frame(width: expanded ? CGFloat(Limits.artifactPreviewWidth) : nil)
-                    .allowsHitTesting(false)
-                    .accessibilityIdentifier("artifacts.image")
-            }
-        } else if loading {
-            ProgressView("Drawing preview…")
-        } else {
-            Text("No preview available. You can still read the source.")
-            retry
         }
     }
 }

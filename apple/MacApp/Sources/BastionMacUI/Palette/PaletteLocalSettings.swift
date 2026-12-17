@@ -1,4 +1,5 @@
 import AppKit
+import BastionKit
 import Combine
 
 /// One picker may preview a given store at a time, across all windows.
@@ -33,6 +34,133 @@ final class LocalSettingPreview {
 }
 
 extension PaletteController {
+    /// All project rows in this result list belong to the workspace in front,
+    /// independent of the last project picked in the Settings window.
+    struct ProjectSettingsLink {
+        let scope: ProjectPreferenceScope
+        @MainActor var ref: ProjectSettingsRef { scope.ref }
+        let detail: String?
+        let available: @MainActor () -> Bool
+        let pickerCurrent: @MainActor () -> Bool
+        let open: @MainActor (String) -> Void
+    }
+
+    func projectSettingsLink() -> ProjectSettingsLink? {
+        guard let model = pageModel, let app = model.app, let owner, let window = owner.window, let card,
+              let board = owner.dashboard, let sidebar = (owner.workShell?.view.list as? WorkPanelView)?.sidebar,
+              let target = owner.projectTab?.target, let selection = app.work.selected, let project = selection.project,
+              let scope = ProjectPreferenceScope(target.project, app: app) else { return nil }
+        let source = ProjectsSource.of(app)
+        let space = selection.workspace
+        let key = ReviewController.Key(hostID: selection.hostID, workspaceID: space.workspaceID)
+        let recorded = openSettingsPage != nil
+        let current: @MainActor () -> Bool = { [weak self, weak owner, weak app, weak board, weak sidebar, weak window,
+                                               visit = sidebar.workspaceVisit, registration = board.model.appGeneration,
+                                               visible = window.isVisible, editor = app.review.artifactVisit] in
+            guard let self, let owner, let window, let board, let app, let sidebar,
+                  self.owner === owner, owner.palette === self,
+                  self.pageModel === model, model.app === app, owner.window === window, window.contentView === owner.root,
+                  window.isVisible == visible, !window.isMiniaturized, (self.openSettingsPage != nil) == recorded,
+                  recorded || (visible && window.isKeyWindow && SettingsWindowController.app === app),
+                  owner.dashboard === board, board.model.registeredApp() === app, board.model.appGeneration == registration,
+                  (app.host as? DockAppHost)?.controller === owner, owner.work === app.work, owner.chat === app.chat,
+                  owner.review === app.review, app.review.key == key, app.review.artifactVisit == editor,
+                  (owner.workShell?.view.list as? WorkPanelView)?.sidebar === sidebar, sidebar.workspaceVisit == visit,
+                  !owner.home.isOn, !owner.chief.isOn, owner.dock.draggedPanel == nil, owner.dock.renaming == nil,
+                  !owner.root.hasSheet, window.attachedSheet == nil, NSApp.modalWindow == nil, !app.anySheetOpen(),
+                  owner.projectTab?.target == target, app.work.selected == selection,
+                  app.work.selectedWorkspaceID == space.workspaceID, BastionID.isValid(space.workspaceID), space.createdMs > 0,
+                  space.archivedMs == 0, space.moveID.isEmpty, space.movedToHostID.isEmpty, space.movedMs == 0,
+                  app.review.movedReason(key) == nil, app.hosts[key.hostID]?.work.chief.home?.workspaceID != space.workspaceID,
+                  app.hosts.values.count(where: { $0.welcomeHostID == scope.machine.welcome }) == 1,
+                  app.hosts[key.hostID]?.work.workspaces.filter({ $0.workspaceID == key.workspaceID }) == [space],
+                  !app.hosts.contains(where: { $0.key != key.hostID && $0.value.work.workspaces.contains { $0.workspaceID == key.workspaceID } }),
+                  ProjectPreferenceScope(target.project, app: app) == scope else { return false }
+            return true
+        }
+        guard current() else { return nil }
+        // Entering a submenu replaces the result rows, but keeps the same project visit.
+        let pickerCurrent: @MainActor () -> Bool = { [weak self, weak owner, weak window, weak card] in
+            guard let self, let owner, let window, let card, !card.scroll.visibleRect.isEmpty,
+                  self.activePicker(owner, window, card) else { return false }
+            return current()
+        }
+        let available: @MainActor () -> Bool = { [weak self, rowGeneration] in
+            self?.rowGeneration == rowGeneration && pickerCurrent()
+        }
+        let names = [project.name, scope.machine.record.name]
+        let safe = names.allSatisfy {
+            !$0.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty && !ToolCallText.sensitive($0)
+                && PairSheetModel.shown($0) == $0 && !$0.contains("/") && !$0.contains("@") && !$0.hasPrefix("~")
+        }
+        return ProjectSettingsLink(scope: scope, detail: safe ? names.joined(separator: " · ") : nil,
+                                   available: available, pickerCurrent: pickerCurrent) { [weak self, rowGeneration] row in
+            guard let self, available() else { return }
+            guard !source.hasPendingEdits else {
+                self.confirm("Finish editing in Projects before opening this setting.")
+                return
+            }
+            self.close()
+            // Restoring keyboard focus can change the selection or reopen the bar.
+            guard !self.isOpen, self.rowGeneration == rowGeneration, current(), !source.hasPendingEdits else { return }
+            source.choose(target.project)
+            guard !self.isOpen, self.rowGeneration == rowGeneration, current(),
+                  !source.hasPendingEdits, source.work.settingsProject == target.project else { return }
+            self.openInSettings(.projects, row: row)
+        }
+    }
+
+    func projectPreviewCommand(_ link: ProjectSettingsLink, matching query: String) -> (PaletteItem, Double)? {
+        let title = "Project: Change preview path…"
+        guard let match = Self.settingMatch(query, title: title, more: "local server root"),
+              let app = pageModel?.app, let defaults = app.chat.defaults, !ProjectsSource.of(app).hasPendingEdits,
+              let original = link.scope.previewPath(in: defaults) else { return nil }
+        let available: @MainActor () -> Bool = { [weak self] in
+            link.available() && self?.canEditPreview(link, in: defaults, original: original) == true
+        }
+        let id = ProjectPageField.preview.rawValue
+        let item = PaletteItem(
+            key: "set:\(id)", label: title, hits: match.hits, detail: link.detail,
+            gear: { if available() { link.open(id) } },
+            run: { [weak self] in
+                guard available() else { return }
+                self?.enter(.previewPath(link, defaults, original: original), text: original)
+            }, contentAvailable: available)
+        return (item, match.score)
+    }
+
+    private func canEditPreview(_ link: ProjectSettingsLink, in defaults: UserDefaults, original: String) -> Bool {
+        guard let app = pageModel?.app, app.chat.defaults === defaults, !ProjectsSource.of(app).hasPendingEdits,
+              let path = link.scope.previewPath(in: defaults) else { return false }
+        return path.utf8.elementsEqual(original.utf8)
+    }
+
+    func commitPreviewPath() {
+        guard case .previewPath(let link, let defaults, let original) = step else { return }
+        let value = text.isEmpty ? "/" : text
+        guard ProjectPreview.valid(value) else {
+            confirm("Use a path like /fights without private information, query or fragment.")
+            return
+        }
+        let generation = rowGeneration
+        guard link.pickerCurrent(), rowGeneration == generation, canEditPreview(link, in: defaults, original: original) else {
+            confirm("Reopen the preview path after checking the project and any unsaved edits.")
+            return
+        }
+        guard !value.utf8.elementsEqual(original.utf8) else { close(); return }
+        link.scope.savePreview(value, in: defaults)
+        guard link.scope.previewPath(in: defaults)?.utf8.elementsEqual(value.utf8) == true else {
+            say("Could not verify the saved preview path.", isProblem: true)
+            return
+        }
+        for window in NSApp.windows {
+            guard let settings = (window.windowController as? SettingsWindowController)?.model,
+                  settings.app === pageModel?.app, settings.page == .projects else { continue }
+            settings.objectWillChange.send()
+        }
+        settingConfirmed("set:\(ProjectPageField.preview.rawValue)", "Project: Preview path", value == "/" ? "Reset" : "Saved")
+    }
+
     func activePicker(_ owner: DockWindowController, _ window: NSWindow, _ card: PaletteCardView) -> Bool {
         guard self.owner === owner, owner.palette === self,
               self.card === card, owner.window === window, card.window === window, window.contentView === owner.root,

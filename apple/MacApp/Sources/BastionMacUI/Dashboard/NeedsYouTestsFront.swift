@@ -695,7 +695,7 @@ struct NeedsYouOwnStatus: View {
     var body: some View {
         let look = model.look
         VStack(alignment: .leading, spacing: 4) {
-            if work.sending[key] != nil {
+            if let pending = work.sending[key], !pending.checkingChief {
                 HStack(spacing: 6) {
                     NeedsYouOwnSpinner(color: look.muted)
                     Text("Sending…").font(look.ui(NeedsYouOwnMetrics.labelFont)).foregroundStyle(look.muted)

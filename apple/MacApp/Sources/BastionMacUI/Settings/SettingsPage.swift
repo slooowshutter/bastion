@@ -50,6 +50,8 @@ struct SettingsPage: Identifiable, Sendable {
         var description: String?
         /// More words that find it.
         var keywords = ""
+        /// Assigned shortcut caps, kept with the search words from the same menu snapshot.
+        var keys: [String] = []
     }
 
     let id: SettingsPageID

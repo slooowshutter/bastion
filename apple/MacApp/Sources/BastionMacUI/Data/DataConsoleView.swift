@@ -109,6 +109,7 @@ final class DataSQLEditor: NSView, ObservableObject, NSTextViewDelegate, NSViewT
     private var lookup: UUID?
     private var requested: DataSQLSuggestion.Source?
     private var catalog: DataSQLSuggestion.Catalog?
+    private var structureDetails: [String: String] = [:]
     @Published private(set) var workbench: UUID?
     private var visibleSchema: DataWorkbenchSchema?
     private var keyboardWatch: NSKeyValueObservation?
@@ -128,8 +129,27 @@ final class DataSQLEditor: NSView, ObservableObject, NSTextViewDelegate, NSViewT
     @available(*, unavailable)
     required init?(coder: NSCoder) { nil }
 
+    // The dock can hide its AppKit view without dismissing the SwiftUI console.
+    fileprivate var profileVisit = UUID()
+
+    fileprivate func retireProfile() {
+        profileVisit = UUID()
+        Task { @MainActor [weak self] in self?.objectWillChange.send() }
+    }
+
+    override func viewDidHide() {
+        super.viewDidHide()
+        retireProfile()
+    }
+
+    override func viewDidUnhide() {
+        super.viewDidUnhide()
+        retireProfile()
+    }
+
     override func viewDidMoveToWindow() {
         super.viewDidMoveToWindow()
+        if window == nil { retireProfile() }
         keyboardWatch = window?.observe(\.firstResponder, options: [.initial, .new]) { [weak self] _, _ in
             Task { @MainActor [weak self] in
                 guard let self else { return }
@@ -139,10 +159,10 @@ final class DataSQLEditor: NSView, ObservableObject, NSTextViewDelegate, NSViewT
         }
     }
 
-    private func live(_ source: DataSQLSuggestion.Source) -> Connection? {
+    private func live(_ source: DataSQLSuggestion.Source, requireFocus: Bool = true) -> Connection? {
         guard available, explanation == nil, checking == nil, let model,
               model.gridID == formatPage, model.structureID == formatSource,
-              let textView, window?.firstResponder === textView, textView.isEditable,
+              let textView, !requireFocus || window?.firstResponder === textView, textView.isEditable,
               textView.selectedRanges.count == 1, model.sql.utf8.elementsEqual(textView.string.utf8),
               DataSQLSuggestion.Source(model, selection: textView.selectedRange()) == source
         else { return nil }
@@ -152,8 +172,16 @@ final class DataSQLEditor: NSView, ObservableObject, NSTextViewDelegate, NSViewT
     private func loadedCatalog(_ model: DataModel) -> DataSQLSuggestion.Catalog? {
         if catalog?.id != model.structureID, let schema = model.schema, let kind = model.selected?.kind {
             catalog = DataSQLSuggestion.Catalog(schema, id: model.structureID, kind: kind)
+            structureDetails = catalog.map { DataSQLCompletionMenu.structureDetails(model, catalog: $0) } ?? [:]
         }
         return catalog?.id == model.structureID ? catalog : nil
+    }
+
+    fileprivate func structureDetail(_ menu: DataSQLCompletion) -> String? {
+        guard workbench == nil, catalog?.id == menu.source.schema, live(menu.source) === menu.link,
+              let model, model.error == nil, DataWorkbenchSchema.current(model) else { return nil }
+        let selected = menu.choices.items[menu.index]
+        return structureDetails["\(selected.scope).\(selected.name)"]
     }
 
     fileprivate func workbenchSchema(_ model: DataModel) -> DataWorkbenchSchema? {
@@ -166,6 +194,46 @@ final class DataSQLEditor: NSView, ObservableObject, NSTextViewDelegate, NSViewT
         guard enabled != (workbench != nil) else { return }
         workbench = enabled ? UUID() : nil
         if enabled, let model { restrictAdvice(model) }
+    }
+
+    struct NameTarget {
+        let id = UUID()
+        let source: DataSQLSuggestion.Source
+        let sql: String
+        let visit: UUID
+        let controls: UUID
+        let text: ObjectIdentifier
+        let link: Connection
+        let generation: Int
+    }
+
+    // The filter can have the keyboard while a row is being inspected.
+    func nameTarget(_ source: DataSQLSuggestion.Source, table: DataWorkbenchSchema.Table, column: String?) async -> NameTarget? {
+        guard let sql = table.insertion(column: column, revision: source.schema),
+              let visit = workbench, let textView, history == nil,
+              let link = live(source, requireFocus: false) else { return nil }
+        let drawn = controls
+        guard let generation = await link.chatActionGeneration, !Task.isCancelled, controls == drawn,
+              workbench == visit, self.textView === textView, live(source, requireFocus: false) === link else { return nil }
+        return NameTarget(source: source, sql: sql, visit: visit, controls: drawn, text: ObjectIdentifier(textView),
+                          link: link, generation: generation)
+    }
+
+    func insertName(_ target: NameTarget, current: @MainActor () -> Bool) async {
+        let source = target.source
+        @MainActor func valid() -> Bool {
+            guard !Task.isCancelled, current(), target.controls == controls, target.visit == workbench,
+                  history == nil, let textView, target.text == ObjectIdentifier(textView),
+                  (window?.firstResponder as? NSTextView)?.hasMarkedText() != true,
+                  live(source, requireFocus: false) === target.link else { return false }
+            return true
+        }
+        guard valid(), await target.link.chatActionGeneration == target.generation, valid(), let textView,
+              let selection = Range(source.selection, in: textView.string),
+              textView.string.utf8.count - textView.string[selection].utf8.count + target.sql.utf8.count <= Limits.dataSqlMaxBytes,
+              code.takeKeyboard(), valid() else { return }
+        dismissAdvice()
+        insert(target.sql, replacing: source.selection, selection: source.selection, in: textView, action: "Insert SQL Name")
     }
 
     // Keep the keyboard and the displayed choices on exactly the same slice.
@@ -547,7 +615,7 @@ final class DataSQLEditor: NSView, ObservableObject, NSTextViewDelegate, NSViewT
         _ = code.takeKeyboard()
     }
 
-    private var available: Bool {
+    fileprivate var available: Bool {
         guard preview == nil, let window, !isHiddenOrHasHiddenAncestor, window.attachedSheet == nil,
               (window.contentView as? DockRootView)?.hasSheet != true,
               (window.windowController as? DockWindowController)?.palette.isOpen != true,
@@ -802,6 +870,7 @@ struct DataConsoleView: View {
 
     @State private var submitted: DataHistory.Run?
     @State private var showingPlan = false
+    @State private var profile: DataResultProfile.Request?
     @State private var selection: NSRange?
 
     private var visibleHistory: DataSQLEditor.History? {
@@ -897,12 +966,14 @@ struct DataConsoleView: View {
     private func completionMenu(_ schema: DataWorkbenchSchema?, docked: Bool) -> DataSQLCompletionMenu? {
         guard let menu = editor.completion, menu.source == suggestionSource,
               editor.workbench == nil || schema != nil else { return nil }
-        return DataSQLCompletionMenu(menu: menu, editor: editor, workbench: schema, docked: docked)
+        return DataSQLCompletionMenu(menu: menu, editor: editor, workbench: schema, docked: docked,
+                                     structureDetail: editor.structureDetail(menu))
     }
 
     @ViewBuilder private func names(_ schema: DataWorkbenchSchema?) -> some View {
         if let schema, let visit = editor.workbench {
-            DataConsoleWorkbench(schema: schema) { [grid = model.gridID] in
+            let source = showingHistory ? nil : DataSQLSuggestion.Source(model, selection: selection)
+            DataConsoleWorkbench(schema: schema, editor: editor, source: source) { [grid = model.gridID] in
                 editor.model === model && editor.workbench == visit && model.gridID == grid
                     && model.structureID == schema.revision && DataWorkbenchSchema.current(model)
             }
@@ -1019,6 +1090,10 @@ struct DataConsoleView: View {
                 editor.cancelExplanation()
             }
         }
+        .onChange(of: profileSource) { _, source in
+            profile = nil
+            if source == nil { editor.retireProfile() }
+        }
         .onChange(of: model.exportID) {
             if let visit = editor.preview, !editor.current(visit) { editor.clearDialects() }
         }
@@ -1046,7 +1121,14 @@ struct DataConsoleView: View {
                 cells = UUID()
             }
         }
-        .onDisappear { submitted = nil; cells = nil; editor.clearDialects(); editor.closeHistory(); editor.cancelExplanation() }
+        .onDisappear {
+            profile = nil
+            submitted = nil
+            cells = nil
+            editor.clearDialects()
+            editor.closeHistory()
+            editor.cancelExplanation()
+        }
         .onChange(of: model.stoppedQuery?.run.id) { _, id in if id != nil { editor.closeHistory() } }
     }
 
@@ -1329,6 +1411,19 @@ struct DataConsoleView: View {
                              entries: model.historyEntries)
     }
 
+    private var profileSource: DataResultProfile.Source? {
+        guard !showingCells, !showingHistory, !showingEmptyPlan, !(focus && folded && canFold),
+              editor.preview == nil, editor.explanation == nil, editor.completion == nil, editor.checking == nil else { return nil }
+        return DataResultProfile.Source(model, visit: editor.profileVisit)
+    }
+
+    private func inspect(_ source: DataResultProfile.Source) -> (Int?) -> Void {
+        { index in
+            guard source == profileSource, editor.model === model, editor.available else { return }
+            profile = index.map { DataResultProfile.Request(source: source, column: $0) }
+        }
+    }
+
     private func output(docked: Bool) -> some View {
         VStack(spacing: 0) {
             ViewThatFits(in: .horizontal) {
@@ -1361,7 +1456,17 @@ struct DataConsoleView: View {
                 } else if showingPlan, let plan = model.consolePlan {
                     DataExplainView(plan: plan, result: result).id(plan.id)
                 } else if !result.columns.isEmpty {
-                    DataResultGrid(result: result, imageRevision: model.consolePlan == nil ? model.exportID : nil)
+                    let source = profileSource
+                    if let profile, profile.source == source {
+                        DataResultProfileBar(model: model, request: profile) {
+                            self.profile?.id == profile.id && profile.source == profileSource && editor.model === model && editor.available
+                        } close: {
+                            if self.profile?.id == profile.id { self.profile = nil }
+                        }
+                        .id(profile.id)
+                    }
+                    DataResultGrid(result: result, imageRevision: model.consolePlan == nil ? model.exportID : nil,
+                                   inspect: source.map(inspect))
                         .id(model.structureID)
                     if model.consolePlan == nil { DataAgentBar(model: model, result: result) }
                     else { DataExportBar(model: model, result: result) }

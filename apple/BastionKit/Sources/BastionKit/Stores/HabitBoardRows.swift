@@ -2,6 +2,8 @@ import Foundation
 
 /// A display row keeps the exact project identity captured when the habit was created.
 struct HabitRow: Identifiable {
+    static let cadence = "Every Monday at 06:00 UTC"
+
     let habit: BNHabit
     let project: BNProject?
     var id: String { habit.task.habitID }
@@ -30,6 +32,20 @@ struct HabitRow: Identifiable {
         return HabitRow.date(next)
     }
 
+    @MainActor func schedule(checked: UInt64) -> String {
+        guard let next else { return status }
+        return "\(Self.date(next)) · \(HabitBoardDetail.relativeTime(next, checked: checked))"
+    }
+
+    @MainActor var latestReport: String {
+        // The book is in execution order, including when the Mac's clock moved back.
+        guard let latest = habit.history.first else { return "No reports yet." }
+        let summary = HabitBoardDetail.summary(latest)
+        guard latest.failedCalls > 0 else { return summary }
+        let unit = latest.failedCalls == 1 ? "failed call" : "failed calls"
+        return "\(summary), including \(latest.failedCalls.formatted()) \(unit)"
+    }
+
     static func date(_ ms: UInt64) -> String {
         let when = Date(timeIntervalSince1970: Double(ms) / 1_000)
         return when.formatted(Date.FormatStyle(date: .abbreviated, time: .shortened, timeZone: .gmt)) + " UTC"
@@ -51,10 +67,19 @@ struct HabitRows {
         sorted = snapshot.habits.map { habit in
             let match = available.first { $0.projectID == habit.task.projectID && $0.createdMs == habit.task.projectCreatedMs }
             return HabitRow(habit: habit, project: match)
-        }.sorted { ($0.next ?? .max) < ($1.next ?? .max) }
+        }.sorted {
+            if $0.paused != $1.paused { return !$0.paused }
+            return ($0.next ?? .max) < ($1.next ?? .max)
+        }
     }
 
     var total: String { "\(sorted.count(where: { !$0.paused })) / \(sorted.count)" }
+
+    @MainActor func outlook(checked: UInt64, machine: String) -> String {
+        guard let first = sorted.first, let next = first.next else { return "Nothing coming" }
+        guard next > checked else { return "Waiting for \(machine) to check the schedule." }
+        return "Next · \(first.name) · \(first.schedule(checked: checked))"
+    }
 
     func position(_ id: String?, forward: Bool) -> String? {
         guard let i = sorted.firstIndex(where: { $0.id == id }) else { return sorted.first?.id }

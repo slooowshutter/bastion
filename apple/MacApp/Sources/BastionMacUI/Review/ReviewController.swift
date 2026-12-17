@@ -69,6 +69,7 @@ public final class ReviewController {
     /// card A28c's action button). It answers when the prompt was sent or
     /// refused.
     var sendPrompt: @MainActor (_ text: String, _ selection: WorkSelection) async -> Void = { _, _ in }
+    var prepareCheck: @MainActor (WorkSelection, String) -> ProjectCheck.Preflight? = { _, _ in nil }
     weak var reviewChat: ChatController?
     var openReviewChat: @MainActor (String, String) -> Void = { _, _ in }
     /// Card A28c. "Archive" of the action button: the archive sheet of the
@@ -181,6 +182,7 @@ public final class ReviewController {
     weak var feedApp: AppModel?
     private var feedSource: FeedReview.Source?
     private var feedRevision = UUID()
+    private var checkVisit = UUID()
 
     public private(set) var listing: FileListing? {
         didSet {
@@ -205,7 +207,10 @@ public final class ReviewController {
     /// Most recently used first. At most one preview per workspace.
     private var editors: [Key: [EditorSession]] = [:]
 
-    public private(set) var diff: BNWorkspaceDiff?
+    public private(set) var diff: BNWorkspaceDiff? {
+        didSet { chatChanges = nil }
+    }
+    private var chatChanges: ChatChangesPreview?
     private var diffError = ""
     private var diffLoading = false
     private(set) var selectedChange: String?
@@ -369,7 +374,13 @@ public final class ReviewController {
             guard let key, key == Key(hostID: hostID, workspaceID: workspaceID) else { return }
             let source = fileSource(key)
             let origin = ready.flatMap { FeedReview.Source($0, in: feedApp) }
-            guard git != state || pageGitSource != source || feedSource != origin else { return }
+            let newSource = pageGitSource != source || feedSource != origin
+            let newBranch = git?.branch.utf8.elementsEqual(state.branch.utf8) != true
+            guard newSource || newBranch || git != state else { return }
+            // A background fetch and the later line counts do not change what the owner approved.
+            if newSource || newBranch || git.map(Self.checkState) != Self.checkState(state) {
+                checkVisit = UUID()
+            }
             pageGitSource = source
             feedSource = origin
             feedRevision = UUID()
@@ -591,6 +602,9 @@ public final class ReviewController {
         let drawers = shell.shownDrawers
         let before = shownDrawers
         shownDrawers = drawers
+        // Tab changes can render only the review, without rendering the app.
+        followTools()
+        if !drawers.contains(.tools) { toolsView = nil }
         // A drawer that went lets go of its body first: in design 15 the
         // next drawer takes the same place.
         for drawer in before where !drawers.contains(drawer) {
@@ -764,6 +778,7 @@ public final class ReviewController {
     var toolsAction: @MainActor (ToolsDrawerAction) -> Void = { _ in }
     /// The Tools drawer opened: the owner reads the list again (11.3).
     var toolsOpened: @MainActor () -> Void = {}
+    var followTools: @MainActor () -> Void = {}
     private var toolsView: ToolsDrawerView?
     /// Card A945c. The reason that the controls of `toolsView` show, when
     /// they are off.
@@ -772,6 +787,7 @@ public final class ReviewController {
     private func renderTools(opened: Bool) {
         if opened { toolsOpened() }
         guard let model = tools() else {
+            toolsView = nil
             shell.setDrawerBody(nil, of: .tools)
             return
         }
@@ -788,14 +804,18 @@ public final class ReviewController {
         } else {
             let view = ToolsDrawerView(model: model)
             view.identifier = NSUserInterfaceItemIdentifier(ReviewID.drawerBody)
-            view.onAction = { [weak self] action in
-                guard let self, self.selectedMovedReason == nil else { return }
-                self.toolsAction(action)
-            }
             toolsView = view
         }
         if let off, let toolsView { Self.turnOffControls(in: toolsView, reason: off) }
         shell.setDrawerBody(toolsView, of: .tools)
+        guard let view = toolsView else { return }
+        view.onAction = { [weak self, weak view, weak window = view.window, revision = view.revision] action in
+            guard let self, let view, let window, self.toolsView === view, view.window === window,
+                  view.revision == revision, !view.isHiddenOrHasHiddenAncestor, window.attachedSheet == nil,
+                  self.shell.shownDrawers.contains(.tools), !self.otherSheetIsOpen(), self.selectedMovedReason == nil,
+                  self.tools() == model else { return }
+            self.toolsAction(action)
+        }
     }
 
     /// Card A945c. Every switch and menu under `view` off, with `reason` as
@@ -849,12 +869,7 @@ public final class ReviewController {
         }
         model.files = diff.files.map(ChangedFile.init)
         model.emptyText = diff.files.isEmpty ? "No changes against \(diff.base)." : ""
-        var notes: [String] = []
-        if diff.cut { notes.append("The list is cut: more than \(diff.files.count) files changed.") }
-        if !diff.skipped.isEmpty {
-            notes.append(
-                diff.skipped.count == 1 ? "1 file is too large for the diff." : "\(diff.skipped.count) files are too large for the diff.")
-        }
+        var notes = ChangesDrawerModel.listNotes(diff)
         if !diffError.isEmpty { notes.append("The changes could not be read again: \(diffError)") }
         model.note = notes.joined(separator: " ")
         guard let path = selectedChange, let file = model.files.first(where: { $0.path.utf8.elementsEqual(path.utf8) }) else { return model }
@@ -973,7 +988,7 @@ public final class ReviewController {
 
     // MARK: - Opening a file
 
-    func chatPageReview(for selection: WorkSelection) -> ChatPageReview? {
+    func chatPageReview(for selection: WorkSelection, includeFiles: Bool = false) -> ChatPageReview? {
         guard let key, ready == selection, key.hostID == selection.hostID, key.workspaceID == selection.workspace.workspaceID,
               isGit(selection), isReady(key.hostID), movedReason(key) == nil,
               let project = selection.project, project.projectID == selection.workspace.projectID else { return nil }
@@ -982,15 +997,35 @@ public final class ReviewController {
         let fresh = gitEnded.isEmpty && (sample != nil || (source != nil && source == pageGitSource))
         let branch = selection.workspace.branch
         guard !fresh || git?.branch.utf8.elementsEqual(branch.utf8) != false else { return nil }
-        let changes = !diffLoading && diffError.isEmpty && (sample != nil || source == diffSource) ? diff : nil
-        return ChatPageReview(visit: editorVisit, connection: source?.connection, git: fresh ? git : nil, diff: changes)
+        var changes = !diffLoading && diffError.isEmpty && (sample != nil || source == diffSource) ? diff : nil
+        var preview: ChatChangesPreview?
+        if includeFiles, let result = changes {
+            if let owner = countsOwner, owner.matches(selection), owner == ReviewFileHistory.Owner(key, review: self),
+               fresh, let git, !branch.isEmpty, git.fetchError.isEmpty,
+               !git.hasLinesAdded || result.added == git.linesAdded,
+               !git.hasLinesRemoved || result.removed == git.linesRemoved {
+                if chatChanges == nil { chatChanges = ChatChangesPreview(result) }
+                preview = chatChanges
+            } else {
+                changes = nil
+            }
+        }
+        return ChatPageReview(visit: editorVisit, connection: source?.connection, git: fresh ? git : nil,
+                              diff: changes, preview: preview)
+    }
+
+    /// A retained Git value can outlive its connection or the workspace that produced it.
+    func currentGitReport(for selection: WorkSelection) -> BNGitState? {
+        guard sample == nil, let key, let git, gitEnded.isEmpty, ready == selection,
+              key.hostID == selection.hostID, key.workspaceID == selection.workspace.workspaceID,
+              !selection.workspace.branch.isEmpty, git.branch.utf8.elementsEqual(selection.workspace.branch.utf8),
+              let pageGitSource, pageGitSource == fileSource(key),
+              let feedSource, feedSource == FeedReview.Source(selection, in: feedApp) else { return nil }
+        return git
     }
 
     func feedReview(for selection: WorkSelection, visit: UUID) -> FeedReview? {
-        guard sample == nil, let key, let git, gitEnded.isEmpty, !selection.workspace.branch.isEmpty,
-              let pageGitSource, pageGitSource == fileSource(key),
-              let feedSource, feedSource == FeedReview.Source(selection, in: feedApp),
-              let page = chatPageReview(for: selection) else { return nil }
+        guard let git = currentGitReport(for: selection), let page = chatPageReview(for: selection) else { return nil }
         return FeedReview(git, page: page, visit: visit, revision: feedRevision)
     }
 
@@ -1106,6 +1141,23 @@ public final class ReviewController {
               ready.workspace.workspaceID == session.key.workspaceID, owns(session),
               movedReason(session.key) == nil else { return false }
         return sample != nil || (isReady(session.key.hostID) && session.host != nil && session.host === connection(session.key.hostID))
+    }
+
+    /// The title needs only the mounted document's name. Never read the editor buffer here.
+    func titleFilename(for selection: WorkSelection, in host: DockReviewHost) -> String? {
+        guard host === dockReviewHost, let session = shownEditor, let owner = session.fileOwner,
+              !otherSheetIsOpen(), ownerIsCurrent(session), let ready, owner.matches(ready), owner.matches(selection),
+              owner == ReviewFileHistory.Owner(session.key, review: self),
+              !session.model.deleted, !session.view.model.deleted, session.heldBy == nil,
+              session.model.document?.path.utf8.elementsEqual(session.path.utf8) == true,
+              session.view.model.document?.path.utf8.elementsEqual(session.path.utf8) == true,
+              host.presentsInTitle(session.view, path: session.path), !EnvFile.isEnvFile(session.path),
+              BNWorkspaceDiff.validStepPath(session.path), !session.path.contains("\\"),
+              let last = session.path.utf8.split(separator: UInt8(ascii: "/")).last else { return nil }
+        let name = String(decoding: last, as: UTF8.self)
+        guard !name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
+              PairSheetModel.shown(name).utf8.elementsEqual(name.utf8) else { return nil }
+        return name
     }
 
     func canRestore(_ session: EditorSession, for owner: Key) -> Bool {
@@ -1333,6 +1385,7 @@ public final class ReviewController {
         // Released: drawn again in full, so the editor shows its own buttons again.
         if released || session.view.model != shown {
             session.view.model = shown
+            if session === shownEditor { dockReviewHost?.fileTitleChanged() }
             // A completed read can leave the code frame unchanged.
             (session.view.superview as? EnvTab)?.needsLayout = true
         }
@@ -1822,12 +1875,14 @@ public final class ReviewController {
         guard let key, sample == nil, !diffLoading, let selection = ready, isGit(selection) else { return }
         guard let connection = connection(key.hostID) else {
             diffError = "no connection to this host"
+            if chatChanges != nil { reviewChat?.refreshChatPage() }
             updateMissingFile()
             return
         }
         let source = fileSource(key)
         let owner = ReviewFileHistory.Owner(key, review: self)
         diffLoading = true
+        if chatChanges != nil { reviewChat?.refreshChatPage() }
         diffPass = UUID()
         updateMissingFile()
         if diff == nil { diffAsked = now() }
@@ -1922,6 +1977,23 @@ public final class ReviewController {
         openURL(address)
     }
 
+    private nonisolated static func checkState(_ git: BNGitState) -> BNGitState {
+        var state = git
+        state.fetchedMs = 0
+        state.clearLinesAdded()
+        state.clearLinesRemoved()
+        return state
+    }
+
+    /// A change away from Create PR and back invalidates a pending Check.
+    func checkRevision(_ selection: WorkSelection) -> UUID? {
+        guard let key, ready == selection, sample == nil, let git, gitEnded.isEmpty, git.prError.isEmpty,
+              let pageGitSource, pageGitSource == fileSource(key),
+              git.branch.utf8.elementsEqual(selection.workspace.branch.utf8),
+              nextAction(selection) == .createPullRequest else { return nil }
+        return checkVisit
+    }
+
     func send(_ action: PullRequestBarAction) {
         // Card A945c: only a `READY` workspace (`ready`) has the header; one
         // that moves or moved sends nothing (CONTRACTS-8.md 7.12).
@@ -1943,12 +2015,18 @@ public final class ReviewController {
                 let prompt = step.prompt(base: Self.baseBranch(selection), number: git.pullRequest.number)
             else { return }
             sendingAction.insert(key)
+            let check = step == .createPullRequest ? prepareCheck(selection, prompt) : nil
             Task {
-                // The button is off while the prompt is on its way.
+                defer {
+                    self.sendingAction.remove(key)
+                    self.changed()
+                }
                 self.renderHeader()
-                await self.sendPrompt(prompt, selection)
-                self.sendingAction.remove(key)
-                self.changed()
+                if let check {
+                    await check()
+                } else {
+                    await self.sendPrompt(prompt, selection)
+                }
             }
         }
     }
@@ -2007,6 +2085,14 @@ public final class ReviewController {
     /// then the browser at `localhost`. A port of this Mac needs no forward.
     public func openPort(_ port: UInt16, of key: Key? = nil) async {
         guard let key = key ?? self.key else { return }
+        await openPort(port, of: key, preview: nil) { true }
+    }
+
+    func openPort(
+        _ port: UInt16, of key: Key, preview: ProjectPreview?, verifiedMachine: HostRecord? = nil,
+        current: @MainActor () -> Bool
+    ) async {
+        guard current() else { return }
         // Card A945c: no forward to a workspace that moves or moved (CONTRACTS-8.md 7.12).
         guard movedReason(key) == nil else { return }
         // Only a port that the host lists for this workspace (11.2 rule 3).
@@ -2018,22 +2104,50 @@ public final class ReviewController {
             changed()
             return
         }
+        let record = preview?.scope.machine.record ?? verifiedMachine
         guard let target = forwardTarget(key.hostID, key.workspaceID, port) else {
-            if let url = URL(string: "http://localhost:\(port)") { openURL(url) }
+            if let record { guard record.isLocal, current() else { return } }
+            if let preview {
+                guard let url = preview.address(port) else { return }
+                openURL(url)
+            } else if let url = URL(string: "http://localhost:\(port)") { openURL(url) }
             return
         }
-        if let open = forwards[key]?[port]?.localPort {
+        if let record {
+            guard case .webSocket(let socket) = record.endpoint, socket == target.socketURL,
+                  record.deviceID == target.deviceID, !target.token.isEmpty,
+                  target.workspaceID == key.workspaceID, target.port == port, current() else { return }
+        } else if let open = forwards[key]?[port]?.localPort {
             if let url = PortLink(port: port, localPort: open).url { openURL(url) }
             return
         }
         guard forwards[key]?[port]?.isOpening != true else { return }
+        let previous = forwards[key]?[port]
         forwards[key, default: [:]][port] = Forward(isOpening: true)
         changed()
         do {
-            let info = try await forwarder.open(target)
+            let info: ForwardInfo
+            if record != nil {
+                guard let verified = try await forwarder.openVerified(target) else {
+                    forwards[key]?[port] = previous
+                    notice("A different machine is using this preview. Check its port link.")
+                    changed()
+                    return
+                }
+                info = verified
+            } else {
+                info = try await forwarder.open(target)
+            }
             forwards[key, default: [:]][port] = Forward(localPort: info.localPort)
             changed()
-            if let url = PortLink(port: port, localPort: info.localPort).url { openURL(url) }
+            if record != nil {
+                guard forwardProblem(key.hostID) == nil, forwardTarget(key.hostID, key.workspaceID, port) == target,
+                      current() else { return }
+            }
+            if let preview {
+                guard let url = preview.address(info.localPort) else { return }
+                openURL(url)
+            } else if let url = PortLink(port: port, localPort: info.localPort).url { openURL(url) }
         } catch is CancellationError {
             // The owner closed the link while it opened: nothing to say.
             forwards[key]?[port] = nil

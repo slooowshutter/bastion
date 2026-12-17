@@ -10,6 +10,11 @@ use bastion_protocol::pb;
 
 use crate::{Result, Store, StoreError};
 
+/// The engine entry for this project's private start instructions.
+pub fn project_prompt_key(id: &str) -> String {
+    format!("project_prompt:{id}")
+}
+
 /// One row of `project`. `main_path` never leaves the engine.
 #[derive(Debug, Clone, PartialEq)]
 pub struct ProjectRow {
@@ -166,7 +171,22 @@ impl Store {
         Ok(())
     }
 
-    /// Removes the project and its used names. `NotFound`, or `Refused` when
+    /// Saves the owner's setup choice and project together, returning whether
+    /// its organization changed. Without settings the approval stays as it was.
+    pub fn update_project_with_approval(&self, project: &ProjectRow, approve_setup: Option<bool>) -> Result<bool> {
+        let tx = self.conn().unchecked_transaction()?;
+        // Another client can move the project while its settings are checked.
+        let previous = self.project(&project.project_id)?;
+        self.update_project(project)?;
+        if let Some(approved) = approve_setup {
+            let command = if approved { project.settings.setup_command.trim() } else { "" };
+            self.approve_setup(&project.project_id, command)?;
+        }
+        tx.commit()?;
+        Ok(previous.is_some_and(|old| old.organization_id != project.organization_id))
+    }
+
+    /// Removes the project, its used names and private prompt. `NotFound`, or `Refused` when
     /// a workspace of the project exists.
     pub fn remove_project(&self, project_id: &str) -> Result<()> {
         // The check and the delete are one transaction: a workspace that
@@ -182,6 +202,7 @@ impl Store {
         if changed == 0 {
             return Err(StoreError::NotFound(format!("project {project_id}")));
         }
+        tx.execute("DELETE FROM engine WHERE key = ?1", [project_prompt_key(project_id)])?;
         tx.commit()?;
         Ok(())
     }
@@ -389,5 +410,106 @@ mod tests {
             .expect("workspace by hand");
         assert!(matches!(store.remove_project(&row.project_id), Err(StoreError::Refused(_))));
         assert!(store.project(&row.project_id).expect("read").is_some());
+    }
+
+    #[test]
+    fn e4498_removing_a_project_erases_only_its_own_prompt() -> Result<()> {
+        let store = store();
+        let first = project(&store, "alpha");
+        let second = project(&store, "beta");
+        store.insert_project(&first)?;
+        store.insert_project(&second)?;
+        let first_key = project_prompt_key(&first.project_id);
+        let second_key = project_prompt_key(&second.project_id);
+        store.set_engine_value(&first_key, "first")?;
+        store.set_engine_value(&second_key, "second")?;
+        store.set_engine_value("unrelated", "keep")?;
+
+        store.remove_project(&first.project_id)?;
+        assert!(store.project(&first.project_id)?.is_none());
+        assert!(store.engine_value(&first_key)?.is_none());
+        assert!(store.project(&second.project_id)?.is_some());
+        assert_eq!(store.engine_value(&second_key)?.as_deref(), Some("second"));
+        assert_eq!(store.engine_value("unrelated")?.as_deref(), Some("keep"));
+        Ok(())
+    }
+
+    #[test]
+    fn e4498_refused_or_missing_projects_keep_their_entries() -> Result<()> {
+        let store = store();
+        let row = project(&store, "alpha");
+        let key = project_prompt_key(&row.project_id);
+        store.insert_project(&row)?;
+        store.remove_project(&row.project_id)?;
+        store.set_engine_value(&key, "keep")?;
+        assert!(matches!(store.remove_project(&row.project_id), Err(StoreError::NotFound(_))));
+        assert_eq!(store.engine_value(&key)?.as_deref(), Some("keep"));
+
+        store.insert_project(&row)?;
+        store.insert_workspace(&pb::Workspace {
+            workspace_id: new_id(),
+            project_id: row.project_id.clone(),
+            state: pb::WorkspaceState::Ready as i32,
+            created_ms: row.created_ms,
+            ..Default::default()
+        })?;
+        assert!(matches!(store.remove_project(&row.project_id), Err(StoreError::Refused(_))));
+        assert_eq!(store.engine_value(&key)?.as_deref(), Some("keep"));
+        Ok(())
+    }
+
+    #[test]
+    fn e4498_failed_prompt_cleanup_rolls_back_project_and_used_names() -> Result<()> {
+        let store = store();
+        let row = project(&store, "alpha");
+        let key = project_prompt_key(&row.project_id);
+        store.insert_project(&row)?;
+        store.use_name(&row.project_id, "first")?;
+        store.set_engine_value(&key, "keep")?;
+        store.conn().execute_batch(
+            "CREATE TEMP TRIGGER refuse_cleanup BEFORE DELETE ON main.engine
+             BEGIN SELECT RAISE(ABORT, 'refused cleanup'); END;",
+        )?;
+        assert!(matches!(store.remove_project(&row.project_id), Err(StoreError::Sql(_))));
+        assert!(store.project(&row.project_id)?.is_some());
+        assert!(store.name_used(&row.project_id, "first")?);
+        assert_eq!(store.engine_value(&key)?.as_deref(), Some("keep"));
+        Ok(())
+    }
+
+    #[test]
+    fn e4586_failed_approval_rolls_back_the_owner_and_settings() -> Result<()> {
+        let store = store();
+        let mut original = project(&store, "alpha");
+        original.settings.setup_command = "echo old".into();
+        store.insert_project(&original)?;
+        store.approve_setup(&original.project_id, &original.settings.setup_command)?;
+        let mut moved = original.clone();
+        moved.organization_id = new_id();
+        moved.settings.setup_command = "  echo new  ".into();
+        store.insert_organization(&pb::Organization {
+            organization_id: moved.organization_id.clone(),
+            name: "Work".into(),
+            ..Default::default()
+        })?;
+        store.conn().execute_batch(
+            "CREATE TEMP TRIGGER refuse_approval BEFORE UPDATE OF setup_approved ON main.project
+             BEGIN SELECT RAISE(ABORT, 'refused approval'); END;",
+        )?;
+        assert!(matches!(
+            store.update_project_with_approval(&moved, Some(true)),
+            Err(StoreError::Sql(_))
+        ));
+        assert_eq!(store.project(&original.project_id)?.as_ref(), Some(&original));
+        assert_eq!(store.approved_setup(&original.project_id)?, "echo old");
+
+        store.conn().execute_batch("DROP TRIGGER refuse_approval;")?;
+        assert!(store.update_project_with_approval(&moved, Some(true))?);
+        assert_eq!(store.project(&moved.project_id)?.as_ref(), Some(&moved));
+        assert!(!store.update_project_with_approval(&moved, None)?);
+        assert_eq!(store.approved_setup(&moved.project_id)?, "echo new");
+        assert!(!store.update_project_with_approval(&moved, Some(false))?);
+        assert_eq!(store.approved_setup(&moved.project_id)?, "");
+        Ok(())
     }
 }

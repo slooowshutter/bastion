@@ -73,7 +73,7 @@ struct PhoneWorkingLine: View {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var turning = false
 
-    static func label(for values: ChatValues) -> String? {
+    static func label(for values: ChatValues, showsThoughts: Bool = true) -> String? {
         guard values.running, values.connected, !ChatScreen.isWaiting(values), values.retry == nil,
             !values.tabs.contains(where: { $0.id == values.chatID && $0.state == .needsYou })
         else { return nil }
@@ -82,7 +82,7 @@ struct PhoneWorkingLine: View {
         case .approval, .turnEnd, .agentText, .agentList:
             return nil
         case .tool(_, _, let steps):
-            switch steps.last(where: { $0.status == .running })?.kind {
+            switch steps.last(where: { $0.status == .running && (showsThoughts || $0.kind != .thought) })?.kind {
             case .read: return "Reading the code…"
             case .edit: return "Editing files…"
             case .run: return "Running a command…"

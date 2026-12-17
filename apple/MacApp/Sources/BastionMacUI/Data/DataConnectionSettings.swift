@@ -77,6 +77,7 @@ struct DataConnectionSettings: View {
     static func safe(_ text: String) -> String {
         guard !text.isEmpty, text.rangeOfCharacter(from: .controlCharacters.union(.newlines)) == nil,
               !text.contains("="), !text.contains("@"),
+              !text.contains(/(?:^|[\s"'(])(?:~?\/|[A-Za-z]:\\)/),
               !DataExport.hasPrivateContent(text), !DataExport.unsafeForChat(text) else { return "—" }
         return text
     }
@@ -91,14 +92,58 @@ struct DataConnectionSettings: View {
     }
 
     private static func path(_ text: String) -> String {
-        guard !text.hasPrefix("/"), !text.split(separator: "/").contains("..") else { return "—" }
+        guard !text.contains("\\"), !text.split(separator: "/").contains("..") else { return "—" }
         return safe(text)
     }
 
-    static func origin(_ source: BNDataSource) -> String {
+    static func publicSource(_ source: BNDataSource) -> BNDataSource {
         let path = path(source.path)
-        guard path != "—", DataModel.isSourceKey(source.key), safe(source.key) == source.key else { return path }
-        return DataSourceLabel.source(source)
+        return .with {
+            $0.path = path
+            if path != "—", DataModel.isSourceKey(source.key), safe(source.key) == source.key {
+                $0.key = source.key
+            }
+        }
+    }
+
+    static func origin(_ source: BNDataSource) -> String {
+        DataSourceLabel.source(publicSource(source))
+    }
+
+    static func notice(in model: DataModel) -> String? {
+        guard let message = model.error, !model.failures.values.contains(message) else { return nil }
+        // The disconnected placeholder's instructions are generated locally by DataController.
+        if model.hostID.isEmpty && model.workspaceID.isEmpty { return safe(message) }
+        return publicReason(message) ?? "Bastion couldn’t load the connection details."
+    }
+
+    private static func publicReason(_ message: String) -> String? {
+        switch message {
+        case "The database did not respond.", "Connection unavailable.", "Connection attempt timed out.",
+             "No connection to this host.", "this workspace is not ready", DataModel.unexpected.message,
+             "The connection is not in this workspace any more. Refresh the list.",
+             "This address needs a certificate file (sslcert, sslkey or sslrootcert), which Bastion cannot use yet.":
+            message
+        default: nil
+        }
+    }
+
+    // Opening errors can contain a full address, a local path or arbitrary driver output.
+    // Only repeat known public reasons, including a timeout for this exact address.
+    static func failure(_ source: BNDataConnection, in model: DataModel) -> String? {
+        let id = source.connectionID
+        guard model.openingID != id, model.uniqueConnection(id), model.connections.contains(source),
+              let message = model.failures[id] else { return nil }
+        if message == "Could not connect to \(source.address): connection timed out."
+            || message == "Could not connect to \(source.address): no answer within \(Int(Limits.dataConnectTimeout)) seconds." {
+            return "Connection attempt timed out."
+        }
+        return publicReason(message) ?? "The connection failed. Details are hidden to protect private information."
+    }
+
+    func currentFailure(_ source: BNDataConnection) -> String? {
+        guard current, visit != nil, allowed() else { return nil }
+        return Self.failure(source, in: model)
     }
 }
 
@@ -106,6 +151,7 @@ private struct ConnectionList: View {
     let page: DataConnectionSettings
     @State private var selected: String?
     @State private var search = ""
+    @State private var visible = false
     @ObservedObject var model: DataModel
     private typealias Details = DataConnectionSettings
 
@@ -117,6 +163,8 @@ private struct ConnectionList: View {
             columns(rows, current: current)
         }
         .dataProductionFrame(current?.tag, cornerRadius: CGFloat(Theme.style.panelRadius))
+        .onAppear { visible = true }
+        .onDisappear { visible = false }
     }
 
     private func columns(_ rows: [BNDataConnection], current: BNDataConnection?) -> some View {
@@ -216,6 +264,17 @@ private struct ConnectionList: View {
                 fact("Address", Details.address(source))
                 fact("Found in", source.sources.map(Details.origin).joined(separator: "\n"))
                 fact("State", model.homeState(id))
+                if visible, let failure = page.currentFailure(source) {
+                    VStack(alignment: .leading, spacing: 4) {
+                        Text(verbatim: failure).foregroundStyle(DataLook.amber)
+                            .accessibilityIdentifier("data.settings.failure")
+                        if model.repeatedFailureID == id {
+                            Text("The last retry returned the same error.").foregroundStyle(DataLook.mute)
+                                .accessibilityIdentifier("data.settings.repeated")
+                        }
+                    }
+                    .fixedSize(horizontal: false, vertical: true)
+                }
                 if let server = model.schemas[id]?.server {
                     fact("Last reported server", Details.safe(server))
                 }

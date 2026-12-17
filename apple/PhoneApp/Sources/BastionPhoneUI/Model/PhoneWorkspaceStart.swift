@@ -7,7 +7,12 @@ struct PhoneWorkspaceProject: Equatable, Identifiable {
     struct ID: Hashable {
         let recordID: String
         let pairedID: String
+        let deviceID: String
         let projectID: String
+        let organizationID: String
+        let createdMs: UInt64
+        // Git can distinguish paths that Swift compares as the same Unicode string.
+        let origin: Data
     }
 
     let id: ID
@@ -27,7 +32,9 @@ struct PhoneWorkspaceProject: Equatable, Identifiable {
         let projects = host.work.projects.filter { $0.projectID == choice.projectID }
         guard projects.count == 1, let project = projects.first, project.kind == .git, !project.chief,
             project.name == choice.name else { return nil }
-        id = ID(recordID: host.id, pairedID: paired, projectID: project.projectID)
+        id = ID(recordID: host.id, pairedID: paired, deviceID: host.record.deviceID,
+                projectID: project.projectID, organizationID: project.organizationID,
+                createdMs: project.createdMs, origin: Data(project.originURL.utf8))
         self.choice = choice
         self.project = project
         self.connection = ObjectIdentifier(connection)
@@ -69,6 +76,7 @@ final class PhoneWorkspaceStart {
 
     let model: PhoneModel
     private(set) var target: PhoneWorkspaceProject?
+    private(set) var filter: Mac?
     private(set) var phase = Phase.editing
     private(set) var failure: String?
     private(set) var loading = false
@@ -92,6 +100,71 @@ final class PhoneWorkspaceStart {
 
     func projectLabel(_ target: PhoneWorkspaceProject, in projects: [PhoneWorkspaceProject]) -> String {
         target.choice.workspaceLabel(in: projects.map(\.choice), model: model)
+    }
+
+    struct Mac: Identifiable, Equatable {
+        let id: String
+        let label: String
+        let connection: ObjectIdentifier
+        let generation: Int
+        let pairedID: String
+        let deviceID: String
+    }
+
+    func machines(in projects: [PhoneWorkspaceProject]) -> [Mac] {
+        let labels = PhoneArchiveActions.live(model)
+        var seen = Set<String>()
+        return projects.compactMap { project in
+            let id = project.id
+            guard seen.insert(id.recordID).inserted else { return nil }
+            return Mac(id: id.recordID, label: labels.machine(id.recordID, named: project.choice.machine.name),
+                       connection: project.connection, generation: project.generation,
+                       pairedID: id.pairedID, deviceID: id.deviceID)
+        }
+    }
+
+    func applyInitialMachine() {
+        guard phase == .editing, target == nil, filter == nil, draft.isEmpty, drafts.values.allSatisfy(\.isEmpty),
+              let preferred = PhoneWorkspaceMachineDefault(model)?.selected else { return }
+        let source = preferred.link.source
+        let options = machines(in: projects)
+        guard options.count > 1, let mac = options.first(where: { $0.id == source.recordID }),
+              mac.connection == source.connection, mac.generation == source.generation,
+              mac.pairedID == source.hostID, mac.deviceID == preferred.link.device else { return }
+        filter = mac
+    }
+
+    func filterProjects(on mac: Mac?) {
+        guard phase == .editing else { return }
+        if let mac {
+            let options = machines(in: projects)
+            guard options.count > 1, options.contains(mac) else { return }
+        }
+        filter = mac
+    }
+
+    var hidesTarget: Bool {
+        guard let filter, let target else { return false }
+        return target.id.recordID != filter.id
+    }
+
+    func visibleProjects(in projects: [PhoneWorkspaceProject]) -> [PhoneWorkspaceProject] {
+        guard let filter else { return projects }
+        guard machines(in: projects).contains(filter) else { return [] }
+        return projects.filter { $0.id.recordID == filter.id }
+    }
+
+    func projectTitle(_ project: PhoneWorkspaceProject, in projects: [PhoneWorkspaceProject]) -> String {
+        let label = projectLabel(project, in: projects)
+        let text = project.id == target?.id ? draft : drafts[project.id] ?? ""
+        return text.allSatisfy(\.isWhitespace) ? label : "\(label) · Draft"
+    }
+
+    func choose(_ project: PhoneWorkspaceProject, titled title: String, on mac: Mac?) {
+        let current = projects
+        guard filter == mac, visibleProjects(in: current).contains(project),
+              projectTitle(project, in: current) == title else { return }
+        select(project)
     }
 
     var busy: Bool { phase != .editing && phase != .stopped && phase != .sent }
@@ -162,6 +235,7 @@ final class PhoneWorkspaceStart {
     var draftProblem: String? {
         guard let target else { return nil }
         if target.current(model) == nil { return "The Mac or project changed. Select a connected project again." }
+        if hidesTarget { return "Your selection is outside this filter. Choose a project or show all Macs to continue." }
         if draft.utf8.count > Limits.promptTextMaxBytes { return "Shorten your first message before creating the workspace." }
         return nil
     }

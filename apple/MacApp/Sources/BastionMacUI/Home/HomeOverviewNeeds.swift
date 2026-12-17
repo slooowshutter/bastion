@@ -16,9 +16,8 @@ import SwiftUI
 // - a request is shown whole (its box, its body, its detail line), never its first line; one the row cannot show
 //   whole has no "allow" here: the row offers "Open", which shows it on the page "Needs you".
 //
-// Card A3003 (CONTRACTS-30.md 10.4). Chief's items come first, as on the page. A row cannot hold an item whole (its
-// body, what Chief decided, its note), so it offers "Open", which shows it in front on "Needs you", where it is
-// answered.
+// Chief's items come first. Only a checked question with all its choices visible can be answered
+// here. Open always takes the owner to the full card, including its note editor.
 
 private typealias M = HomeOverviewMetrics
 
@@ -423,23 +422,113 @@ private struct HomeChiefRow: View {
     @ObservedObject var model: DashboardModel
     @ObservedObject var work: NeedsYouWork
     let chief: NeedsYouChief
+    @State private var review: Review?
+    @Environment(\.notionTokens) private var tokens
+
+    private struct Review {
+        let id = UUID()
+        let chief: NeedsYouChief
+        let visit: UUID
+        let projectVisit: UUID
+    }
+
+    private var sending: Bool { work.sending[chief.id] != nil }
 
     var body: some View {
+        let allowed = sending || (chief.canReviewOnHome && model.homeChiefProjectAllows(chief, work: work))
+        Group {
+            if let review, review.chief == chief, review.visit == model.overviewVisit,
+               review.projectVisit == model.needsYou.projectVisit, allowed {
+                HomeDrawn(model: model, key: chief.id, card: .chief(chief.card)) { token in
+                    question(review, token: token)
+                }
+                .id(review.id)
+            } else {
+                summary(canReview: allowed)
+            }
+        }
+        .onChange(of: chief) { review = nil }
+        .onChange(of: model.overviewVisit) { review = nil }
+        .onChange(of: model.needsYou.projectVisit) { review = nil }
+        .onChange(of: allowed) { if !allowed { review = nil } }
+        .onDisappear { review = nil }
+    }
+
+    private func summary(canReview: Bool) -> some View {
         let kind = HomeNeedKind(.chief(chief))
-        HomeNeedFrame(tone: kind.tone, symbol: "", problems: problems, chief: true) {
+        return HomeNeedFrame(tone: kind.tone, symbol: "", problems: problems, chief: true) {
             HomeNeedWords(title: chief.title, kind: kind, place: place, request: nil, notes: [])
         } actions: {
-            if work.sending[chief.id] != nil {
+            if sending {
                 HomeSending()
             } else {
-                NotionButton("Open", kind: .primary, small: true) { [visit = model.overviewVisit] in
-                    guard model.acceptsOverviewAction(visit) else { return }
-                    model.pickNeedsYou(chief.id)
-                    model.page = .needsYou
+                DashboardFlow(spacing: M.actionsGap, lineSpacing: M.actionsGap) {
+                    if canReview, (work.notes[chief.id] ?? "").isEmpty {
+                        NotionButton("Review choices", small: true) { [visit = model.overviewVisit, project = model.needsYou.projectVisit] in
+                            guard review == nil, model.acceptsOverviewAction(visit), model.artifacts == nil, !sending,
+                                  project == model.needsYou.projectVisit, model.homeChiefProjectAllows(chief, work: work),
+                                  work.state.chief.contains(chief), let app = work.source.testApp?(),
+                                  app === model.registeredApp(), NeedsYouCurrentChief(chief, in: app) == chief.current else { return }
+                            review = Review(chief: chief, visit: visit, projectVisit: project)
+                        }
+                        .accessibilityIdentifier(HomeOverviewID.button("\(chief.id).review"))
+                    }
+                    open
                 }
-                .help("Show it whole on Needs you, and answer it there")
-                .accessibilityIdentifier(HomeOverviewID.button("\(chief.id).open"))
             }
+        }
+    }
+
+    private var open: some View {
+        NotionButton("Open", kind: .primary, small: true) { [visit = model.overviewVisit] in
+            guard model.acceptsOverviewAction(visit), !sending else { return }
+            model.pickNeedsYou(chief.id)
+            model.page = .needsYou
+        }
+        .help("Show it whole on Needs you, and answer it there")
+        .accessibilityIdentifier(HomeOverviewID.button("\(chief.id).open"))
+    }
+
+    private func question(_ shown: Review, token: UUID) -> some View {
+        let key = chief.id
+        let registered = model.currentWorkCard(key, token: token)
+        let armed = registered && !sending && model.needsYouArmed(key, card: .chief(chief.card))
+        let whereFrom = [chief.hostName, chief.workspace, chief.project].filter { !$0.isEmpty }.joined(separator: " · ")
+        return HomeNeedFrame(tone: HomeNeedKind(.chief(chief)).tone, symbol: "", problems: problems, chief: true, stackButtons: true) {
+            VStack(alignment: .leading, spacing: M.sublineTop) {
+                Text(verbatim: "From Chief · \(whereFrom)").font(tokens.ui(NotionMetrics.smallFont)).foregroundStyle(Color(tokens.soft))
+                Text(verbatim: chief.title).font(tokens.ui(NotionMetrics.bodyFont, .medium))
+                Text(verbatim: chief.item.body).font(tokens.ui(NotionMetrics.bodyFont)).textSelection(.enabled)
+            }
+            .foregroundStyle(Color(tokens.text))
+            .fixedSize(horizontal: false, vertical: true)
+            .background(HomeSeen(model: model, key: key, token: token, part: .request, registered: registered))
+        } actions: {
+            VStack(alignment: .leading, spacing: M.actionsGap) {
+                ForEach(Array(chief.item.choices.enumerated()), id: \.offset) { index, choice in
+                    NeedsYouChiefOption(number: nil, title: choice.label, look: model.look, isOn: armed,
+                                        id: HomeOverviewID.button("\(key).choice.\(index)")) {
+                        guard armed, review?.id == shown.id, model.acceptsOverviewAction(shown.visit),
+                              model.currentWorkCard(key, token: token) else { return }
+                        work.answer(chief, choiceID: choice.choiceID, homeToken: token)
+                    }
+                }
+                DashboardFlow(spacing: M.actionsGap, lineSpacing: M.actionsGap) {
+                    if sending {
+                        HomeSending()
+                    } else {
+                        NotionButton("Cancel", small: true) {
+                            guard !sending, review?.id == shown.id else { return }
+                            model.forgetNeedsYouShown(key, token: token)
+                            review = nil
+                        }
+                        .accessibilityIdentifier(HomeOverviewID.button("\(key).cancel"))
+                        open
+                    }
+                }
+            }
+            .background(HomeRowPlace(model: model, key: key, token: token, registered: registered))
+            .background(HomeSeen(model: model, key: key, token: token, part: .buttons, registered: registered))
         }
     }
 
@@ -450,8 +539,13 @@ private struct HomeChiefRow: View {
     }
 
     private var problems: [HomeProblem] {
-        guard let error = work.failed[chief.id] else { return [] }
-        return [HomeProblem(text: "The answer was not sent: \(error)", tone: .red)]
+        if let error = work.failed[chief.id] { return [HomeProblem(text: "The answer was not sent: \(error)", tone: .red)] }
+        if let refusal = model.needsYou.refusal, refusal.key == chief.id { return [HomeProblem(text: refusal.text, tone: .orange)] }
+        guard review != nil, !sending else { return [] }
+        if model.needsYou.tooTall.contains(chief.id) {
+            return [HomeProblem(text: "Open Needs you to review all the choices.", tone: nil)]
+        }
+        return model.needsYouWaitNote(chief.id).map { [HomeProblem(text: $0, tone: nil)] } ?? []
     }
 }
 

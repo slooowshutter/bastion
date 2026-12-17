@@ -76,37 +76,11 @@ import SwiftUI
         }
         if edit.needsValue {
             guard BNMcpHeaderKey.validValue(value) else { return "Enter the complete header value on one line." }
-            guard !exposesCredential(in: list) else {
+            guard !list.target.exposesCredential(value, in: [name] + list.keys.map(\.name)) else {
                 return "Use a different public label and header value."
             }
         }
         return nil
-    }
-
-    private func exposesCredential(in list: BNMcpHeaderList) -> Bool {
-        let labels = [name] + list.keys.map(\.name)
-        if labels.contains(value) { return true }
-        func parts(_ text: String) -> (String, String)? {
-            let pair = text.unicodeScalars.split(separator: " ", maxSplits: 1, omittingEmptySubsequences: false)
-            guard pair.count == 2 else { return nil }
-            return (String(pair[0]), String(pair[1].drop(while: { $0 == " " })))
-        }
-        guard let (scheme, key) = parts(BNMcpHeaderKey.foldedName(value)) else { return false }
-        // Only authorization headers allow arbitrary HTTP authentication schemes.
-        switch list.target.headerName.lowercased() {
-        case "authorization", "proxy-authorization":
-            guard !scheme.isEmpty, scheme.allSatisfy({
-                $0.isASCII && ($0.isLetter || $0.isNumber || "!#$%&'*+-.^_`|~".contains($0))
-            }) else { return false }
-        default:
-            guard ["bearer", "basic", "token", "apikey", "api-key", "key"].contains(scheme) else { return false }
-        }
-        return labels.contains { label in
-            let folded = BNMcpHeaderKey.foldedName(label)
-            if folded.utf8.elementsEqual(key.utf8) { return true }
-            guard let (prefix, rest) = parts(folded) else { return false }
-            return prefix == scheme && rest.utf8.elementsEqual(key.utf8)
-        }
     }
 
     func save(_ edit: Form, submit: Submit) {
@@ -180,6 +154,9 @@ import SwiftUI
                     move(key, up: true, visit: visit).disabled(index == 0)
                     move(key, up: false, visit: visit).disabled(index == list.keys.count - 1)
                     Menu {
+                        KeyPriorityLastButton(name: key.name, index: index, count: list.keys.count) {
+                            draft.move(key.keyID, move: .last, visit: visit, submit: submit)
+                        }
                         Button("Rename…") { draft.begin(.rename, keyID: key.keyID, visit: visit) }
                         Button("Replace…") { draft.begin(.replace, keyID: key.keyID, visit: visit) }
                         Button("Remove…", role: .destructive) { draft.begin(.remove, keyID: key.keyID, visit: visit) }

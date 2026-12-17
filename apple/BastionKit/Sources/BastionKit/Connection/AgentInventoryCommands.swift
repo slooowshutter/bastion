@@ -1,9 +1,8 @@
 import Foundation
 
 // Card A1202. The commands of what each agent loads (CONTRACTS-12.md 9.2 and
-// 9.3), as calls of a connection. Each one waits for its result over any
-// reconnect, as `Connection.run` does: reading Claude can take
-// `Limits.inventoryWait`. An error of the host is thrown as `CommandError`.
+// 9.3), as calls of a connection. Reading Claude can take
+// `Limits.inventoryWait`. A switch belongs to one connection only.
 //
 // The callback address of a sign-in holds the code of the login: it goes
 // into `finish_agent_sign_in` and nowhere else (no log, no error text).
@@ -65,42 +64,82 @@ extension AgentInventoryKeys {
         }
     }
 
+    private func matches(_ inventory: BNAgentInventory) -> Bool {
+        inventory.unknownFields.data.isEmpty && inventory.readMs > 0 && inventory.error.isEmpty
+            && inventory.agent.utf8.elementsEqual(agent.utf8)
+            && inventory.account.utf8.elementsEqual(account.utf8)
+            && inventory.workspaceID.utf8.elementsEqual(workspaceID.utf8)
+            && [inventory.servers.count, inventory.plugins.count, inventory.skills.count, inventory.hooks.count]
+                .allSatisfy { $0 <= Limits.inventoryItemsMax }
+    }
+
+    func canSwitch(_ name: String) -> Bool {
+        // A plugin's full name contains colons. Keep that spelling on the wire.
+        let display = name.replacingOccurrences(of: ":", with: " ")
+        return OrganizationAccounts.display(display) == display
+            && [agent, account, organizationID].allSatisfy { !$0.isEmpty }
+            && [agent, account, organizationID, workspaceID].allSatisfy {
+                $0.rangeOfCharacter(from: .controlCharacters.union(.whitespacesAndNewlines)) == nil
+            }
+    }
+
+    /// Validate both the displayed Mac row and the authoritative result. Swift
+    /// treats canonical equivalents as one row, but the engine uses exact bytes.
+    public func containsServer(_ name: String, off: Bool, in inventory: BNAgentInventory) -> Bool {
+        guard canSwitch(name), matches(inventory),
+              inventory.plugins.allSatisfy({ $0.unknownFields.data.isEmpty }),
+              inventory.skills.allSatisfy({ $0.unknownFields.data.isEmpty }),
+              inventory.hooks.allSatisfy({ $0.unknownFields.data.isEmpty }) else { return false }
+        var names = Set<String>()
+        var found = false
+        for row in inventory.servers {
+            guard row.unknownFields.data.isEmpty, !row.name.isEmpty, row.off == (row.status == "off"),
+                  names.insert(row.name.lowercased()).inserted else { return false }
+            if row.name.utf8.elementsEqual(name.utf8) {
+                found = row.off == off && Self.knownStatus(row.status)
+            }
+        }
+        return found
+    }
+
+    private static func knownStatus(_ status: String) -> Bool {
+        ["connected", "needs_auth", "failed", "pending", "disabled", "off", "configured"].contains(status)
+    }
+
     /// The inventory also carries paths, diagnostics and plugin details. None
     /// of them are part of the server list a phone is allowed to display.
     func servers(from inventory: BNAgentInventory) -> [BNAgentServer]? {
-        guard homeServerRequest != nil, inventory.unknownFields.data.isEmpty, inventory.readMs > 0,
-              inventory.error.isEmpty, inventory.agent.utf8.elementsEqual(agent.utf8),
-              inventory.account.utf8.elementsEqual(account.utf8), inventory.workspaceID.isEmpty,
-              [inventory.servers.count, inventory.plugins.count, inventory.skills.count, inventory.hooks.count]
-                .allSatisfy({ $0 <= Limits.inventoryItemsMax }) else { return nil }
+        guard homeServerRequest != nil, matches(inventory) else { return nil }
         var names = Set<String>()
         var result: [BNAgentServer] = []
         for source in inventory.servers {
-            guard source.unknownFields.data.isEmpty, OrganizationAccounts.display(source.name) == source.name,
-                  names.insert(source.name.lowercased()).inserted, source.off == (source.status == "off")
-            else { return nil }
-            var server = BNAgentServer()
-            server.name = source.name
-            switch source.status {
-            case "connected", "needs_auth", "failed", "pending", "disabled", "off", "configured":
-                server.status = source.status
-            default: server.status = "unknown"
-            }
-            server.off = source.off
-            server.inBastion = source.inBastion
-            if server.status == "connected" { server.toolCount = source.toolCount }
-            if ["stdio", "http", "sse", "claudeai-proxy"].contains(source.transport) {
-                server.transport = source.transport
-                server.copyable = source.copyable && (source.transport == "stdio" || source.transport == "http")
-                if source.transport != "stdio", source.urlHost.utf8.count <= Limits.mcpUrlMaxBytes,
-                   OrganizationAccounts.display(source.urlHost) != nil,
-                   source.urlHost.wholeMatch(of: /[A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)*/) != nil {
-                    server.urlHost = source.urlHost
-                }
-            }
+            guard let server = Self.projectedServer(source), names.insert(server.name.lowercased()).inserted else { return nil }
             result.append(server)
         }
         return result
+    }
+
+    /// The switch can only use the same public fields as the row shown for review.
+    static func projectedServer(_ source: BNAgentServer) -> BNAgentServer? {
+        guard source.unknownFields.data.isEmpty, OrganizationAccounts.display(source.name) == source.name,
+              source.off == (source.status == "off")
+        else { return nil }
+        var server = BNAgentServer()
+        server.name = source.name
+        server.status = knownStatus(source.status) ? source.status : "unknown"
+        server.off = source.off
+        server.inBastion = source.inBastion
+        if server.status == "connected" { server.toolCount = source.toolCount }
+        if ["stdio", "http", "sse", "claudeai-proxy"].contains(source.transport) {
+            server.transport = source.transport
+            server.copyable = source.copyable && (source.transport == "stdio" || source.transport == "http")
+            if source.transport != "stdio", source.urlHost.utf8.count <= Limits.mcpUrlMaxBytes,
+               OrganizationAccounts.display(source.urlHost) != nil,
+               source.urlHost.wholeMatch(of: /[A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)*/) != nil {
+                server.urlHost = source.urlHost
+            }
+        }
+        return server
     }
 }
 

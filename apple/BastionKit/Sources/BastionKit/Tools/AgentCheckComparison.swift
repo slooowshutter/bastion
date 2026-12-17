@@ -56,6 +56,7 @@ public struct DashboardCheckMac: Equatable, Identifiable, Sendable {
     public let id: String
     public let name: String
     public let checks: [String: DashboardAgentCheck]
+    public private(set) var workspaceWarnings: [String: String] = [:]
 
     public init(id: String, name: String, checks: [String: DashboardAgentCheck]) {
         self.id = id
@@ -69,6 +70,57 @@ public struct DashboardCheckMac: Equatable, Identifiable, Sendable {
             checks[kind.builtInID] = .read(kind, in: agents, statuses: statuses)
         }
         self.init(id: id, name: name, checks: checks)
+    }
+
+    /// Regenerate from this Mac's current snapshot. A chat's assignment does not
+    /// establish that an agent ran, caused a failure, or needs any particular login.
+    @MainActor public func withWorkspaceWarnings(in work: WorkState) -> Self {
+        var result = Self(id: id, name: name, checks: checks)
+        let missing = AgentKinds.all.filter {
+            !$0.builtInID.isEmpty && checks[$0.builtInID] == .missing
+                && DashboardAgentCheck.read($0, in: work.agents, statuses: [:]) == .unchecked
+        }
+        guard !missing.isEmpty, ChatToolAccess.validID(id), let machine = Self.names([name]).first else { return result }
+        let chats = Dictionary(grouping: work.chats, by: \.chatID)
+        let spaces = Dictionary(grouping: work.workspaces, by: \.workspaceID)
+        let projects = Dictionary(grouping: work.projects, by: \.projectID)
+        for kind in missing {
+            var assigned = Set<String>()
+            var first: (BNWorkspace, BNProject)?
+            var failed: (BNWorkspace, BNProject)?
+            for chat in work.chats where chat.agent == kind.builtInID {
+                guard BastionID.isValid(chat.chatID), chats[chat.chatID]?.count == 1,
+                      BastionID.isValid(chat.workspaceID), let rows = spaces[chat.workspaceID], rows.count == 1,
+                      let space = rows.first, space.state == .ready, !space.hasError, space.archivedMs == 0,
+                      space.moveID.isEmpty, space.movedToHostID.isEmpty, space.movedMs == 0, space.chiefThreadID.isEmpty,
+                      space.createdMs > 0, space.createdMs <= chat.createdMs,
+                      BastionID.isValid(space.projectID), let owners = projects[space.projectID], owners.count == 1,
+                      let project = owners.first, project.kind == .folder || project.kind == .git, !project.chief,
+                      project.createdMs > 0, project.createdMs <= space.createdMs,
+                      work.chief.home?.workspaceID != space.workspaceID, work.chief.home?.projectID != project.projectID else { continue }
+                switch chat.state {
+                case .unspecified, .UNRECOGNIZED: continue
+                default: break
+                }
+                assigned.insert(space.workspaceID)
+                if first == nil { first = (space, project) }
+                if failed == nil, chat.recordedTurnOutcome?.status == .failed, !chat.failureIsSetAside {
+                    failed = (space, project)
+                }
+            }
+            guard let (space, project) = failed ?? first else { continue }
+            let title = Self.display(space.title) ?? Self.display(space.name) ?? "An open workspace"
+            let lead = Self.display(project.name).map { "\($0) › \(title)" } ?? title
+            let subject = assigned.count == 1 ? "\(lead) has" : "\(lead) and \(assigned.count - 1) more have"
+            result.workspaceWarnings[kind.builtInID] = "\(machine) · \(subject) a chat assigned to \(kind.name)."
+        }
+        return result
+    }
+
+    private static func display(_ raw: String) -> String? {
+        guard let name = OrganizationAccounts.display(raw), !name.contains("@"),
+              !ToolCallText.sensitive(raw), !BastionID.isValid(name) else { return nil }
+        return name
     }
 
     @MainActor public static func names(_ labels: [String]) -> [String] {
@@ -141,5 +193,38 @@ public struct DashboardCheckRow: Identifiable, Sendable {
                   left != .unregistered || right != .unregistered else { return nil }
             return Self(id: id, name: kind.name, first: left, second: right)
         }
+    }
+
+    /// A verified difference can coexist with a missing check, such as an unknown version.
+    @MainActor public static func setupSummary(from first: DashboardCheckMac, to second: DashboardCheckMac) -> String? {
+        guard !first.id.isEmpty, !second.id.isEmpty, first.id != second.id else { return nil }
+        let rows = Self.rows(first, second)
+        guard !rows.isEmpty else { return nil }
+        let names = DashboardCheckMac.names([first.name, second.name])
+        var missing = [String]()
+        var extra = [String]()
+        var versions = [String]()
+        var incomplete = [String]()
+        var login: String?
+        for row in rows {
+            if !row.first.complete || !row.second.complete { incomplete.append(row.name) }
+            switch (row.first, row.second) {
+            case (.found, .missing): missing.append(row.name)
+            case (.missing, .found): extra.append(row.name)
+            case let (.found(left, a), .found(right, b)):
+                if let left, let right, left != right { versions.append(row.name) }
+                if a == .loggedIn && b == .loggedOut { login = "Signed out · \(row.name)" }
+                if a == .loggedOut && b == .loggedIn { login = "Signed in · \(row.name)" }
+            default: break
+            }
+        }
+        var lines = [String]()
+        if !missing.isEmpty { lines.append("Missing · " + missing.joined(separator: ", ")) }
+        if !extra.isEmpty { lines.append("Also installed · " + extra.joined(separator: ", ")) }
+        if !versions.isEmpty { lines.append("Version differs · " + versions.joined(separator: ", ")) }
+        if let login { lines.append(login) }
+        if !incomplete.isEmpty { lines.append("Incomplete checks · " + incomplete.joined(separator: ", ")) }
+        if lines.isEmpty { return "The last checks match on \(names[1]) and \(names[0])." }
+        return "Last checks on \(names[1]) compared with \(names[0])\n" + lines.joined(separator: "\n")
     }
 }

@@ -2,14 +2,15 @@
 //! and stored answers must agree before it can have any side effects.
 
 use std::path::Path;
+use std::time::Duration;
 
 use bastion_core::EngineError;
-use bastion_core::limits::FOLDER_ACCESS_WAIT;
+use bastion_core::limits::{FOLDER_ACCESS_WAIT, TEST_NOTE_MAX_BYTES, TEST_REOPEN_FOR};
 use bastion_protocol::ids::is_valid_id;
 use bastion_protocol::pb::{self, AnswerCurrentTest, TestAnswer};
 use rustix::fs::{Mode, OFlags};
 
-use super::{Engine, Review, ReviewError, now_ms, read_open, test_items};
+use super::{Engine, Review, ReviewError, TestAnswerRow, now_ms, read_open, test_items};
 use crate::helpers::{blocking, open_below, open_folder};
 
 fn stale() -> EngineError {
@@ -33,6 +34,29 @@ fn matches_workspace(row: &pb::Workspace, check: &AnswerCurrentTest) -> bool {
 fn matches_item(items: &[pb::TestItem], expected: &pb::TestItem) -> bool {
     let mut same_id = items.iter().filter(|item| item.id == expected.id);
     same_id.next() == Some(expected) && same_id.next().is_none()
+}
+
+fn can_reopen(check: &AnswerCurrentTest, item: &pb::TestItem, now: u64) -> bool {
+    !item.title.is_empty()
+        && item.later_until_ms == 0
+        && item.answered_ms > 0
+        && check.workspace_created_ms <= item.answered_ms
+        && item.answered_ms <= check.progress_updated_ms
+        && check.progress_updated_ms <= now
+        && Duration::from_millis(now - item.answered_ms) < TEST_REOPEN_FOR
+        && match item.answer() {
+            TestAnswer::Works => item.note.is_empty(),
+            TestAnswer::DoesNotWork => item.note.len() <= TEST_NOTE_MAX_BYTES,
+            _ => false,
+        }
+}
+
+// An active DOES_NOT_WORK normally follows only the file timestamp. Deleting
+// that answer also requires the original title and address to still match.
+fn same_review(answers: &[TestAnswerRow], item: &pb::TestItem) -> bool {
+    answers
+        .iter()
+        .any(|row| row.item_id == item.id && row.title == item.title && row.url == item.url)
 }
 
 fn current_review(folder: &Path, id: &str) -> Result<Review, EngineError> {
@@ -71,14 +95,35 @@ impl Engine {
         current
     }
 
-    pub(crate) async fn answer_current_test(&self, mut check: AnswerCurrentTest) -> Result<(), EngineError> {
-        let answer = check.answer.take().ok_or_else(stale)?;
-        let expected = check.expected_item.take().ok_or_else(stale)?;
+    pub(crate) async fn answer_current_test(&self, check: AnswerCurrentTest) -> Result<(), EngineError> {
+        let answer = check.answer.as_ref().ok_or_else(stale)?;
         let given = match answer.answer() {
             given @ (TestAnswer::Works | TestAnswer::Later) if answer.note.is_empty() => given,
             TestAnswer::DoesNotWork => TestAnswer::DoesNotWork,
             _ => return Err(stale()),
         };
+        if check
+            .expected_item
+            .as_ref()
+            .is_none_or(|item| item.answer != TestAnswer::Open as i32)
+        {
+            return Err(stale());
+        }
+        self.change_current_test(check, given).await
+    }
+
+    pub(crate) async fn reopen_current_test(&self, check: AnswerCurrentTest) -> Result<(), EngineError> {
+        let answer = check.answer.as_ref().ok_or_else(stale)?;
+        let expected = check.expected_item.as_ref().ok_or_else(stale)?;
+        if answer.answer != TestAnswer::Open as i32 || !answer.note.is_empty() || !can_reopen(&check, expected, now_ms()) {
+            return Err(stale());
+        }
+        self.change_current_test(check, TestAnswer::Open).await
+    }
+
+    async fn change_current_test(&self, mut check: AnswerCurrentTest, given: TestAnswer) -> Result<(), EngineError> {
+        let answer = check.answer.take().ok_or_else(stale)?;
+        let expected = check.expected_item.take().ok_or_else(stale)?;
         let id = answer.workspace_id.clone();
         if !is_valid_id(&id)
             || !is_valid_id(&check.project_id)
@@ -87,7 +132,6 @@ impl Engine {
             || check.progress_updated_ms == 0
             || expected.id.is_empty()
             || expected.id != answer.item_id
-            || expected.answer != TestAnswer::Open as i32
             || !self.shows_test(&id, &check, &expected)
         {
             return Err(stale());
@@ -115,18 +159,111 @@ impl Engine {
                         {
                             return Ok(None);
                         }
-                        let current = test_items(&review, &store.test_answers(id)?, now_ms());
+                        let answers = store.test_answers(id)?;
+                        let current = test_items(&review, &answers, now_ms());
                         if !matches_item(&current, &expected) {
                             return Ok(None);
                         }
                         let Some(item) = review.items.iter().find(|item| item.id == expected.id) else {
                             return Ok(None);
                         };
+                        if given == TestAnswer::Open && (!same_review(&answers, &expected) || !can_reopen(&check, &expected, now_ms())) {
+                            return Ok(None);
+                        }
                         Self::store_test_answer(store, &answer, given, item).map(Some)
                     })?
                     .ok_or_else(stale)
             })
             .await?;
         self.finish_test_answer(&id, given, &title, &note).await
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn e4533_reopen_window_includes_only_the_first_through_last_millisecond() {
+        let mut check = AnswerCurrentTest {
+            workspace_created_ms: 1,
+            progress_updated_ms: 2,
+            ..Default::default()
+        };
+        let mut item = pb::TestItem {
+            title: "Menu".into(),
+            answer: TestAnswer::Works as i32,
+            answered_ms: 2,
+            ..Default::default()
+        };
+        let expires = item.answered_ms + TEST_REOPEN_FOR.as_millis() as u64;
+        assert!(!can_reopen(&check, &item, item.answered_ms - 1));
+        assert!(can_reopen(&check, &item, item.answered_ms));
+        assert!(can_reopen(&check, &item, expires - 1));
+        assert!(!can_reopen(&check, &item, expires));
+        assert!(!can_reopen(&check, &item, u64::MAX));
+        check.progress_updated_ms = 1;
+        assert!(!can_reopen(&check, &item, 2));
+        check.progress_updated_ms = 2;
+        check.workspace_created_ms = 2;
+        item.answered_ms = 1;
+        assert!(!can_reopen(&check, &item, 2));
+        check.workspace_created_ms = 0;
+        item.answered_ms = 0;
+        assert!(!can_reopen(&check, &item, 2));
+    }
+
+    #[test]
+    fn e4533_only_the_original_review_and_a_valid_final_answer_can_reopen() {
+        let check = AnswerCurrentTest {
+            workspace_created_ms: 1,
+            progress_updated_ms: 2,
+            ..Default::default()
+        };
+        let mut item = pb::TestItem {
+            id: "test".into(),
+            title: "Menu".into(),
+            url: "/menu".into(),
+            answer: TestAnswer::DoesNotWork as i32,
+            answered_ms: 2,
+            note: "No items".into(),
+            ..Default::default()
+        };
+        let mut row = TestAnswerRow {
+            workspace_id: "workspace".into(),
+            item_id: item.id.clone(),
+            title: item.title.clone(),
+            url: item.url.clone(),
+            answer: TestAnswer::DoesNotWork,
+            answered_ms: item.answered_ms,
+            note: item.note.clone(),
+            later_until_ms: 0,
+        };
+        assert!(same_review(std::slice::from_ref(&row), &item));
+        row.title.push('s');
+        assert!(!same_review(std::slice::from_ref(&row), &item));
+        row.title.clone_from(&item.title);
+        row.url.push('/');
+        assert!(!same_review(&[row], &item));
+        assert!(!same_review(&[], &item));
+        assert!(can_reopen(&check, &item, 2));
+        item.later_until_ms = 3;
+        assert!(!can_reopen(&check, &item, 2));
+        item.later_until_ms = 0;
+        item.answer = TestAnswer::Works as i32;
+        assert!(!can_reopen(&check, &item, 2));
+        item.answer = TestAnswer::DoesNotWork as i32;
+        item.note = "x".repeat(TEST_NOTE_MAX_BYTES + 1);
+        assert!(!can_reopen(&check, &item, 2));
+        item.note.clear();
+        for answer in [
+            TestAnswer::Later as i32,
+            TestAnswer::Open as i32,
+            TestAnswer::Unspecified as i32,
+            -1,
+        ] {
+            item.answer = answer;
+            assert!(!can_reopen(&check, &item, 2));
+        }
     }
 }

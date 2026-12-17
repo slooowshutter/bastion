@@ -4,6 +4,18 @@ import SwiftUI
 
 private typealias M = HomeOverviewMetrics
 
+extension HomeOrganization {
+    static func summary(_ items: [HomeProjectSummary]) -> String {
+        let git = items.count { $0.projectKind == .git }
+        let folders = items.count { $0.projectKind == .folder }
+        let count = items.reduce(0) { $0 + $1.rows.count }
+        var words = [git == 1 ? "1 repository" : "\(git) repositories"]
+        if folders > 0 { words.append(folders == 1 ? "1 folder" : "\(folders) folders") }
+        words.append(count == 1 ? "1 active workspace" : "\(count) active workspaces")
+        return words.joined(separator: " · ")
+    }
+}
+
 /// The host has already supplied these assignments. None of the names
 /// establish a sign-in, a live session, or access to a tool.
 struct HomeRepositories<Details: View>: View {
@@ -18,23 +30,13 @@ struct HomeRepositories<Details: View>: View {
     @ViewBuilder let details: (HomeProjectSummary) -> Details
     @Environment(\.notionTokens) private var tokens
 
-    private var summary: String {
-        let git = items.count { $0.projectKind == .git }
-        let folders = items.count { $0.projectKind == .folder }
-        let count = items.reduce(0) { $0 + $1.rows.count }
-        var words = [owner.machine, git == 1 ? "1 repository" : "\(git) repositories"]
-        if folders > 0 { words.append(folders == 1 ? "1 folder" : "\(folders) folders") }
-        words.append(count == 1 ? "1 active workspace" : "\(count) active workspaces")
-        return words.joined(separator: " · ")
-    }
-
     var body: some View {
         VStack(alignment: .leading, spacing: M.rowGap) {
             VStack(alignment: .leading, spacing: M.sideGap) {
                 Text(verbatim: owner.name).font(tokens.ui(NotionMetrics.lineFont, .semibold))
                     .foregroundStyle(Color(tokens.text))
                     .accessibilityAddTraits(.isHeader)
-                Text(verbatim: summary)
+                Text(verbatim: owner.machine + " · " + HomeOrganization.summary(items))
                 if owner.unavailable {
                     NotionStatus("Not connected · Last known projects", tone: .orange)
                 } else if !owner.accounts.isEmpty {

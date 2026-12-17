@@ -2,7 +2,7 @@ import BastionKit
 import SwiftUI
 
 struct DashboardUsageWait: View {
-    let usage: DashboardUsage
+    @ObservedObject var usage: DashboardUsage
     let waiting: DashboardUsage.Waiting
     let look: DashboardLook
     @Environment(\.locale) private var locale
@@ -62,11 +62,11 @@ private struct WaitRow: View {
         DashboardUsageSwitch(
             target: target, look: look, title: chat.title,
             switchLabel: "Automatically restart \(chat.title) in \(chat.workspace) on \(target.machine) after a limit",
-            identifier: "usage-wait-switch-\(chat.id)", enabled: chat.canChange && move.pending == nil,
+            identifier: "usage-wait-switch-\(chat.id)", enabled: chat.canChangeRestart && move.pending == nil,
             resolve: { usage.wait(id: chat.id, order: order) },
             notice: { chat.restartNotice(now: usage.usage()?.now() ?? usage.data.now,
                                          timeZone: usage.data.timeZone, locale: locale) },
-            action: restart
+            restartHeld: chat.resetTooFar, action: restart
         ) {
             Text(verbatim: [chat.workspace, chat.agent, chat.account].filter { !$0.isEmpty }.joined(separator: " · "))
             Text(verbatim: chat.detail(now: usage.data.now, timeZone: usage.data.timeZone, locale: locale))

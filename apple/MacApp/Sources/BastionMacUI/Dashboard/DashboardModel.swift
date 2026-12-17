@@ -46,6 +46,18 @@ struct DashboardEvent: Equatable, Identifiable {
 final class DashboardModel: ObservableObject {
     /// Where the page in front is kept.
     static let pageKey = "bastion.dashboard.page"
+    static let workspaceModeKey = "bastion.dashboard.workspaceMode"
+
+    /// Only the Workspaces shortcut uses this preference. Home still opens on Overview.
+    var workspaceMode: HomeWorkspaceMode {
+        get {
+            defaults.string(forKey: Self.workspaceModeKey) == HomeWorkspaceMode.table.rawValue ? .table : .board
+        }
+        set {
+            guard newValue == .board || newValue == .table else { return }
+            defaults.set(newValue.rawValue, forKey: Self.workspaceModeKey)
+        }
+    }
 
     let style: StyleModel
     private let defaults: UserDefaults

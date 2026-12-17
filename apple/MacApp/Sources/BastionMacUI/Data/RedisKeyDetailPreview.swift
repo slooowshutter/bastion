@@ -21,20 +21,31 @@ struct RedisStringPreview {
         return value.utf8.elementsEqual(bytes) ? value : nil
     }
 
-    /// Keep a full reply out of a single Text layout. A section boundary
-    /// inside a multibyte scalar belongs to the following section.
     static func section(_ value: String, at index: Int) -> String {
+        String(value[sectionRange(value, at: index)])
+    }
+
+    /// A section boundary inside a displayed character belongs to the
+    /// following section. Keep a match that crosses the boundary together.
+    static func sectionRange(
+        _ value: String, at index: Int, revealing hit: Range<String.Index>? = nil
+    ) -> Range<String.Index> {
         let bytes = value.utf8
-        func boundary(_ position: Int) -> String.Index {
-            let offset = position * Limits.dataCellMaxBytes
+        func boundary(_ offset: Int) -> String.Index {
             var end = bytes.index(bytes.startIndex, offsetBy: offset, limitedBy: bytes.endIndex) ?? bytes.endIndex
-            while end < bytes.endIndex && bytes[end] & 0xC0 == 0x80 {
+            while end > bytes.startIndex && String.Index(end, within: value) == nil {
                 bytes.formIndex(before: &end)
             }
             return end
         }
-        guard index >= 0, index <= bytes.count / Limits.dataCellMaxBytes else { return "" }
-        return String(decoding: bytes[boundary(index)..<boundary(index + 1)], as: UTF8.self)
+        let size = Limits.dataCellMaxBytes
+        guard index >= 0, index <= bytes.count / size else { return bytes.endIndex..<bytes.endIndex }
+        let end = boundary((index + 1) * size)
+        if let hit, hit.upperBound > end {
+            let next = boundary(bytes.distance(from: bytes.startIndex, to: hit.lowerBound) + size)
+            return hit.lowerBound..<max(next, value.index(after: hit.lowerBound))
+        }
+        return boundary(index * size)..<end
     }
 
     var size: String {

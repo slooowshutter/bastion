@@ -94,7 +94,7 @@ struct PhoneAgentCallsSheet: View {
                         ScrollView {
                             LazyVStack(alignment: .leading, spacing: H.gap) {
                                 ForEach(Array(shown.enumerated()), id: \.element.id) { index, call in
-                                    row(call, index: index).id(call.id)
+                                    row(call, index: index, in: shown).id(call.id)
                                 }
                             }
                         }
@@ -167,7 +167,7 @@ struct PhoneAgentCallsSheet: View {
         .accessibilityIdentifier("calls.filter.\(title)")
     }
 
-    private func row(_ call: PhoneAgentCalls.Call, index: Int) -> some View {
+    private func row(_ call: PhoneAgentCalls.Call, index: Int, in shown: [PhoneAgentCalls.Call]) -> some View {
         let open = call.id == expanded
         let title = call.title
         let when = call.when == 0 ? "" : Date(timeIntervalSince1970: Double(call.when) / 1000)
@@ -198,6 +198,25 @@ struct PhoneAgentCallsSheet: View {
             .accessibilityValue(open ? "Expanded" : "Collapsed")
             .accessibilityIdentifier("calls.row.\(index)")
             if open {
+                if let expanded, let timing = LoadedToolCall.measuredTiming(of: expanded, in: shown) {
+                    let position = "Measured step \(timing.position) of \(timing.count)"
+                    let start = "Start +\(timing.offset) from the first measured step"
+                    let took = "Took \(timing.duration)"
+                    let share = "\(timing.share) of measured tool time in this list"
+                    VStack(alignment: .leading, spacing: PhoneTheme.Workspaces.rowLineGap) {
+                        Text(verbatim: position).fontWeight(.semibold)
+                        Text(verbatim: start)
+                        Text(verbatim: took)
+                        Text(verbatim: share)
+                    }
+                    .phoneFont(H.detailSize)
+                    .monospacedDigit()
+                    .fixedSize(horizontal: false, vertical: true)
+                    .accessibilityElement(children: .ignore)
+                    .accessibilityLabel(Text(verbatim: position))
+                    .accessibilityValue(Text(verbatim: "\(start). \(took). \(share)."))
+                    .accessibilityIdentifier("calls.timing")
+                }
                 if let steps = call.helperSummary {
                     field(steps.title, text: steps.text, id: "calls.helper")
                 }

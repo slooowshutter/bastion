@@ -185,6 +185,23 @@ public actor PortForwarder {
         return try await task.value
     }
 
+    /// A preview must never reuse a different pairing's listener, even
+    /// when a workspace moved and kept both its ID and its port.
+    public func openVerified(_ target: ForwardTarget) async throws -> ForwardInfo? {
+        let key = Key(workspaceID: target.workspaceID, port: target.port)
+        func matches(_ other: ForwardTarget) -> Bool {
+            target == other && target.socketURL.absoluteString.utf8.elementsEqual(other.socketURL.absoluteString.utf8)
+                && target.deviceID.utf8.elementsEqual(other.deviceID.utf8)
+                && target.token.utf8.elementsEqual(other.token.utf8)
+                && target.workspaceID.utf8.elementsEqual(other.workspaceID.utf8)
+        }
+        if let prior = openForwards[key], !matches(prior.target) { return nil }
+        if openings.values.contains(where: { $0.key == key && !$0.closed && !matches($0.target) }) { return nil }
+        let info = try await open(target)
+        guard let current = openForwards[key], current.info == info, matches(current.target) else { return nil }
+        return info
+    }
+
     /// The work of one `open`: a listener on the wanted port, or on the
     /// next free one. The forward is kept only when no `close` came for it
     /// in the meantime; else its listener closes, and this throws

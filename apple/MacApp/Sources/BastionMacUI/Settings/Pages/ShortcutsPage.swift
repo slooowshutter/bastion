@@ -47,7 +47,7 @@ struct Shortcut: Hashable, Sendable {
     var menuTitle: String?
 
     var row: SettingsPage.Row {
-        SettingsPage.Row(id: "shortcuts.\(title)", label: title, keywords: ([menuTitle ?? ""] + keys).joined(separator: " "))
+        SettingsPage.Row(id: "shortcuts.\(title)", label: title, keywords: ([menuTitle ?? ""] + keys).joined(separator: " "), keys: keys)
     }
 
     /// What the page lists, in its order: an item of the menus by its title there, in the page's words (the

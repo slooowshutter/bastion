@@ -97,7 +97,7 @@ extension PhoneRoot {
         }
         return ChiefTabHost(
             recordID: host.id, machine: machine(of: host.record), phase: shown,
-            threads: open ? host.work.chiefThreads.map { chiefThreadRow($0, in: host.work, facts: facts, now: now) } : [],
+            threads: open ? host.work.chiefThreads.map { chiefThreadRow($0, in: host.work, facts: facts, now: now, on: host) } : [],
             hostRow: hostRow(of: host), catchingUp: host.catchingUp && host.row == nil)
     }
 
@@ -112,8 +112,10 @@ extension PhoneRoot {
     /// ("Waits for your answer"); its drafts and the plans that wait for
     /// his yes; a message that it holds; a plan that runs, with its tasks
     /// done; else the word of its dot.
-    static func chiefThreadRow(_ chat: BNChat, in work: WorkState, facts: [String: PhoneChatFacts], now: Date) -> ChiefThreadRow {
-        let dot = dot(of: chat, facts: facts)
+    static func chiefThreadRow(
+        _ chat: BNChat, in work: WorkState, facts: [String: PhoneChatFacts], now: Date, on host: PhoneHost? = nil
+    ) -> ChiefThreadRow {
+        let dot = dot(of: chat, facts: facts, on: host)
         let chief = work.chief
         let plans = chief.plans(ofThread: chat.chatID)
         let drafts = chief.drafts(ofThread: chat.chatID).count

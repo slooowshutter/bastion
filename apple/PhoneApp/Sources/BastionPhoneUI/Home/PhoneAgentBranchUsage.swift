@@ -83,11 +83,18 @@ import SwiftUI
     }
 
     func request(in zone: TimeZone) -> Request? {
+        request(in: zone, through: nil)
+    }
+
+    /// All branches sharing a usage query must end at the same instant on this Mac.
+    func request(in zone: TimeZone, through instant: Date?) -> Request? {
         var calendar = Calendar(identifier: .iso8601)
         calendar.timeZone = zone
-        guard let current = live(),
+        guard let current = live() else { return nil }
+        let end = instant ?? current.now
+        guard end <= current.now, calendar.isDate(end, inSameDayAs: current.now),
               let query = AgentBranchReport.Request(root: current.root, chats: current.chats, workspace: current.workspace,
-                                                     now: current.now, calendar: calendar) else { return nil }
+                                                     now: end, calendar: calendar) else { return nil }
         return Request(machine: turns.machine, agent: turns.agent, members: members, calendar: calendar, query: query)
     }
 
@@ -188,10 +195,17 @@ struct PhoneAgentBranchUsage: View {
         let ids = Set(report.request.chatIDs)
         line("This agent", report.summary(for: root, includingChildren: false), id: "agent")
         if ids.count > 1 {
+            let children = family.members.filter { $0.chat.id != root && ids.contains($0.chat.id) }
+            let parents = Set(children.map(\.chat.parentID))
             line("This agent and all sub-agents", report.summary(for: root, includingChildren: true), id: "branch")
-            ForEach(family.members.filter { $0.chat.id != root && ids.contains($0.chat.id) }) { member in
-                line("Sub-agent · " + member.chat.title, report.summary(for: member.chat.id, includingChildren: false),
-                     id: "member." + member.chat.id)
+            ForEach(children) { member in
+                let chat = member.chat
+                line("Sub-agent · " + chat.title, report.summary(for: chat.id, includingChildren: false),
+                     id: "member." + chat.id)
+                if parents.contains(chat.id) {
+                    line(chat.title + " and all sub-agents", report.summary(for: chat.id, includingChildren: true),
+                         id: "member." + chat.id + ".branch")
+                }
             }
         }
         Text("Recorded through this check. Agent time can overlap.")

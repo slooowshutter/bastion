@@ -40,8 +40,21 @@ struct WorkspaceFeed: Equatable {
         var turn: WorkspaceTurnReport.Record?
         var commit = false
 
+        // A row's display words and identifier are never evidence of what happened.
+        enum Fact: Equatable {
+            case chatStart, answeredTest, ambiguous
+            case observed(BNWorkspaceActivityKind)
+            case commit(index: Int, sha: String)
+        }
+        var fact: Fact?
+
+        var observed: Bool {
+            if case .observed = fact { return true }
+            return false
+        }
+
         var date: Date? {
-            guard commit || ms >= DashboardState.knownFrom else { return nil }
+            guard commit || observed || ms >= DashboardState.knownFrom else { return nil }
             return Date(timeIntervalSince1970: Double(ms) / 1000)
         }
     }
@@ -103,7 +116,10 @@ struct WorkspaceFeed: Equatable {
     let progress: BNWorkspaceProgress?
     let createdMs: UInt64
     let branch: BranchHistory.Request?
+    let recentRequest: RecentWorkspaceActivity.Request?
     var stage: String { progress.map(WorkspaceStages.line) ?? "" }
+    // A replacement session can leave every visible word in the Feed unchanged.
+    var chatTargets: [String: DashboardAgentTarget] = [:]
     var waiting: [Event] = []
     var history: [Event] = []
 
@@ -116,6 +132,7 @@ struct WorkspaceFeed: Equatable {
         name = WorkspaceHeader.title(space)
         let project = host.work.projects.first { $0.projectID == space.projectID }
         branch = project.flatMap { BranchHistory.Request(workspace: space, project: $0) }
+        recentRequest = project.flatMap { RecentWorkspaceActivity.Request(workspace: space, project: $0) }
         context = [project?.name ?? "", host.chip.name, space.branch].filter { !$0.isEmpty }.joined(separator: " · ")
         progress = WorkspaceStages.progress(ofWorkspace: workspaceID, in: host.work)
         createdMs = space.createdMs
@@ -123,6 +140,7 @@ struct WorkspaceFeed: Equatable {
 
         let targets = Dictionary(agents.filter { $0.hostID == host.chip.id && $0.workspaceID == workspaceID }
             .map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
+        let chatCounts = Dictionary(host.work.chats.map { ($0.chatID, 1) }, uniquingKeysWith: +)
         for chat in host.work.chats where chat.workspaceID == workspaceID {
             let agent = targets[chat.chatID]
             let title = chat.title.isEmpty ? "New chat" : chat.title
@@ -130,7 +148,8 @@ struct WorkspaceFeed: Equatable {
             let start = ["Chat started", kind, chat.activeMs > chat.createdMs ? "" : agent?.status.word ?? ""]
             history.append(Event(id: "start/" + chat.chatID, ms: chat.createdMs, filter: .agents,
                                  symbol: "bubble.left", title: title, detail: start.filter { !$0.isEmpty }.joined(separator: " · "),
-                                 agent: agent, chatID: chat.chatID))
+                                 agent: agent, chatID: chat.chatID,
+                                 fact: !chat.chatID.isEmpty && chatCounts[chat.chatID] == 1 ? .chatStart : .ambiguous))
             if let agent, agent.status.needsOwner {
                 waiting.append(Event(id: "wait/" + chat.chatID, ms: agent.waitsSinceMs ?? 0, filter: .agents,
                                      symbol: "hand.raised", title: title, detail: agent.status.word, agent: agent, chatID: chat.chatID, pending: true))
@@ -143,13 +162,12 @@ struct WorkspaceFeed: Equatable {
         }
 
         if let progress {
-            var changes: [String] = []
-            if progress.hasLinesAdded { changes.append("+\(progress.linesAdded)") }
-            if progress.hasLinesRemoved { changes.append("−\(progress.linesRemoved)") }
+            let changes = lineChanges
             if !changes.isEmpty || !stage.isEmpty {
                 history.append(Event(id: "progress", ms: progress.updatedMs, filter: .code, symbol: "chevron.left.forwardslash.chevron.right",
-                                     title: "Latest workspace update", detail: changes.joined(separator: "  ")))
+                                     title: "Latest workspace update", detail: changes))
             }
+            let testCounts = Dictionary(progress.tests.map { ($0.id, 1) }, uniquingKeysWith: +)
             for (index, test) in progress.tests.enumerated() {
                 let title = test.title.isEmpty ? "Workspace test" : test.title
                 var event = Event(id: "test/\(index)/\(test.id)", ms: test.answeredMs, filter: .checks, symbol: "checklist", title: title)
@@ -164,11 +182,20 @@ struct WorkspaceFeed: Equatable {
                     case .later: event.detail = "Later"
                     default: continue
                     }
+                    event.fact = !test.id.isEmpty && testCounts[test.id] == 1 ? .answeredTest : .ambiguous
                     history.append(event)
                 }
             }
         }
         history.sort { $0.ms == $1.ms ? $0.id < $1.id : $0.ms > $1.ms }
+    }
+
+    var lineChanges: String {
+        guard let progress else { return "" }
+        var changes: [String] = []
+        if progress.hasLinesAdded { changes.append("+\(progress.linesAdded)") }
+        if progress.hasLinesRemoved { changes.append("−\(progress.linesRemoved)") }
+        return changes.joined(separator: "  ")
     }
 
     func count(_ filter: Filter) -> Int {
@@ -197,7 +224,11 @@ struct WorkspaceFeed: Equatable {
     }
 
     func laneDays(calendar: Calendar = .current) -> [Day] {
-        let events = (history + waiting).sorted { $0.ms == $1.ms ? $0.id < $1.id : $0.ms > $1.ms }
+        let events = (history + waiting).sorted {
+            if $0.ms != $1.ms { return $0.ms > $1.ms }
+            if $0.observed || $1.observed { return !$0.observed }
+            return $0.id < $1.id
+        }
         return Self.days(events, calendar: calendar)
     }
 

@@ -300,35 +300,28 @@ public struct McpServersModel: Equatable, Sendable {
 
     public init() {}
 
+    /// A group can show the host's state without exposing the server's details or error.
+    static func stateText(for server: BNMcpServer) -> String? {
+        switch server.state {
+        case .ready: "Ready · \(server.toolCount) tools"
+        case .connecting: "Connecting…"
+        case .needsLogin: "Log in to use this server."
+        case .failed: "Failed"
+        case .off: "Off"
+        default: nil
+        }
+    }
+
     /// The rows of the list, in the order of `servers`.
     public var rows: [McpServerRow] {
         servers.map { server in
-            let dot: ToolsDot
-            let state: String
-            switch server.state {
-            case .ready:
-                dot = .ok
-                state = "Ready · \(server.toolCount) tools"
-            case .connecting:
-                dot = .warn
-                state = "Connecting…"
-            case .needsLogin:
-                dot = .warn
-                state = "Log in to use this server."
-            case .failed:
-                dot = .del
-                state = "Failed"
-            default:
-                dot = .faint
-                state = "Off"
-            }
             let isHTTP = server.transport == .http
             return McpServerRow(
                 serverID: server.serverID,
                 name: server.name,
                 detail: isHTTP ? Self.origin(of: server.url) : (server.command.first ?? ""),
-                dot: dot,
-                stateText: state,
+                dot: ToolsDot.of(server.state),
+                stateText: Self.stateText(for: server) ?? "Off",
                 error: server.error,
                 canLogIn: isHTTP && server.auth == .oauth
             )

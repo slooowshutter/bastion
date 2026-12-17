@@ -185,7 +185,7 @@ final class PaletteCardView: NSView, DockRootOverlay {
     /// The foot with the modes: on the first step with nothing typed.
     private var hasFoot: Bool { step.isRoot && text.isEmpty }
     private var hasSearchGlyph: Bool {
-        if case .input = step { return false }
+        if step.isInput { return false }
         return !(step.isRoot && text.hasPrefix(">"))
     }
 
@@ -194,6 +194,7 @@ final class PaletteCardView: NSView, DockRootOverlay {
         case .root: return nil
         case .pick(let pick): return pick.title
         case .input(let row): return "\(PaletteController.settingsCategory): \(row.label)"
+        case .previewPath: return "Project: Preview path"
         }
     }
 
@@ -202,6 +203,7 @@ final class PaletteCardView: NSView, DockRootOverlay {
         case .root: return "Find a file by name. > for commands, ? for help"
         case .pick(let pick): return pick.placeholder
         case .input: return "#7AA2F7 or #7AF, or nothing for the theme's own"
+        case .previewPath: return "/"
         }
     }
 
@@ -233,6 +235,8 @@ final class PaletteCardView: NSView, DockRootOverlay {
         field.setAccessibilityLabel(fieldLabel)
         if case .pick(let pick) = step, pick.previews {
             field.setAccessibilityHelp(pick.placeholder)
+        } else if case .previewPath = step {
+            field.setAccessibilityHelp(controller?.note)
         } else {
             field.setAccessibilityHelp(nil)
         }
@@ -657,7 +661,7 @@ final class PaletteListView: NSView {
 
     /// The room of the return glyph before a note of a step that asks for a value.
     private var noteGlyphRoom: CGFloat {
-        if case .input = controller?.step { return Theme.Bar.returnGlyph + Theme.Bar.rowGap }
+        if controller?.step.isInput == true { return Theme.Bar.returnGlyph + Theme.Bar.rowGap }
         return 0
     }
 

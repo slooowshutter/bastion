@@ -10,7 +10,7 @@ import SwiftUI
 // ("…"). Under them, "Add a phone" and "Add a machine…". A click on a card
 // shows that Mac in depth below: its facts, and its workspaces, a click on
 // one opening it. Load history is read separately, only on request.
-// The web's server, setup trail and allow list have no part in the app yet.
+// Device approvals belong to this Mac, grouped by the requesting host record.
 
 extension DashboardPage {
     static let machines = DashboardPage(id: .machines, title: "Machines") { model in AnyView(DashboardMachinesPage(model: model)) }
@@ -74,7 +74,7 @@ struct DashboardMachinesPage: View {
     var body: some View {
         Group {
             if let source = DashboardMachinesSource.of(model) {
-                DashboardMachinesBody(model: model, source: source).id(ObjectIdentifier(source))
+                DashboardMachinesBody(model: model, source: source, load: source.load).id(ObjectIdentifier(source))
             } else {
                 // Card A974: no app yet, and not the fixture: nothing made up.
                 DashboardNotConnected(look: model.look)
@@ -107,8 +107,14 @@ enum DashboardMachinesActions {
 private struct DashboardMachinesBody: View {
     @ObservedObject var model: DashboardModel
     @ObservedObject var source: DashboardMachinesSource
+    @ObservedObject var load: DashboardMachineLoad
     /// The Mac shown in depth; nil: the first.
     @State private var chosen: String?
+
+    private func selectMachine(_ id: String) {
+        source.load.show(id, from: source)
+        chosen = id
+    }
 
     var body: some View {
         let look = model.look
@@ -118,6 +124,11 @@ private struct DashboardMachinesBody: View {
         // Card A974: read on appearing and on the minute's tick (below), never at each draw.
         let room = machines.contains(where: \.isLocal) ? source.cachedRoom : nil
         let shown = machines.first { $0.id == chosen } ?? DashboardMachinesActions.firstShown(machines)
+        let power = shown.flatMap { load.powerReport(for: $0.id) }
+        let preference = source.app.map { WorkspaceMachineDefault($0) }
+        let preferred = DashboardWorkspaceChoice.preferredID(preference, in: source)
+        let choice = shown.flatMap { DashboardWorkspaceChoice($0.id, preference: preference, source: source) }
+        let phones = DashboardMachinePhones(in: source, preference: preference)
         GeometryReader { proxy in
             let inner = min(proxy.size.width, DashboardMetrics.column) - 2 * DashboardMetrics.columnInset
             ScrollView(.vertical) {
@@ -125,24 +136,35 @@ private struct DashboardMachinesBody: View {
                     if machines.isEmpty {
                         DashboardMachinesNone(look: look, source: source)
                     } else {
-                        DashboardMachinesGrid(machines: machines, room: room, chosen: shown?.id, columns: Self.columns(inner), width: inner, look: look, source: source) {
-                            source.load.show($0, from: source)
-                            chosen = $0
+                        if model.layout() == .notion, let summary = phones.summary(machines, preferred: preferred) {
+                            Text(verbatim: summary)
+                                .font(look.ui(DashboardMetrics.bodyFont)).foregroundStyle(look.ink)
+                                .fixedSize(horizontal: false, vertical: true)
+                                .accessibilityIdentifier("dashboard.machines.summary")
+                                .padding(.bottom, DashboardMetrics.gap)
                         }
+                        DashboardMachinesGrid(machines: machines, room: room, chosen: shown?.id, power: power, preferred: preferred,
+                                              columns: Self.columns(inner), width: inner, look: look, source: source, choose: selectMachine)
                         DashboardMachinesActionsLine(look: look, source: source)
                             .padding(.top, 12)
+                        if !phones.rows.isEmpty {
+                            DashboardPhoneBridges(phones: phones, source: source, visit: source.phoneVisit,
+                                                  choice: choice, look: look, select: selectMachine)
+                                .id(source.phoneVisit)
+                                .padding(.top, DashboardMetrics.gap)
+                        }
                         if let shown {
                             let activity = DashboardMachineActivity(shown.id, model: model, source: source) { chosen }
                             Group {
                                 if inner >= DashboardMachinesMetrics.depthRowFrom {
                                     HStack(alignment: .top, spacing: DashboardMetrics.gap) {
                                         DashboardMachinesWork(machine: shown, look: look, model: model, source: source, activity: activity)
-                                        DashboardMachinesFacts(machine: shown, room: shown.isLocal ? room : nil, look: look, source: source)
+                                        DashboardMachinesFacts(machine: shown, room: shown.isLocal ? room : nil, look: look, source: source, choice: choice)
                                             .frame(width: DashboardMachinesMetrics.factsWidth)
                                     }
                                 } else {
                                     VStack(alignment: .leading, spacing: DashboardMetrics.gap) {
-                                        DashboardMachinesFacts(machine: shown, room: shown.isLocal ? room : nil, look: look, source: source)
+                                        DashboardMachinesFacts(machine: shown, room: shown.isLocal ? room : nil, look: look, source: source, choice: choice)
                                         DashboardMachinesWork(machine: shown, look: look, model: model, source: source, activity: activity)
                                     }
                                 }
@@ -150,6 +172,11 @@ private struct DashboardMachinesBody: View {
                             .padding(.top, 20)
                             DashboardMachineLoadPanel(machine: shown, look: look, load: source.load)
                                 .padding(.top, DashboardMetrics.gap)
+                            if !shown.isLocal, let choice, let app = source.app {
+                                DashboardMachineAllowed(choice: choice, source: source, feed: ApprovalsFeed.of(app), look: look)
+                                    .id(choice.visit)
+                                    .padding(.top, DashboardMetrics.gap)
+                            }
                         }
                         if !source.sleepRows.isEmpty {
                             Text("Keep awake prevents idle sleep during chat turns and terminal commands. The display can still turn off and lock.")
@@ -177,7 +204,7 @@ private struct DashboardMachinesBody: View {
         .onAppear {
             source.watch(true)
             source.readRoom()
-            source.load.show(shown?.id, from: source)
+            load.show(shown?.id, from: source)
         }
         .onChange(of: shown?.id) { _, id in source.load.show(id, from: source) }
         // This Mac's room, again with the page's minute.
@@ -252,6 +279,8 @@ private struct DashboardMachinesGrid: View {
     let machines: [DashboardMachine]
     let room: DashboardMachinesRoom?
     let chosen: String?
+    let power: MachineFacts?
+    let preferred: String?
     let columns: Int
     /// The width of the grid: a narrow card keeps the room of its words, as the web's.
     let width: CGFloat
@@ -283,6 +312,8 @@ private struct DashboardMachinesGrid: View {
                         case .machine(let machine):
                             DashboardMachineCard(
                                 machine: machine, room: machine.isLocal ? room : nil, selected: machine.id == chosen,
+                                power: chosen?.utf8.elementsEqual(machine.id.utf8) == true ? power : nil,
+                                preferred: preferred?.utf8.elementsEqual(machine.id.utf8) == true,
                                 marks: (width - CGFloat(columns - 1) * DashboardMetrics.gap) / CGFloat(columns) < DashboardMachinesMetrics.narrowCard ? 3 : DashboardMachinesMetrics.marks,
                                 look: look, source: source
                             ) {
@@ -386,6 +417,8 @@ private struct DashboardMachineCard: View {
     let machine: DashboardMachine
     let room: DashboardMachinesRoom?
     let selected: Bool
+    let power: MachineFacts?
+    let preferred: Bool
     /// The marks it has room for.
     let marks: Int
     let look: DashboardLook
@@ -417,7 +450,18 @@ private struct DashboardMachineCard: View {
                 .accessibilityLabel(machine.timedLink)
             }
             VStack(alignment: .leading, spacing: DashboardMachinesMetrics.contentGap) {
-                DashboardMachinesState(state: machine.state, look: look, quiet: look.soft)
+                HStack {
+                    DashboardMachinesState(state: machine.state, look: look, quiet: look.soft)
+                    if preferred {
+                        Spacer(minLength: 0)
+                        Text("New workspaces")
+                            .font(look.ui(DashboardMetrics.badgeFont, .medium))
+                            .foregroundStyle(look.accent)
+                            .fixedSize(horizontal: false, vertical: true)
+                            .accessibilityLabel("New workspaces")
+                            .accessibilityIdentifier("dashboard.machines.newWorkspaces.\(machine.id)")
+                    }
+                }
                 HStack(spacing: 12) {
                     VStack(alignment: .leading, spacing: 0) {
                         Text(DashboardMachinesWords.atWork(machine)).font(look.ui(DashboardMetrics.bodyFont)).foregroundStyle(look.ink)
@@ -437,6 +481,18 @@ private struct DashboardMachineCard: View {
                     DashboardReportedDisk(row: row, look: look, summary: true)
                 } else {
                     DashboardMachinesRoomView(room: room, look: look)
+                }
+                if let power {
+                    let source = power.onBattery == nil ? "Power source unknown" : nil
+                    let measured = power.measured.formatted(date: .abbreviated, time: .shortened)
+                    let line = [source, power.power, "Measured \(measured)"].compactMap { $0 }.joined(separator: " · ")
+                    Text(verbatim: line)
+                        .font(look.ui(DashboardMetrics.smallFont)).monospacedDigit()
+                        .foregroundStyle(power.onBattery == true ? look.amber : look.soft)
+                        .fixedSize(horizontal: false, vertical: true)
+                        .accessibilityElement(children: .ignore)
+                        .accessibilityLabel(Text(verbatim: "\(machine.name), \(line)"))
+                        .accessibilityIdentifier("dashboard.machines.power.\(machine.id)")
                 }
                 if selected { DashboardMachineMeters(machine: machine, look: look, load: source.load) }
             }
@@ -627,12 +683,68 @@ private struct DashboardMachinesNone: View {
 
 // MARK: - The Mac in depth
 
+/// The details panel already tracks the selected machine across page visits and
+/// reconnects. Reuse its ticket without starting a load or details request.
+@MainActor
+struct DashboardWorkspaceChoice {
+    private let preference: WorkspaceMachineDefault
+    private let machine: WorkspaceMachineDefault.Machine
+    private let placement: UUID
+    let visit: UUID
+    var label: String { machine.choice.label }
+    var isPreferred: Bool { machine == preference.selected }
+    var canClear: Bool { preference.saved != nil }
+
+    static func verified(_ machine: WorkspaceMachineDefault.Machine, in source: DashboardMachinesSource) -> Bool {
+        let target = machine.target
+        guard let app = source.app, let host = source.verifiedHost(target.record.id),
+              host.connection === target.connection, host.record == target.record,
+              host.welcomeHostID.utf8.elementsEqual(target.welcome.utf8),
+              host.state.epoch == machine.epoch, app.dashboardGeneration(target.record.id) == machine.generation
+        else { return false }
+        return app.hosts.values.count(where: { $0.welcomeHostID == target.welcome }) == 1
+    }
+
+    static func preferredID(_ preference: WorkspaceMachineDefault?, in source: DashboardMachinesSource) -> String? {
+        guard let machine = preference?.selected, verified(machine, in: source) else { return nil }
+        return machine.target.record.id
+    }
+
+    init?(_ id: String, preference: WorkspaceMachineDefault?, source: DashboardMachinesSource) {
+        guard let preference, let machine = preference.machine(for: id), Self.verified(machine, in: source),
+              source.load.state(for: id) != .unavailable,
+              let board = source.owner?.owner?.dashboard, board.model === source.owner else { return nil }
+        self.preference = preference
+        self.machine = machine
+        placement = board.placement
+        visit = source.load.visit
+    }
+
+    var record: HostRecord { machine.target.record }
+
+    func currentApp(in source: DashboardMachinesSource) -> AppModel? {
+        guard let app = source.app, let model = source.owner, !model.needsYou.windowHidden,
+              let board = model.owner?.dashboard, board.model === model, board.placement == placement,
+              board.canOpenWindow, board.allowsPresentationAction, board.presentationWindow != nil,
+              !board.view.isHiddenOrHasHiddenAncestor, source.load.visit == visit,
+              source.load.state(for: record.id) != .unavailable,
+              Self.verified(machine, in: source), LiveMachineTarget.resolve(record.id, in: app) == machine.target else { return nil }
+        return app
+    }
+
+    func apply(in source: DashboardMachinesSource, automatic: Bool) -> Bool {
+        guard automatic ? canClear : !isPreferred, let app = currentApp(in: source) else { return false }
+        return preference.choose(automatic ? "" : machine.choice.value, in: app)
+    }
+}
+
 /// Its facts (the web's `machines-facts`): only what the app knows, and the chip menu.
 private struct DashboardMachinesFacts: View {
     let machine: DashboardMachine
     let room: DashboardMachinesRoom?
     let look: DashboardLook
     let source: DashboardMachinesSource
+    let choice: DashboardWorkspaceChoice?
 
     var body: some View {
         VStack(alignment: .leading, spacing: DashboardMachinesMetrics.cardGap) {
@@ -679,6 +791,34 @@ private struct DashboardMachinesFacts: View {
                         .help("The sample cannot open terminals.")
                 }
                 Spacer(minLength: 0)
+            }
+            if let choice {
+                VStack(alignment: .leading, spacing: 6) {
+                    Text("New workspaces").font(look.ui(DashboardMetrics.bodyFont, .medium)).foregroundStyle(look.strong)
+                    HStack {
+                        if choice.isPreferred {
+                            Text("Run here").font(look.ui(DashboardMetrics.bodyFont)).foregroundStyle(look.ink)
+                                .accessibilityIdentifier("dashboard.machines.runHere.\(machine.id)")
+                        } else {
+                            DashboardSmallButton(title: "Run them here", look: look) {
+                                _ = choice.apply(in: source, automatic: false)
+                            }
+                            .accessibilityLabel("Run new workspaces on \(choice.label)")
+                            .accessibilityIdentifier("dashboard.machines.prefer.\(machine.id)")
+                        }
+                        if choice.canClear {
+                            DashboardSmallButton(title: "Automatic", look: look) {
+                                _ = choice.apply(in: source, automatic: true)
+                            }
+                            .accessibilityLabel("Automatic")
+                            .accessibilityIdentifier("dashboard.machines.automatic")
+                        }
+                    }
+                    Text("Saved in this app on this Mac. Home uses this preference only when no project is selected.")
+                        .font(look.ui(DashboardMetrics.smallFont)).foregroundStyle(look.soft)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+                .id(choice.visit)
             }
             DashboardMachineFactsPanel(machine: machine, look: look, load: source.load)
         }

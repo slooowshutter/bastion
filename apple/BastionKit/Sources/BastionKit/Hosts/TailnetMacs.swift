@@ -3,6 +3,10 @@ import Foundation
 extension BNTailnet {
     /// Use only the answering host's report. No name lookups or peer probes.
     func selectableMacs(endpoint: URL?) -> [BNTailnetDevice]? {
+        distinctPeers(endpoint: endpoint)?.filter { $0.os == "macOS" }
+    }
+
+    func distinctPeers(endpoint: URL?) -> [BNTailnetDevice]? {
         guard Self.validLabel(host) else { return nil }
         let endpointHost = endpoint?.host
         let ownAddress = endpointHost.flatMap(TailnetCheck.address)
@@ -19,7 +23,7 @@ extension BNTailnet {
             }
         }
         return devices.filter { peer in
-            guard peer.os == "macOS", Self.validLabel(peer.name), names[peer.name.lowercased()] == 1,
+            guard Self.validLabel(peer.name), names[peer.name.lowercased()] == 1,
                   let address = TailnetCheck.address(peer.address), address != ownAddress, addresses[address] == 1,
                   TailnetCheck.isTailnet(address), TailnetCheck.canonical(address) == peer.address else { return false }
             return true

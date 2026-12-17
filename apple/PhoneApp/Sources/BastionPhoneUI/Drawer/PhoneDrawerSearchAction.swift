@@ -23,7 +23,10 @@ struct PhoneDrawerSearchAction: Identifiable {
     let target: Target
 
     var detail: String { [source.machine, context, branch].filter { !$0.isEmpty }.joined(separator: " · ") }
-    var spoken: String { "Action, \(title), \(detail)" }
+    var spoken: String {
+        if case .talk = target, !context.isEmpty { return "Action, \(context), \(source.machine)" }
+        return "Action, \(title), \(detail)"
+    }
 
     private init(
         _ action: String, _ item: String, _ title: String, _ symbol: String, _ source: PhoneDrawerGroups,
@@ -162,8 +165,21 @@ struct PhoneDrawerActionSearch {
 
     private func context(for match: PhoneDrawerSearchAction, in hosts: [PhoneDrawerGroups]) -> String {
         switch match.target {
+        case .talk:
+            return hosts.first == match.source ? "Starts a talk with your voice agent" : ""
         case .project(let selection):
             return GitHubOrigin.repository(selection.project.originURL) ?? ""
+        case .workspace(.archive, let row):
+            guard row.stage == .merged, let target = row.archive,
+                  let host = row.currentHost(match.source, in: model),
+                  PhoneChangesEntry.available(target.id, on: [host]),
+                  let space = host.work.workspaces.first(where: { $0.workspaceID == row.workspace.id }),
+                  PhoneArchiveTarget(space, on: host) == target, space.branch.utf8.elementsEqual(row.workspace.branch.utf8),
+                  let progress = host.work.progress[space.workspaceID], progress.workspaceID == space.workspaceID,
+                  progress.stage == .merged, progress.left.count(where: { $0.id == "merge" }) <= 1 else { return "" }
+            let watched = model.gitWatchers[target.id] == nil ? nil : model.gits[target.id]
+            guard watched?.ended == nil else { return "" }
+            return PhoneRoot.checkedStage(progress, branch: space.branch, running: false, git: watched?.state) ?? ""
         case .workspace(.ship, let row):
             guard let action = row.stageAction, let host = row.currentHost(match.source, in: model) else { return "" }
             if action.stage == .inReview {

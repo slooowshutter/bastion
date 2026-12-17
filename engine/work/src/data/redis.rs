@@ -4,6 +4,7 @@
 mod entries;
 mod metadata;
 mod server;
+mod slowlog;
 mod sources;
 mod stream;
 mod wire;

@@ -12,8 +12,16 @@ public enum Limits {
 
     /// Rows per usage report, CONTRACTS-6 §14.
     public static let usageRowsMax = 5_000
+    /// Optional longest waits before reset grace (CONTRACTS-reset-window).
+    public static let resetShortWait: TimeInterval = 5 * 3_600
+    public static let resetDayWait: TimeInterval = 24 * 3_600
     /// Encoded report budget shared with local commit history, CONTRACTS-6 §14.
     public static let usageReportBytes = 786_432
+    /// Local workspace warning choices in percent (USAGE_WARN_PERCENTS).
+    public static let usageWarnPercents = [75, 90, 95]
+    public static let defaultUsageWarnPercent = usageWarnPercents[1]
+    /// Distinct tools in the folded Agents monitor (MONITOR_TOOLS_SHOWN).
+    public static let monitorToolsShown = 4
 
     /// Machine load reuses the hot process check of CONTRACTS-8 §19.
     public static let hotSampleEvery: TimeInterval = 180
@@ -35,6 +43,8 @@ public enum Limits {
     public static let handshakeTimeout: TimeInterval = 10
     /// The pong of the wake probe must arrive this soon, in seconds.
     public static let probeTimeout: TimeInterval = 2
+    /// Upper bound in seconds for a reviewed project check.
+    public static let toolTimeout: TimeInterval = 120
     /// Waits before each new connection attempt, in seconds. The last one repeats.
     public static let reconnectDelays: [TimeInterval] = [0, 1, 2, 5]
     /// A connection that stayed ready this long starts the reconnect waits
@@ -145,6 +155,10 @@ public enum Limits {
     /// The title of a pull request, in characters (`PR_TITLE_MAX` of
     /// CONTRACTS-6.md section 14).
     public static let prTitleMax = 256
+    /// Pull requests in one GitHub listing (`PR_LIST_MAX`, CONTRACTS-6 §5.4).
+    public static let prListMax = 200
+    /// Raw GitHub timestamp including any fraction and time zone (`GITHUB_TIME_MAX_BYTES`).
+    public static let githubTimeMaxBytes = 35
     /// The title of a workspace, in characters (`WORKSPACE_TITLE_MAX` of
     /// CONTRACTS-2.md section 10).
     public static let workspaceTitleMax = 60
@@ -314,6 +328,8 @@ public enum Limits {
     /// The body of a local notification of an approval, in characters
     /// (`NOTIFY_APPROVAL_TEXT_MAX`).
     public static let notifyApprovalTextMax = 160
+    /// Hour on the phone's local clock (CONTRACTS-morning-brief).
+    public static let morningBriefHour = 8
     /// The largest zoom of a terminal on the phone (`TERMINAL_ZOOM_MAX`).
     public static let terminalZoomMax = 4
     /// The font size that "Fit to this phone" sizes for, in points
@@ -378,6 +394,7 @@ public enum Limits {
 
     // Weekly report bounds and UTC schedule (CONTRACTS-habits.md).
     public static let habitMax = 32
+    public static let habitBriefLines = 6
     public static let habitHistory = 6
     public static let habitUpcoming = 5
     public static let habitEpochMs: UInt64 = 367_200_000
@@ -461,6 +478,8 @@ public enum Limits {
     /// Tables, views and materialized views in one `data_schema`
     /// (`DATA_SCHEMA_OBJECTS_MAX`).
     public static let dataSchemaObjectsMax = 5_000
+    /// Inclusive percentage for missing and null findings in a loaded JSON sample (DATA_FINDING_PERCENT).
+    public static let dataFindingPercent = 10
     /// Encoded connections, namespaces, structure or rows of one answer, in
     /// bytes (768 KiB, `DATA_RESULT_BYTES`).
     public static let dataResultBytes = 786_432
@@ -469,6 +488,8 @@ public enum Limits {
     public static let dataPageRows = 200
     /// Rows of one console result (`DATA_QUERY_ROWS_MAX`).
     public static let dataQueryRowsMax = 1_000
+    public static let redisSeparatorMax = 3
+    public static let dataPreviewMatchesMax = 10_000
     /// PostgreSQL row estimate warning factor (`DATA_PLAN_ESTIMATE_FACTOR`).
     public static let dataPlanEstimateFactor = 4
     /// The text of one cell in a page or a console result, in bytes
@@ -588,6 +609,15 @@ public enum Limits {
     public static let testNoteMaxBytes = 4_000
     /// "Later" hides a test item this long, in seconds (`TEST_LATER_FOR`).
     public static let testLaterFor: TimeInterval = 43_200
+    /// A recent test answer can be reopened for this many seconds (TEST_REOPEN_FOR).
+    public static let testReopenFor: TimeInterval = 604_800
+    /// Newest Chief answers in a manual check (CHIEF_ANSWERS_MAX).
+    public static let chiefAnswersMax = 100
+    public static let chiefChoicesMax = 6
+    public static let chiefTextMaxBytes = 32_768
+    public static let chiefAnswerArmDelay: TimeInterval = 0.8
+    /// One local calendar day including the autumn clock change (CHIEF_ANSWER_WINDOW).
+    public static let chiefAnswerWindow: TimeInterval = 25 * 3_600
 
     // Fix wave, brief "kit" (25 Nov 2026).
 
@@ -605,6 +635,8 @@ public enum Limits {
     public static let vaultNameMaxBytes = 64
     /// `value` of any key of the Vault, in UTF-8 bytes (`VAULT_VALUE_MAX_BYTES`).
     public static let vaultValueMaxBytes = 8_192
+    /// Shorter Vault values hide every Unicode scalar (`VAULT_MASK_MIN_CHARS`).
+    public static let vaultMaskMinChars = 16
     /// Keys of the owner's in the Vault, the built-in rows not counted (`VAULT_KEYS_MAX`).
     public static let vaultKeysMax = 100
     /// The loopback port of the Mac app during a sign-in to X (`X_LOGIN_PORT`).

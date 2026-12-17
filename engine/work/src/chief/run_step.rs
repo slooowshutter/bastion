@@ -666,6 +666,16 @@ fn pull_request_body(plan: &pb::Plan, lane: &pb::PlanLane) -> String {
     text::head(&body, PR_BODY_MAX_BYTES).to_string()
 }
 
+/// Plan approval measures exactly the text that the owner will have to answer.
+pub(super) fn owner_test_fields(lane: &pb::PlanLane) -> (String, String) {
+    let title = format!("Test {}", one_line(&lane.title));
+    let body = kept_tasks(lane)
+        .map(|(_, task)| format!("- {}", one_line(&task.title)))
+        .collect::<Vec<_>>()
+        .join("\n");
+    (title, body)
+}
+
 /// 8.5 rule 5: the `TEST` item of a lane.
 fn test_item(plan: &pb::Plan, lane: &pb::PlanLane, item_id: &str, known: &LaneFacts, now_ms: u64) -> pb::ChiefItem {
     let choice = |choice_id: &str, label: &str| pb::ChiefChoice {
@@ -676,16 +686,14 @@ fn test_item(plan: &pb::Plan, lane: &pb::PlanLane, item_id: &str, known: &LaneFa
         true => &known.pull_request_url,
         false => &lane.pull_request_url,
     };
+    let (title, body) = owner_test_fields(lane);
     pb::ChiefItem {
         item_id: item_id.to_string(),
         thread_id: plan.thread_id.clone(),
         kind: pb::ChiefItemKind::Test as i32,
         workspace_id: lane.workspace_id.clone(),
-        title: format!("Test {}", one_line(&lane.title)),
-        body: kept_tasks(lane)
-            .map(|(_, task)| format!("- {}", one_line(&task.title)))
-            .collect::<Vec<_>>()
-            .join("\n"),
+        title,
+        body,
         choices: vec![choice(WORKS, "Works"), choice(DOES_NOT_WORK, "Does not work")],
         pull_request_url: url.clone(),
         created_ms: now_ms,
@@ -2216,6 +2224,22 @@ mod tests {
             [Effect::MakeItem { lane_id, item }] if lane_id == "a" => item,
             other => panic!("not one item: {other:?}"),
         }
+    }
+
+    #[test]
+    fn e4675_the_published_test_keeps_only_the_rendered_titles_of_live_tasks() {
+        let mut removed = task("t2", "Removed", &[2]);
+        removed.state = TaskState::Dropped as i32;
+        let current = lane(
+            "a",
+            "  Launch\n\t today  ",
+            vec![task("t1", "  Ready\n\t for  雪", &[1]), removed, task("t3", "Déjà vu", &[2])],
+            review_steps(StepState::Off, StepState::Waiting),
+        );
+        let plan = plan(vec![current]);
+        let item = test_item(&plan, &plan.lanes[0], "test-id", &LaneFacts::default(), NOW);
+        assert_eq!(item.title, "Test Launch today");
+        assert_eq!(item.body, "- Ready for 雪\n- Déjà vu");
     }
 
     #[test]

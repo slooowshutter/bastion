@@ -33,8 +33,8 @@ use std::collections::{HashMap, HashSet};
 use bastion_agent::hub::CallOutcome;
 use bastion_agent::tools::{ChiefTool, HubTool};
 use bastion_core::limits::{
-    EVENT_NAME_MAX_BYTES, IDEA_TEXT_MAX_BYTES, IDEA_TITLE_MAX_BYTES, PLAN_BYTES_MAX, PLAN_LANES_AT_ONCE, PLAN_LANES_MAX,
-    PLAN_QUEUE_TASKS_MAX, PLAN_TASKS_MAX, PLANS_LIST_MAX,
+    CHIEF_TEXT_MAX_BYTES, EVENT_NAME_MAX_BYTES, IDEA_TEXT_MAX_BYTES, IDEA_TITLE_MAX_BYTES, PLAN_BYTES_MAX, PLAN_LANES_AT_ONCE,
+    PLAN_LANES_MAX, PLAN_QUEUE_TASKS_MAX, PLAN_TASKS_MAX, PLANS_LIST_MAX,
 };
 use bastion_core::{EngineError, text};
 use bastion_protocol::ids::new_id;
@@ -703,6 +703,7 @@ pub(crate) fn check(
     let mut not_kept = settle(&mut plan, before, &held, now_ms);
     clashes(&mut plan, &held, &mut changes);
     steps(&mut plan, before, &held, &mut changes);
+    owner_tests_fit(&plan)?;
     not_kept.extend(by_hand_not_kept(&plan, before));
     changes.append(&mut not_kept);
     plan.cost = cost(&plan);
@@ -1324,6 +1325,33 @@ fn steps(plan: &mut pb::Plan, before: Option<&pb::Plan>, held: &[bool], changes:
     }
 }
 
+fn owner_test_fits(at: usize, lane: &pb::PlanLane) -> Result<(), EngineError> {
+    let (title, body) = super::run_step::owner_test_fields(lane);
+    for (field, bytes) in [("title", title.len()), ("body", body.len())] {
+        if bytes > CHIEF_TEXT_MAX_BYTES {
+            return Err(EngineError::invalid(format!(
+                "lanes[{at}] generates an owner test {field} of {bytes} bytes. The limit is {CHIEF_TEXT_MAX_BYTES} bytes."
+            )));
+        }
+    }
+    Ok(())
+}
+
+/// Lanes that already started belong to the version the owner previously approved.
+fn owner_tests_fit(plan: &pb::Plan) -> Result<(), EngineError> {
+    for (at, lane) in plan.lanes.iter().enumerate() {
+        if lane.state() == pb::PlanLaneState::Waiting
+            && lane
+                .steps
+                .iter()
+                .any(|step| step.kind() == pb::PlanStepKind::OwnerTest && step.state() != pb::PlanStepState::Off)
+        {
+            owner_test_fits(at, lane)?;
+        }
+    }
+    Ok(())
+}
+
 /// A sentence for each lane of the stored plan where the owner switched a
 /// step off or dropped a task, and this version does not keep it: the lane
 /// did not come with its `lane_id`, or an item of the dropped task is in a
@@ -1653,7 +1681,7 @@ fn drop_task(plan: &mut pb::Plan, task_id: &str) -> Result<Option<String>, Engin
 /// `ChangePlan.step` (8.2): a step of a lane that waits is switched off or
 /// on. `None`: it was so before.
 fn switch_step(plan: &mut pb::Plan, switch: &pb::PlanStepSwitch) -> Result<Option<String>, EngineError> {
-    let Some(lane) = plan.lanes.iter_mut().find(|lane| lane.lane_id == switch.lane_id) else {
+    let Some((at, lane)) = plan.lanes.iter_mut().enumerate().find(|(_, lane)| lane.lane_id == switch.lane_id) else {
         return Err(EngineError::not_found(format!("no lane {} in this plan", switch.lane_id)));
     };
     if switch.kind() == pb::PlanStepKind::Unspecified {
@@ -1665,7 +1693,7 @@ fn switch_step(plan: &mut pb::Plan, switch: &pb::PlanStepSwitch) -> Result<Optio
             "this lane has started: only a step of a lane that waits can be switched",
         ));
     }
-    let Some(step) = lane.steps.iter_mut().find(|step| step.kind == switch.kind) else {
+    let Some(index) = lane.steps.iter().position(|step| step.kind == switch.kind) else {
         return Err(EngineError::not_found(format!(
             "this lane has no {} step",
             step_word(switch.kind())
@@ -1675,13 +1703,17 @@ fn switch_step(plan: &mut pb::Plan, switch: &pb::PlanStepSwitch) -> Result<Optio
         true => (pb::PlanStepState::Off, pb::PlanStepState::Waiting, "on"),
         false => (pb::PlanStepState::Waiting, pb::PlanStepState::Off, "off"),
     };
-    if step.state() == to {
+    let state = lane.steps[index].state();
+    if state == to {
         return Ok(None);
     }
-    if step.state() != from {
+    if state != from {
         return Err(failed(ErrorCode::FailedPrecondition, "this step has started"));
     }
-    step.state = to as i32;
+    if switch.on && switch.kind() == pb::PlanStepKind::OwnerTest {
+        owner_test_fits(at, lane)?;
+    }
+    lane.steps[index].state = to as i32;
     Ok(Some(format!("switched {word} {} of \"{}\"", step_name(switch.kind()), lane.title)))
 }
 
@@ -1898,6 +1930,7 @@ impl Engine {
         if let Some(why) = no_yes(&plan) {
             return Err(failed(ErrorCode::FailedPrecondition, why));
         }
+        owner_tests_fit(&plan)?;
         let now = now_ms();
         say_yes(&mut plan, now);
         let ideas = self.save_ideas(&mut plan, now)?;
@@ -2286,6 +2319,106 @@ mod tests {
             thread_id: "thread".to_string(),
             ..proposed(&arguments)
         }
+    }
+
+    #[test]
+    fn e4675_automatic_test_counts_the_rendered_fields_separately_in_bytes() {
+        let mut draft = plan(vec![lane("A", vec![task(1, "bug", &[]), task(2, "docs", &[])])]);
+        let lane_words = "a".repeat(CHIEF_TEXT_MAX_BYTES - "Test  雪".len());
+        let task_words = "b".repeat(CHIEF_TEXT_MAX_BYTES - "-  é\n- 🪴".len());
+        draft.lanes[0].title = format!("  {lane_words}\t\n 雪 ");
+        draft.lanes[0].tasks[0].title = format!("{task_words} \r\n  é");
+        draft.lanes[0].tasks[1].title = "🪴".into();
+        let result = checked(draft.clone()).plan;
+        let (title, body) = super::super::run_step::owner_test_fields(&result.lanes[0]);
+        assert_eq!(title, format!("Test {lane_words} 雪"));
+        assert_eq!(body, format!("- {task_words} é\n- 🪴"));
+        assert_eq!((title.len(), body.len()), (CHIEF_TEXT_MAX_BYTES, CHIEF_TEXT_MAX_BYTES));
+
+        let mut too_long = draft.clone();
+        too_long.lanes[0].title = format!("{lane_words}! 雪");
+        let error = refused(too_long);
+        assert!(error.contains("lanes[0]") && error.contains("test title") && !error.contains(&lane_words));
+        assert!(error.contains(&(CHIEF_TEXT_MAX_BYTES + 1).to_string()));
+        draft.lanes[0].tasks[1].title.push('!');
+        let error = refused(draft);
+        assert!(error.contains("test body") && error.contains(&(CHIEF_TEXT_MAX_BYTES + 1).to_string()));
+    }
+
+    #[test]
+    fn e4675_skipped_steps_and_dropped_tasks_do_not_block_edits() -> Result<(), EngineError> {
+        let mut draft = plan(vec![lane("A", vec![task(1, "docs", &[]), task(2, "docs", &[])])]);
+        draft.lanes[0].tasks[0].title = "x".repeat(CHIEF_TEXT_MAX_BYTES);
+        assert!(checked(draft.clone()).plan.lanes[0].steps.is_empty());
+        draft.lanes[0].steps.push(step(pb::PlanStepKind::OwnerTest, ""));
+        assert!(refused(draft.clone()).contains("test body"));
+
+        draft.lanes[0].tasks[0].title = "Short".into();
+        let mut before = checked(draft).plan;
+        let mut switch = pb::PlanStepSwitch {
+            lane_id: before.lanes[0].lane_id.clone(),
+            kind: pb::PlanStepKind::OwnerTest as i32,
+            on: false,
+        };
+        assert!(switch_step(&mut before, &switch)?.is_some());
+        let mut edit = sent(&before);
+        edit.lanes[0].tasks[0].title = "x".repeat(CHIEF_TEXT_MAX_BYTES);
+        let mut after = changed(edit, &before).expect("test is off").plan;
+        switch.on = true;
+        let rejected = switch_step(&mut after, &switch).expect_err("cannot enable oversized test");
+        assert!(rejected.message.contains("test body"));
+        assert_eq!(after.lanes[0].steps[0].state(), pb::PlanStepState::Off);
+
+        assert!(drop_task(&mut after, &before.lanes[0].tasks[0].task_id)?.is_some());
+        assert!(switch_step(&mut after, &switch)?.is_some());
+        let kept = changed(sent(&after), &after).expect("only the second task remains").plan;
+        assert_eq!(super::super::run_step::owner_test_fields(&kept.lanes[0]).1, "- Task 2");
+        after.lanes[0].title = "x".repeat(CHIEF_TEXT_MAX_BYTES);
+        assert!(drop_task(&mut after, &before.lanes[0].tasks[1].task_id)?.is_some());
+        let dropped = changed(sent(&after), &after).expect("nothing will run").plan;
+        assert_eq!(dropped.lanes[0].state(), pb::PlanLaneState::Dropped);
+        Ok(())
+    }
+
+    #[test]
+    fn e4675_only_waiting_lanes_are_rechecked_on_a_running_plan() {
+        let mut running = checked(plan(vec![
+            lane("A", vec![task(1, "bug", &[])]),
+            lane("B", vec![task(2, "feature", &[])]),
+        ]))
+        .plan;
+        say_yes(&mut running, 1_500);
+        running.lanes[0].state = pb::PlanLaneState::Running as i32;
+        running.lanes[0].title = "x".repeat(CHIEF_TEXT_MAX_BYTES);
+        let mut edit = sent(&running);
+        edit.lanes[1].tasks[0].prompt = "y".repeat(CHIEF_TEXT_MAX_BYTES);
+        let valid = changed(edit.clone(), &running).expect("held lane and task prompts are preserved");
+        assert_eq!(valid.plan.lanes[0], running.lanes[0]);
+        edit.lanes[1].title = "z".repeat(CHIEF_TEXT_MAX_BYTES);
+        let error = changed(edit, &running).expect_err("edited waiting lane");
+        assert!(error.contains("lanes[1]") && error.contains("test title"));
+    }
+
+    #[tokio::test(flavor = "current_thread")]
+    async fn e4675_stored_plan_is_rechecked_before_approval_or_saving_ideas() -> Result<(), EngineError> {
+        let world = EngineWorld::new("exit 1").await;
+        let engine = &world.engine;
+        let mut stored = checked(ten_things()).plan;
+        stored.lanes[0].tasks[0].title = "x".repeat(CHIEF_TEXT_MAX_BYTES);
+        engine.publish_plan(&stored)?;
+        let mut events = engine.chief_events();
+        let error = engine
+            .start_plan(pb::StartPlan {
+                plan_id: stored.plan_id.clone(),
+            })
+            .await
+            .expect_err("oversized owner test");
+        assert_eq!(error.code, ErrorCode::InvalidArgument);
+        assert!(error.message.contains("test body"));
+        assert!(engine.store(|store| store.list_ideas())?.is_empty());
+        assert_eq!(engine.stored_plan(&stored.plan_id)?, stored);
+        assert!(chief_events(&mut events).is_empty());
+        Ok(())
     }
 
     // ------------------------------------------------------------ the schema

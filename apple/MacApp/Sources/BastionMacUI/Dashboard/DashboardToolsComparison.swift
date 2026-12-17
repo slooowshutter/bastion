@@ -11,7 +11,9 @@ extension DashboardCheckMac {
         }
         let names = Self.names(ready.map(\.chip.name))
         return zip(ready, names).map { host, name in
-            Self(id: host.chip.id, name: name, agents: host.work.agents, statuses: source.statuses(host.chip.id))
+            let mac = Self(id: host.chip.id, name: name, agents: host.work.agents, statuses: source.statuses(host.chip.id))
+            guard mac.checks.values.contains(.missing), source.hasCurrentWork(mac.id) else { return mac }
+            return mac.withWorkspaceWarnings(in: host.work)
         }
     }
 }
@@ -39,6 +41,9 @@ struct DashboardToolsComparison: View {
                     picker("Second Mac", first: false, pair: pair, options: macs)
                 }
                 report(left, right)
+                if let setup = source.setup, let model = source.hub?.owner {
+                    DashboardAgentSetupPlan(checks: setup, model: model, pair: pair, name: right.name)
+                }
             } else {
                 Text("Connect two Macs to compare their last reported agent checks.")
             }
@@ -61,7 +66,9 @@ struct DashboardToolsComparison: View {
                 source.refreshChecks()
                 guard options == source.checkMacs, options.contains(where: { $0.id == id }),
                       DashboardCheckPair(options, previous: selected) == pair else { return }
-                selected = pair.selecting(id, first: first)
+                let next = pair.selecting(id, first: first)
+                source.setup?.select(next)
+                selected = next
             })
         return Picker(label, selection: selection) {
             ForEach(options) { mac in Text(verbatim: mac.name).tag(mac.id) }
@@ -92,6 +99,12 @@ struct DashboardToolsComparison: View {
             if visible.isEmpty {
                 Text("No differences in the reported checks.")
             }
+            if let summary = DashboardCheckRow.setupSummary(from: left, to: right) {
+                Text(verbatim: summary)
+                    .foregroundStyle(look.strong)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .accessibilityIdentifier("dashboard.tools.setup")
+            }
             ForEach(visible) { row in
                 Divider()
                 let columns = wide ? AnyLayout(HStackLayout(alignment: .firstTextBaseline, spacing: DashboardToolsMetrics.gap))
@@ -107,6 +120,13 @@ struct DashboardToolsComparison: View {
                 }
                 .accessibilityElement(children: .combine)
                 .accessibilityLabel("\(row.name), \(row.result.rawValue), \(left.name), \(row.first.text), \(right.name), \(row.second.text)")
+                ForEach([left, right]) { mac in
+                    if let warning = mac.workspaceWarnings[row.id] {
+                        Text(verbatim: warning)
+                            .foregroundStyle(look.amber)
+                            .fixedSize(horizontal: false, vertical: true)
+                    }
+                }
             }
         }
     }

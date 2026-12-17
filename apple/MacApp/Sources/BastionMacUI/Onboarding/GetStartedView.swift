@@ -44,6 +44,7 @@ public enum GetStartedID {
     public static func logIn(_ tool: GetStartedToolID) -> String { "getStarted.logIn.\(tool.rawValue)" }
     public static let checkAgain = "getStarted.checkAgain"
     public static let openFolder = "getStarted.openFolder"
+    static let branchCommit = "getStarted.branchCommit"
     static let firstWorkspace = "getStarted.firstWorkspace"
     public static let clone = "getStarted.clone"
     public static let tour = "getStarted.tour"
@@ -95,10 +96,11 @@ public final class GetStartedView: NSView {
     override public func viewDidMoveToWindow() {
         super.viewDidMoveToWindow()
         if window == nil { removeExpansion() }
-        if window != nil, owner?.firstWorkspace != nil { show(model) }
+        if model.progress.current == .tools || (window != nil && owner?.firstWorkspace != nil) { show(model) }
         needsLayout = true
         owner?.refreshSleep()
         owner?.refreshTailnet()
+        owner?.refreshBranchCommit()
     }
 
     override public func viewDidHide() {
@@ -106,14 +108,16 @@ public final class GetStartedView: NSView {
         removeExpansion()
         owner?.refreshSleep()
         owner?.clearTailnet()
+        owner?.refreshBranchCommit(closing: true)
     }
 
     override public func viewDidUnhide() {
         super.viewDidUnhide()
-        if owner?.firstWorkspace != nil { show(model) }
+        if model.progress.current == .tools || owner?.firstWorkspace != nil { show(model) }
         needsLayout = true
         owner?.refreshSleep()
         owner?.refreshTailnet()
+        owner?.refreshBranchCommit()
     }
 
     func updateTailnet() {
@@ -405,6 +409,13 @@ public final class GetStartedView: NSView {
         return GSStack(spacing: 10, cards)
     }
 
+    func containsLogin(_ button: GSButton) -> Bool {
+        guard let row = button.superview as? GSRow, row.trail === button else { return false }
+        return row.isDescendant(of: pageStack) && pageStack.isDescendant(of: self)
+            && button.isEnabled && !button.isOff && !button.isHiddenOrHasHiddenAncestor
+            && button.window === window && window?.isMiniaturized != true
+    }
+
     private func toolList() -> NSView {
         let mac = model.chosenName
         let rows = GetStartedToolID.allCases.map { tool -> NSView in
@@ -441,7 +452,22 @@ public final class GetStartedView: NSView {
                     trail = GSDone()
                 }
             case .checking, .inTerminal: trail = GSStatus(state == .checking ? GetStartedText.checking : "Waiting", dot: GSSpinner(size: 12))
-            case .signedOut: trail = button(GetStartedText.logIn, .secondary, id: GetStartedID.logIn(tool), .logIn(tool)).small()
+            case .signedOut:
+                let target = model.facts.signedOutLogins[tool]
+                if target != nil || owner == nil {
+                    let login = GSButton(GetStartedText.logIn, kind: .secondary, size: .small, id: GetStartedID.logIn(tool))
+                    login.onPress = { [weak self, weak login] in
+                        guard let self, let login else { return }
+                        if let target, let owner = self.owner {
+                            owner.offerLogin(tool, target: target, from: login)
+                        } else if self.owner == nil, self.containsLogin(login) {
+                            self.send(.logIn(tool))
+                        }
+                    }
+                    trail = login
+                } else {
+                    trail = button(GetStartedText.checkAgain, .secondary, id: GetStartedID.checkAgain + "." + tool.rawValue, .checkAgain).small()
+                }
             case .failed:
                 trail = button(GetStartedText.checkAgain, .secondary, id: GetStartedID.checkAgain + "." + tool.rawValue, .checkAgain).small()
             case .missing(let install):
@@ -502,7 +528,11 @@ public final class GetStartedView: NSView {
         let name = gsLabel(project.name, 16, .medium, color: GS.text)
         let place = gsLabel("\(project.folder) on \(model.chosenName)", 12.5, color: GS.mute)
         let head = GSRow(lead: GSTile(.folder, size: 46, accent: true), leadSize: 46, words: [name, place], trail: nil)
-        let facts = GSFacts([("Mac", model.chosenName), ("Folder", project.folder), ("Origin", project.origin.isEmpty ? "None" : project.origin)])
+        let origin = GitHubOrigin.repository("https://" + project.origin)
+        let facts = GSFacts([("Branch", model.facts.projectBranch ?? "Unavailable"),
+                             ("Changes", model.facts.projectChanges ?? "Unavailable"),
+                             ("Origin", project.origin.isEmpty ? "None" : origin.map { ToolCallText.safe($0) } ?? "Unavailable")])
+        if let commit = owner?.branchCommit { return GSGroup([head, facts, commit.row()]) }
         return GSGroup([head, facts])
     }
 }

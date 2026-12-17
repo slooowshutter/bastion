@@ -635,18 +635,28 @@ impl Conversation {
     /// `FAILED_PRECONDITION` when the process is not ready, a turn runs, or
     /// a change of `configure` runs.
     pub fn prompt(&mut self, blocks: &[Block<'_>], journaled: Option<&[Block<'_>]>) -> Result<Outgoing, EngineError> {
+        self.prompt_with_project(blocks, journaled, None)
+    }
+
+    /// On a fresh plain session only, send the extended instruction to the agent.
+    /// Keep the original instruction and any attachment redactions in the journal.
+    pub fn prompt_with_project(
+        &mut self,
+        blocks: &[Block<'_>],
+        journaled: Option<&[Block<'_>]>,
+        with_project: Option<&str>,
+    ) -> Result<Outgoing, EngineError> {
         self.idle()?;
         let instruction = (self.fresh && !self.setup.instruction.is_empty()).then(|| wire::instruction_text(&self.setup.instruction));
-        let with = |blocks: &[Block<'_>]| -> Vec<u8> {
-            let all: Vec<Block<'_>> = instruction
-                .iter()
-                .map(|text| Block::Text(text))
-                .chain(blocks.iter().cloned())
-                .collect();
+        let extended = with_project.filter(|_| instruction.is_some()).map(wire::instruction_text);
+        let with = |blocks: &[Block<'_>], instruction: Option<&str>| -> Vec<u8> {
+            let all: Vec<Block<'_>> = instruction.into_iter().map(Block::Text).chain(blocks.iter().cloned()).collect();
             wire::session_prompt(self.next_id, &self.session, &all)
         };
-        let line = with(blocks);
-        let record = journaled.map(with);
+        let line = with(blocks, extended.as_deref().or(instruction.as_deref()));
+        let record = journaled
+            .or_else(|| extended.is_some().then_some(blocks))
+            .map(|copy| with(copy, instruction.as_deref()));
         let id = self.ask(PROMPT, None);
         self.prompt = Some(id);
         self.fresh = false;
@@ -1567,6 +1577,65 @@ mod tests {
         fake.agent(json!({"jsonrpc":"2.0","id":2,"result":{}}));
         let resumed = parsed(&fake.conversation.prompt(&[Block::Text("hi")], None).expect("a prompt").line);
         assert_eq!(resumed["params"]["prompt"], json!([{"type":"text","text":"hi"}]));
+    }
+
+    #[test]
+    fn e4492_plain_start_preserves_the_preference_only_on_the_wire() -> Result<(), EngineError> {
+        let mut plain = setup();
+        plain.instruction = "Branch: main".into();
+        let extended = Some("Branch: main\n\nProject instructions:\nUse the guide.");
+        let blocks = [Block::Text("first")];
+        let (mut fake, _) = Fake::up(plain.clone(), options("m", None));
+        let sent = fake.conversation.prompt_with_project(&blocks, None, extended)?;
+        let live = parsed(&sent.line);
+        let saved = parsed(
+            sent.record
+                .as_deref()
+                .ok_or_else(|| EngineError::invalid("missing prompt record"))?,
+        );
+        assert_eq!(
+            live["params"]["prompt"][0]["text"],
+            "<bastion>\nBranch: main\n\nProject instructions:\nUse the guide.\n</bastion>"
+        );
+        assert_eq!(saved["params"]["prompt"][0]["text"], "<bastion>\nBranch: main\n</bastion>");
+        assert_eq!(live["id"], saved["id"]);
+        assert_eq!(live["params"]["prompt"][1], saved["params"]["prompt"][1]);
+        fake.agent(json!({"jsonrpc":"2.0","id":live["id"],"result":{"stopReason":"end_turn"}}));
+        let later = fake.conversation.prompt_with_project(&blocks, None, extended)?;
+        assert!(later.record.is_none());
+        assert_eq!(parsed(&later.line)["params"]["prompt"], json!([{"type":"text","text":"first"}]));
+
+        plain.session = "resumed".into();
+        let (mut fake, _) = Fake::new(plain);
+        fake.agent(initialize_answer(1, json!({"sessionCapabilities":{"resume":{}}})));
+        fake.agent(json!({"jsonrpc":"2.0","id":2,"result":{}}));
+        let resumed = fake.conversation.prompt_with_project(&blocks, None, extended)?;
+        assert!(resumed.record.is_none());
+        assert_eq!(parsed(&resumed.line)["params"]["prompt"], json!([{"type":"text","text":"first"}]));
+        Ok(())
+    }
+
+    #[test]
+    fn e4492_private_plain_instruction_keeps_image_redaction() -> Result<(), EngineError> {
+        let mut plain = setup();
+        plain.instruction = "Branch: main".into();
+        let (mut fake, _) = Fake::up(plain, options("m", None));
+        let sent = fake.conversation.prompt_with_project(
+            &[Block::Image {
+                mime_type: "image/png",
+                data: "AAAA",
+            }],
+            Some(&[Block::Image {
+                mime_type: "image/png",
+                data: "3 bytes",
+            }]),
+            Some("Branch: main\n\nProject instructions:\nUse the guide."),
+        )?;
+        let saved = parsed(sent.record.as_deref().ok_or_else(|| EngineError::invalid("missing image record"))?);
+        assert_eq!(saved["params"]["prompt"][0]["text"], "<bastion>\nBranch: main\n</bastion>");
+        assert_eq!(saved["params"]["prompt"][1]["data"], "3 bytes");
+        assert_eq!(parsed(&sent.line)["params"]["prompt"][1]["data"], "AAAA");
+        Ok(())
     }
 
     #[test]

@@ -6,11 +6,20 @@ import SwiftUI
 struct DataWorkbenchSchema {
     let revision: UUID
     struct Table {
+        fileprivate let revision: UUID
         let name: String
+        fileprivate let quotedName: String
         fileprivate(set) var columns: [String]
         fileprivate let fields: DataSQLCompletion.Choices?
         fileprivate let kind: BNDataObjectKind
         fileprivate let estimate: UInt64?
+
+        func insertion(column: String?, revision: UUID) -> String? {
+            guard self.revision == revision else { return nil }
+            guard let column else { return quotedName }
+            guard columns.contains(column) else { return nil }
+            return Connection.quotedDataName(column)
+        }
 
         func detail(column: String? = nil) -> String? {
             if let column {
@@ -54,7 +63,8 @@ struct DataWorkbenchSchema {
                 names.insert(key)
                 // Postgres reports a signed catalog estimate. SQLite never reports one.
                 let reported = catalog.kind == .postgres && object.hasEstimate_p && Int64(exactly: object.rowEstimate) != nil
-                tables.append(Table(name: name, columns: columns, fields: fields, kind: object.kind,
+                let quoted = "\(Connection.quotedDataName(space.name)).\(Connection.quotedDataName(item.name))"
+                tables.append(Table(revision: catalog.id, name: name, quotedName: quoted, columns: columns, fields: fields, kind: object.kind,
                                     estimate: reported ? object.rowEstimate : nil))
             }
         }
@@ -89,6 +99,8 @@ struct DataWorkbenchSchema {
 
 struct DataConsoleWorkbench: View {
     let schema: DataWorkbenchSchema
+    let editor: DataSQLEditor
+    let source: DataSQLSuggestion.Source?
     let current: @MainActor () -> Bool
     @State private var search = ""
     @State private var expanded = Set<String>()
@@ -141,7 +153,7 @@ struct DataConsoleWorkbench: View {
         .accessibilityValue(open ? "Expanded" : "Collapsed")
         .accessibilityAddTraits(selected == table.name ? .isSelected : [])
         .accessibilityIdentifier("data.console.workbench.table")
-        if selected == table.name, let summary = table.detail() { detail(summary) }
+        if selected == table.name { detail(table, key: table.name, filter: filter) }
         if open {
             ForEach(table.columns, id: \.self) { name in
                 let key = "\(table.name).\(name)"
@@ -156,16 +168,54 @@ struct DataConsoleWorkbench: View {
                 }
                 .accessibilityAddTraits(selected == key ? .isSelected : [])
                 .accessibilityIdentifier("data.console.workbench.column")
-                if selected == key, let summary = table.detail(column: name) { detail(summary) }
+                if selected == key { detail(table, column: name, key: key, filter: filter) }
             }
         }
     }
 
-    private func detail(_ summary: String) -> some View {
-        Text(verbatim: summary).foregroundStyle(DataLook.soft)
-            .fixedSize(horizontal: false, vertical: true)
-            .padding(6).frame(maxWidth: .infinity, alignment: .leading)
-            .background(DataLook.selected, in: RoundedRectangle(cornerRadius: 6))
-            .accessibilityIdentifier("data.console.workbench.detail")
+    @ViewBuilder private func detail(_ table: DataWorkbenchSchema.Table, column: String? = nil, key: String, filter: String) -> some View {
+        if let summary = table.detail(column: column) {
+            Text(verbatim: summary).foregroundStyle(DataLook.soft)
+                .fixedSize(horizontal: false, vertical: true)
+                .padding(6).frame(maxWidth: .infinity, alignment: .leading)
+                .background(DataLook.selected, in: RoundedRectangle(cornerRadius: 6))
+                .accessibilityIdentifier("data.console.workbench.detail")
+            if let source {
+                WorkbenchInsert(editor: editor, source: source, table: table, column: column) {
+                    visible && selected == key && search == filter && current()
+                }
+                .id(key)
+            }
+        }
+    }
+}
+
+private struct WorkbenchInsert: View {
+    let editor: DataSQLEditor
+    let source: DataSQLSuggestion.Source
+    let table: DataWorkbenchSchema.Table
+    let column: String?
+    let current: @MainActor () -> Bool
+    @State private var target: DataSQLEditor.NameTarget?
+
+    var body: some View {
+        let shown = target
+        Button("Insert at caret") {
+            guard let shown, shown.source == source, shown.id == target?.id, current() else { return }
+            Task {
+                await editor.insertName(shown) { shown.id == target?.id && current() }
+            }
+        }
+        .buttonStyle(.bordered)
+        .help("Insert \(column ?? table.name) in the editor, replacing the selected text.")
+        .accessibilityIdentifier("data.console.workbench.insert")
+        .disabled(shown?.source != source)
+        .task(id: source) {
+            target = nil
+            guard current(), let ready = await editor.nameTarget(source, table: table, column: column),
+                  !Task.isCancelled, current() else { return }
+            target = ready
+        }
+        .onDisappear { target = nil }
     }
 }

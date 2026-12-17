@@ -502,6 +502,12 @@ impl Engine {
         method: &'static str,
         line: impl FnOnce(u64) -> Vec<u8>,
     ) -> Result<u64, EngineError> {
+        let id = Self::codex_request_id(st, method)?;
+        self.send_line(chat, st, &line(id), None).await?;
+        Ok(id)
+    }
+
+    fn codex_request_id(st: &mut State, method: &'static str) -> Result<u64, EngineError> {
         let conversation = st
             .codex
             .run
@@ -510,7 +516,6 @@ impl Engine {
         let id = conversation.next_id;
         conversation.next_id += 1;
         conversation.open.insert(id.to_string(), (method, Instant::now()));
-        self.send_line(chat, st, &line(id), None).await?;
         Ok(id)
     }
 
@@ -560,27 +565,21 @@ impl Engine {
                 let resume = !st.row.native_session_id.is_empty() && !st.holds_old_session();
                 let written = async {
                     self.send_line(chat, st, &wire::initialized(), None).await?;
-                    let (cwd, instruction) = self.codex_place(st)?;
-                    let (model, thread) = (st.row.model.clone(), st.row.native_session_id.clone());
+                    let workspace_id = st.row.workspace_id.clone();
+                    let (cwd, instruction) = self.store_blocking(move |engine| engine.codex_place(&workspace_id)).await?;
                     let mode = st
                         .codex
                         .run
                         .as_ref()
                         .map_or(pb::ApprovalMode::Ask, |conversation| conversation.mode);
-                    match resume {
-                        true => {
-                            self.codex_send(chat, st, "thread/resume", |id| {
-                                wire::thread_resume_with_mode(id, &thread, &cwd, &model, &instruction, mode)
-                            })
-                            .await
-                        }
-                        false => {
-                            self.codex_send(chat, st, "thread/start", |id| {
-                                wire::thread_start_with_mode(id, &cwd, &model, &instruction, mode)
-                            })
-                            .await
-                        }
-                    }
+                    let id = Self::codex_request_id(st, if resume { "thread/resume" } else { "thread/start" })?;
+                    let frame = |text: &str| match resume {
+                        true => wire::thread_resume_with_mode(id, &st.row.native_session_id, &cwd, &st.row.model, text, mode),
+                        false => wire::thread_start_with_mode(id, &cwd, &st.row.model, text, mode),
+                    };
+                    let record = instruction.with_project.as_ref().map(|_| frame(&instruction.base));
+                    let line = frame(&instruction.live());
+                    self.send_line(chat, st, &line, record.as_deref()).await
                 };
                 if let Err(error) = written.await {
                     tracing::error!(%error, chat = %chat.chat_id, "the handshake of Codex could not go on");
@@ -646,14 +645,14 @@ impl Engine {
 
     /// The folder of the workspace and the start instruction (section 15),
     /// for `thread/start` and `thread/resume`.
-    fn codex_place(&self, st: &State) -> Result<(String, String), EngineError> {
-        let workspace = self.workspace(&st.row.workspace_id)?;
+    fn codex_place(&self, workspace_id: &str) -> Result<(String, super::project_prompt::StartInstructions), EngineError> {
+        let workspace = self.workspace(workspace_id)?;
+        self.not_archived(&workspace)?;
         let project = self.project(&workspace.project_id)?;
         let folder = workspace_folder(self.paths(), &project, &workspace);
         Ok((
             folder.to_string_lossy().into_owned(),
-            // CONTRACTS-30.md 4.3 rule 1: Chief's prompt for a thread.
-            self.instruction_of(&project, &workspace, Some(bastion_agent::tools::Family::Codex)),
+            self.start_instructions(&project, &workspace, Some(bastion_agent::tools::Family::Codex))?,
         ))
     }
 

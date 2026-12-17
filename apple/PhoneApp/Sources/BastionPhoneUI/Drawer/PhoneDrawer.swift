@@ -140,6 +140,8 @@ struct PhoneDrawerValues: Equatable, Sendable {
     var needsYou = 0
     var needsDetail: String?
     var shippingNote: String?
+    var failedChats = 0
+    var failureNote: String? { failedChats > 0 ? "\(failedChats) failed" : nil }
     /// Card A3011: a thread of Chief works on a Mac: the mark of its row twinkles.
     var chiefWorking = false
     /// Ideas this phone keeps until a Mac takes them.
@@ -200,6 +202,7 @@ struct PhoneDrawer: View {
 
     @State private var query = ""
     @State private var selection: PhoneDrawerSelection?
+    @State private var reviewVisit = UUID()
     @State private var keepIdeaSearch = false
     @FocusState private var searching: Bool
     /// The rows whose chats show, by `PhoneDrawerRow.id`. The row of the chat on screen opens by itself.
@@ -240,7 +243,10 @@ struct PhoneDrawer: View {
         let previews = replySources(for: values.rows)
         let valid = reply.map { previews[$0.target.row]?.targets[$0.target.chat.chatID] == $0.target } ?? true
         panel(results, current: current, previews: previews)
-            .onDisappear { reply = nil }
+            .onDisappear { reply = nil; reviewVisit = UUID() }
+            .onChange(of: values.place) { reviewVisit = UUID() }
+            .onChange(of: reviewVisible) { reviewVisit = UUID() }
+            .onChange(of: selection?.mark) { reviewVisit = UUID() }
             .onChange(of: valid) { _, valid in if !valid { reply = nil } }
             .task(id: reply?.id) { await checkReply() }
     }
@@ -376,6 +382,7 @@ struct PhoneDrawer: View {
             }
         }
         .onChange(of: query) {
+            reviewVisit = UUID()
             expandedSearch.removeAll()
             selection = results.first(mergedExpanded: true)
             keepIdeaSearch = false
@@ -406,13 +413,15 @@ struct PhoneDrawer: View {
                 $0.recordID == $1.recordID && $0.hostID == $1.hostID && $0.epoch == $1.epoch && $0.connectionID == $1.connectionID
             }) { clearSearch() }
         }
-        .alert("Couldn’t move workspace", isPresented: Binding(
-            get: { mover.failure != nil }, set: { if !$0 { mover.failure = nil } }
-        )) {
+        .alert("Couldn’t move workspace", isPresented: showingMoveFailure) {
             Button("OK", role: .cancel) {}
         } message: {
             Text(verbatim: mover.failure ?? "")
         }
+    }
+
+    private var showingMoveFailure: Binding<Bool> {
+        Binding(get: { mover.failure != nil }, set: { if !$0 { mover.failure = nil } })
     }
 
     @ViewBuilder private func searchResults(_ matches: PhoneDrawerSearchResults, mark: PhoneDrawerSelection.Mark?,
@@ -680,9 +689,12 @@ struct PhoneDrawer: View {
 
     // MARK: The places
 
-    static func placeLabel(_ title: String, badge: Int, note: String?) -> String {
-        if badge > 0, let note { return "\(title), \(badge) to answer, \(note)" }
-        return badge > 0 ? "\(title), \(badge)" : note.map { "\(title), \($0)" } ?? title
+    static func placeLabel(_ title: String, badge: Int, note: String?, failureNote: String? = nil) -> String {
+        var parts = [title]
+        if badge > 0 { parts.append(note == nil && failureNote == nil ? "\(badge)" : "\(badge) to answer") }
+        if let note { parts.append(note) }
+        if let failureNote { parts.append(failureNote) }
+        return parts.joined(separator: ", ")
     }
 
     private var places: some View {
@@ -694,7 +706,7 @@ struct PhoneDrawer: View {
                 id: "chief", note: values.chiefWorking ? "Working" : nil, action: actions.openChief)
             place(
                 "Needs you", symbol: "hand.raised", on: values.place == .needsYou, id: "needsYou",
-                badge: values.needsYou, note: values.shippingNote, action: actions.openNeedsYou)
+                badge: values.needsYou, note: values.shippingNote, failureNote: values.failureNote, action: actions.openNeedsYou)
             place(
                 "Talk", symbol: "waveform", on: false, id: "talk", note: values.talking ? "Talking" : nil, hint: "Starts a talk with your voice agent",
                 action: actions.talk)
@@ -710,17 +722,19 @@ struct PhoneDrawer: View {
     }
 
     private func place(
-        _ title: String, symbol: String, on: Bool, id: String, badge: Int = 0, note: String? = nil, hint: String = "",
+        _ title: String, symbol: String, on: Bool, id: String, badge: Int = 0, note: String? = nil,
+        failureNote: String? = nil, hint: String = "",
         action: @escaping @MainActor () -> Void
     ) -> some View {
         place(
             title, icon: Image(systemName: symbol).phoneFont(D.placeIcon).foregroundStyle(C.text), on: on, id: id, badge: badge, note: note,
-            hint: hint, action: action)
+            failureNote: failureNote, hint: hint, action: action)
     }
 
     /// A place with an icon of its own: Chief's mark.
     private func place<Icon: View>(
-        _ title: String, icon: Icon, on: Bool, id: String, badge: Int = 0, note: String? = nil, hint: String = "",
+        _ title: String, icon: Icon, on: Bool, id: String, badge: Int = 0, note: String? = nil,
+        failureNote: String? = nil, hint: String = "",
         action: @escaping @MainActor () -> Void
     ) -> some View {
         Button(action: action) {
@@ -732,7 +746,14 @@ struct PhoneDrawer: View {
                     .phoneFont(D.placeSize, .medium)
                     .foregroundStyle(C.text)
                 Spacer(minLength: 0)
-                if let note {
+                if let failureNote {
+                    VStack(alignment: .trailing, spacing: 0) {
+                        if let note { Text(note).foregroundStyle(C.accent) }
+                        Text(failureNote).foregroundStyle(C.del)
+                    }
+                    .phoneFont(D.noteSize)
+                    .fixedSize(horizontal: false, vertical: true)
+                } else if let note {
                     Text(note).phoneFont(D.noteSize).foregroundStyle(C.accent)
                 }
                 if badge > 0 {
@@ -751,7 +772,7 @@ struct PhoneDrawer: View {
             .contentShape(Rectangle())
         }
         .buttonStyle(PhonePlainStyle())
-        .accessibilityLabel(Self.placeLabel(title, badge: badge, note: note))
+        .accessibilityLabel(Self.placeLabel(title, badge: badge, note: note, failureNote: failureNote))
         .accessibilityHint(hint)
         .accessibilityAddTraits(on ? [.isSelected] : [])
         .accessibilityIdentifier("drawer.\(id)")
@@ -818,6 +839,8 @@ struct PhoneDrawer: View {
         row.openSelection(chat, source: source, actions: actions, dismiss: clearSearch)
     }
 
+    private var reviewVisible: Bool { visible && !railCovered && phase == .active && project == nil && grouping == .status }
+
     private func row(_ row: PhoneDrawerRow, marked: Bool, replies: PhoneDrawerReply?) -> some View {
         let here = onScreen(row)
         let expanded = isOpen(row)
@@ -831,7 +854,11 @@ struct PhoneDrawer: View {
         var spoken = row.displayWorkspace
         let status = project == nil && grouping == .status
         let ready = status ? values.statusShipping(row, on: source) : nil
-        let showAction = status ? spoken.state != .failed && (ready != nil || pending)
+        let failed: PhoneHomeReview? = if reviewVisible, review?.checksFailed == true,
+            values.rows.count(where: { $0.id == row.id }) == 1, let model = actions.searchActions?.model,
+            let target = PhoneHomeReview(row, in: values.groupHosts),
+            target.failedChecksSheet(in: model) != nil { target } else { nil }
+        let showAction = status ? spoken.state != .failed && (ready != nil || pending || failed != nil)
             : (project == nil ? grouping == .stages : stage != nil)
         let next = showAction && source?.connectionID != nil ? row.stageAction : nil
         let subtitle = next?.subtitle(pending: pending) ?? ""
@@ -913,12 +940,15 @@ struct PhoneDrawer: View {
                     }
                 }
                 if let next, let source {
-                    let button = PhoneDrawerStageButton(action: next, row: row, machine: source.machine, review: review) {
+                    let button = PhoneDrawerStageButton(action: next, row: row, machine: source.machine, review: review) { [visit = reviewVisit] in
                         guard visible else { return }
                         if status {
                             guard grouping == .status, actions.canOpenPlaces(), let model = actions.searchActions?.model,
                                   let host = row.currentHost(source, in: model) else { return }
-                            if let ready {
+                            if let failed {
+                                guard visit == reviewVisit, failed.source == source,
+                                      failed.failedChecksSheet(in: model) != nil else { return }
+                            } else if let ready {
                                 guard ready.sheet(in: model) != nil else { return }
                             } else {
                                 guard let current = PhoneHomeReview(row, in: PhoneDrawerGroups.live(model)),

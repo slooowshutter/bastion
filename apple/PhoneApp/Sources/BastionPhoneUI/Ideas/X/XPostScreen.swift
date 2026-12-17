@@ -539,7 +539,7 @@ struct OpenOnXButton: View {
     }
 }
 
-/// "Started in <project>" for a while after a Build it (6.3), by its ask.
+/// "Started in <project>" after a Build it (6.3), by its ask.
 struct BuildStartedNote: Equatable, Sendable {
     var askID: String
     var project: String
@@ -563,15 +563,22 @@ struct BuildStartedNote: Equatable, Sendable {
         show(note, in: shown)
     }
 
-    /// Shows `note` in `shown`, then takes it away after `seconds`, unless
-    /// another Build it came since: a timer only clears its own note.
+    /// A verified build may take longer than a toast to produce a chat.
+    /// Its actions stay with this visit. Other notices still expire.
     @MainActor static func show(_ note: BuildStartedNote, in shown: Binding<BuildStartedNote?>, for seconds: Double = 6) {
         withAnimation(.spring(duration: 0.35)) { shown.wrappedValue = note }
+        guard note.receipt == nil else { return }
         Task {
-            try? await Task.sleep(for: .seconds(seconds))
-            guard shown.wrappedValue == note else { return }
-            withAnimation(.easeOut(duration: 0.25)) { shown.wrappedValue = nil }
+            do { try await Task.sleep(for: .seconds(seconds)) }
+            catch is CancellationError { return }
+            catch { ideasLog.error("Build receipt delay failed: \(String(describing: error), privacy: .private)") }
+            note.dismiss(in: shown)
         }
+    }
+
+    @MainActor func dismiss(in shown: Binding<BuildStartedNote?>) {
+        guard shown.wrappedValue == self else { return }
+        withAnimation(.easeOut(duration: 0.25)) { shown.wrappedValue = nil }
     }
 }
 
@@ -583,28 +590,43 @@ struct BuildStartedBanner: View {
 
     var body: some View {
         if let note = shown {
+            let current = note.receipt.map { $0.askID == note.askID && receipt?.isCurrent($0) == true } ?? true
             VStack(alignment: .leading, spacing: 0) {
-                line(note.project)
+                line(note)
                 if let receipt, note.receipt != nil {
                     Divider()
-                    Button {
-                        Task { await receipt.open(note, in: $shown) }
-                    } label: {
-                        HStack(spacing: 10) {
-                            Image(systemName: "bubble.left")
-                            Text(note.checking ? "Checking…" : "Open chat")
-                            Spacer(minLength: 0)
-                            Image(systemName: "chevron.right").phoneFont(X.bannerSize - 3, .bold)
+                    HStack {
+                        Button {
+                            Task { await receipt.open(note, in: $shown) }
+                        } label: {
+                            HStack(spacing: 10) {
+                                Image(systemName: "bubble.left")
+                                Text(note.checking ? "Checking…" : "Open chat")
+                                    .fixedSize(horizontal: false, vertical: true)
+                                Spacer(minLength: 0)
+                                Image(systemName: "chevron.right").phoneFont(X.bannerSize - 3, .bold)
+                            }
+                            .phoneFont(X.bannerSize, .semibold)
+                            .foregroundStyle(C.accent)
+                            .frame(minHeight: PhoneTheme.Metric.tap)
+                            .contentShape(Rectangle())
                         }
-                        .phoneFont(X.bannerSize, .semibold)
-                        .foregroundStyle(C.accent)
-                        .frame(minHeight: PhoneTheme.Metric.tap)
-                        .contentShape(Rectangle())
+                        .disabled(note.checking)
+                        .accessibilityLabel(note.checking ? "Checking…" : "Open chat")
+                        .accessibilityIdentifier("build.started.chat")
+                        Button { note.dismiss(in: $shown) } label: {
+                            Image(systemName: "xmark")
+                                .phoneFont(X.bannerSize, .semibold)
+                                .foregroundStyle(C.soft)
+                                .frame(minWidth: PhoneTheme.Metric.tap, minHeight: PhoneTheme.Metric.tap)
+                                .contentShape(Rectangle())
+                        }
+                        .keyboardShortcut(.cancelAction)
+                        .accessibilityLabel("Dismiss build receipt")
+                        .accessibilityIdentifier("build.started.dismiss")
                     }
                     .buttonStyle(PhonePlainStyle())
-                    .disabled(note.checking)
-                    .accessibilityLabel(note.checking ? "Checking…" : "Open chat")
-                    .accessibilityIdentifier("build.started.chat")
+                    .accessibilityAction(.escape) { note.dismiss(in: $shown) }
                 }
                 if let message = note.message {
                     Text(verbatim: message)
@@ -621,11 +643,15 @@ struct BuildStartedBanner: View {
             .overlay(RoundedRectangle(cornerRadius: X.bannerRadius, style: .continuous).strokeBorder(C.lineStrong, lineWidth: PhoneTheme.Metric.hairline))
             .accessibilityElement(children: .contain)
             .accessibilityIdentifier("build.started")
+            .disabled(!current)
+            .onChange(of: current, initial: true) { if !current { note.dismiss(in: $shown) } }
+            .onDisappear { if note.receipt != nil { note.dismiss(in: $shown) } }
         }
     }
 
-    private func line(_ project: String) -> some View {
-        HStack(spacing: 10) {
+    private func line(_ note: BuildStartedNote) -> some View {
+        let project = note.project
+        return HStack(spacing: 10) {
             Image(systemName: "checkmark.circle.fill")
                 .phoneFont(X.bannerSize + 2)
                 .foregroundStyle(C.add)
@@ -635,7 +661,11 @@ struct BuildStartedBanner: View {
                 .lineLimit(1)
                 .truncationMode(.middle)
             Spacer(minLength: 8)
-            Button { shown = nil; showAsks() } label: {
+            Button {
+                guard shown == note else { return }
+                shown = nil
+                showAsks()
+            } label: {
                 HStack(spacing: 3) {
                     Text("Asks")
                         .phoneFont(X.bannerSize, .semibold)

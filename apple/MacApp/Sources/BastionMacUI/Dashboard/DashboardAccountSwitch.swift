@@ -51,6 +51,7 @@ struct DashboardUsageSwitch<Policy: UsageLimitPolicy, Detail: View>: View {
     let enabled: Bool
     let resolve: @MainActor () -> UsageChange<Policy>.Target?
     var notice: (@MainActor () -> String?)? = nil
+    var restartHeld = false
     @State var action = UsageChange<Policy>()
     @ViewBuilder var detail: () -> Detail
     @State private var asking = false
@@ -65,10 +66,10 @@ struct DashboardUsageSwitch<Policy: UsageLimitPolicy, Detail: View>: View {
                     .font(look.ui(DashboardMetrics.bodyFont, .medium))
                     .foregroundStyle(look.strong)
                 Spacer(minLength: 0)
-                Text(policy.automatic ? "Automatic" : "Manual")
+                Text(restartHeld ? "Off" : policy.automatic ? "Automatic" : "Manual")
                     .font(look.ui(DashboardMetrics.smallFont))
                     .accessibilityHidden(true)
-                Toggle(isOn: Binding(get: { policy.automatic }, set: { change($0) })) {
+                Toggle(isOn: Binding(get: { !restartHeld && policy.automatic }, set: { change($0) })) {
                     Text(verbatim: switchLabel)
                 }
                 .toggleStyle(.switch)

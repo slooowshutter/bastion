@@ -159,7 +159,8 @@ public struct ChatListChange: Equatable, Sendable {
 ///   with the line height `userTextLineHeight` and inline code of
 ///   `userCodeSize`. Its blocks are drawn as the blocks of a text of the
 ///   agent are, with `gapParagraph` between two blocks and `gapListItem`
-///   between two list items. Under the blocks, when it has attachments:
+///   between two list items. A verified Data chip of this visit goes above
+///   the blocks. Under the blocks, when it has ordinary attachments:
 ///   `chipsSpace`, then one chip for each, from the left, `chipGap` apart. A
 ///   chip that does not fit starts a new line `chipGap` lower. A chip is
 ///   `chipHeight` high with corners of `chipRadius`, `raised` behind,
@@ -360,6 +361,7 @@ public final class ChatListView: NSView {
             if newValue?.id != currentHost?.id {
                 pendingDecisions = [:]
                 pendingArtifacts = [:]
+                pendingDataChips = [:]
             }
             currentHost = newValue
             hostDirty = true
@@ -378,6 +380,7 @@ public final class ChatListView: NSView {
             guard newValue != currentChatID else { return }
             pendingDecisions = [:]
             pendingArtifacts = [:]
+            pendingDataChips = [:]
             currentChatID = newValue
             chatChanged = true
             if tableRows.isEmpty { needsLayout = true }
@@ -554,10 +557,12 @@ public final class ChatListView: NSView {
     private var pendingRows: [ChatRow] = []
     private var pendingDecisions = ChatApprovalOutcome.Groups()
     private var pendingArtifacts = ChatArtifactReference.Groups()
+    private var pendingDataChips: [String: SentDataChip] = [:]
     /// The rows that the table shows.
     private var tableRows: [ChatRow] = []
     private var tableDecisions = ChatApprovalOutcome.Groups()
     private var tableArtifacts = ChatArtifactReference.Groups()
+    private var tableDataChips: [String: SentDataChip] = [:]
     private var pendingHasOlder = false
     private var loadOlderSent = false
     private var didReload = false
@@ -746,21 +751,31 @@ public final class ChatListView: NSView {
         queueRows(rows, hasOlder: hasOlder, decisions: [:])
     }
 
-    func setRows(_ rows: [ChatRow], hasOlder: Bool, state: ChatState, chat: ShownChat, artifacts: ChatArtifactReference.Groups = [:]) {
-        let matches = currentChatID == chat.chatID && (currentHost == nil || currentHost?.id == chat.hostID)
-        queueRows(rows, hasOlder: hasOlder, decisions: matches ? ChatApprovalOutcome.groups(rows, state: state, chat: chat) : [:],
-                  artifacts: matches ? artifacts : [:])
+    func clearDataChips() {
+        guard !pendingDataChips.isEmpty else { return }
+        pendingDataChips = [:]
+        scheduleFrame()
     }
 
-    private func queueRows(_ rows: [ChatRow], hasOlder: Bool, decisions: ChatApprovalOutcome.Groups, artifacts: ChatArtifactReference.Groups = [:]) {
+    func setRows(_ rows: [ChatRow], hasOlder: Bool, state: ChatState, chat: ShownChat, artifacts: ChatArtifactReference.Groups = [:],
+                 dataChips: [String: SentDataChip] = [:]) {
+        let matches = currentChatID == chat.chatID && (currentHost == nil || currentHost?.id == chat.hostID)
+        queueRows(rows, hasOlder: hasOlder, decisions: matches ? ChatApprovalOutcome.groups(rows, state: state, chat: chat) : [:],
+                  artifacts: matches ? artifacts : [:], dataChips: matches ? dataChips : [:])
+    }
+
+    private func queueRows(_ rows: [ChatRow], hasOlder: Bool, decisions: ChatApprovalOutcome.Groups,
+                           artifacts: ChatArtifactReference.Groups = [:], dataChips: [String: SentDataChip] = [:]) {
         pendingRows = rows
         pendingDecisions = decisions
         pendingArtifacts = artifacts
+        pendingDataChips = dataChips
         pendingHasOlder = hasOlder
         // Card A945d: also a row that keeps its ID and changes (a streamed
         // answer, a tool that ends): on the screen, only a frame applies it.
         // A frame already asked for applies them all: no need to compare.
-        if displayLink == nil, pendingDecisions != tableDecisions || pendingArtifacts != tableArtifacts || shown(rows) != tableRows {
+        if displayLink == nil, pendingDecisions != tableDecisions || pendingArtifacts != tableArtifacts
+            || pendingDataChips != tableDataChips || shown(rows) != tableRows {
             scheduleFrame()
         }
     }
@@ -815,6 +830,8 @@ public final class ChatListView: NSView {
         tableDecisions = pendingDecisions
         let oldArtifacts = tableArtifacts
         tableArtifacts = pendingArtifacts
+        let oldDataChips = tableDataChips
+        tableDataChips = pendingDataChips
 
         var change = ChatListChange()
         /// The rows of a part that the owner opened or closed in this pass.
@@ -843,10 +860,12 @@ public final class ChatListView: NSView {
             for (i, row) in newRows.enumerated() where oldIndex[row.id] == nil { inserted.insert(i) }
 
             // A pending request can replace a group, then return its ID with a different height.
-            for i in removed where oldDecisions[oldRows[i].id] != nil || oldArtifacts[oldRows[i].id] != nil {
+            for i in removed where oldDecisions[oldRows[i].id] != nil || oldArtifacts[oldRows[i].id] != nil
+                || oldDataChips[oldRows[i].id] != nil {
                 heightCache.removeValue(forKey: cacheKey(oldRows[i].id))
             }
-            for i in inserted where tableDecisions[newRows[i].id] != nil || tableArtifacts[newRows[i].id] != nil {
+            for i in inserted where tableDecisions[newRows[i].id] != nil || tableArtifacts[newRows[i].id] != nil
+                || tableDataChips[newRows[i].id] != nil {
                 heightCache.removeValue(forKey: cacheKey(newRows[i].id))
             }
             tableRows = newRows
@@ -896,7 +915,7 @@ public final class ChatListView: NSView {
             var valueChanged = Set<String>()
             for row in newRows {
                 if let oldI = oldIndex[row.id], oldRows[oldI] != row || oldDecisions[row.id] != tableDecisions[row.id]
-                    || oldArtifacts[row.id] != tableArtifacts[row.id] {
+                    || oldArtifacts[row.id] != tableArtifacts[row.id] || oldDataChips[row.id] != tableDataChips[row.id] {
                     reloadIDs.insert(row.id)
                     valueChanged.insert(row.id)
                 }
@@ -920,7 +939,7 @@ public final class ChatListView: NSView {
                         clipToggledRows()
                         noteHeights(reload)
                     }
-                    if oldArtifacts != tableArtifacts { preservingFileSelection(reloadRows) }
+                    if oldArtifacts != tableArtifacts || oldDataChips != tableDataChips { preservingFileSelection(reloadRows) }
                     else { reloadRows() }
                 }
             }
@@ -1161,7 +1180,8 @@ public final class ChatListView: NSView {
     /// True when the next `applyPending` has something to do.
     private var hasPendingWork: Bool {
         lookDirty || startDirty || hostDirty || offDirty || noticeDirty || !keptDirty.isEmpty || !expandDirty.isEmpty
-            || pendingDecisions != tableDecisions || pendingArtifacts != tableArtifacts || shown(pendingRows) != tableRows
+            || pendingDecisions != tableDecisions || pendingArtifacts != tableArtifacts
+            || pendingDataChips != tableDataChips || shown(pendingRows) != tableRows
     }
 
     @objc private func frameTick() {
@@ -1643,6 +1663,8 @@ public final class ChatListView: NSView {
         var shown: [ChatTextBlock] = []
         /// The top of each block inside the bubble, and its height.
         var blocks: [(top: CGFloat, height: CGFloat)] = []
+        var dataChip: SentDataChip?
+        var files: [AttachmentChip] = []
         var chipsTop: CGFloat = 0
         /// Card A3002. The line of the author above the bubble: its height with its gap, 0 for the owner.
         var authorTop: CGFloat = 0
@@ -1722,15 +1744,27 @@ public final class ChatListView: NSView {
             }
             used = max(used, blockUsedWidth(block, spec: folding ? userSpec : spec(of: user, block: index), width: widest))
         }
-        if !user.attachments.isEmpty {
-            let row = user.attachments.reduce(-Theme.Chat.chipGap) { $0 + chipWidth($1, maxWidth: widest) + Theme.Chat.chipGap }
+        var layout = BubbleLayout()
+        layout.files = user.attachments
+        if user.author == .owner, let chip = tableDataChips[user.id],
+           let index = layout.files.firstIndex(where: { $0.path.utf8.elementsEqual(chip.display.path.utf8) &&
+               $0.mediaType.utf8.elementsEqual(chip.display.mediaType.utf8) }) {
+            layout.dataChip = chip
+            layout.files.remove(at: index)
+            used = max(used, chipWidth(chip.display, maxWidth: widest))
+        }
+        if !layout.files.isEmpty {
+            let row = layout.files.reduce(-Theme.Chat.chipGap) { $0 + chipWidth($1, maxWidth: widest) + Theme.Chat.chipGap }
             used = max(used, row)
         }
         if folding { used = max(used, foldWidth(user, open: currentExpanded.contains(rowID ?? user.id))) }
-        var layout = BubbleLayout()
         layout.shown = shown
         layout.inner = min(widest, ceil(used) + 1)
         var y = padY
+        if layout.dataChip != nil {
+            y += Theme.Chat.chipHeight
+            if !shown.isEmpty { y += Theme.Chat.chipsSpace }
+        }
         var previousListItem = false
         for (index, block) in shown.enumerated() {
             if index > 0 {
@@ -1748,10 +1782,10 @@ public final class ChatListView: NSView {
             layout.foldTop = y
             y += Theme.ChiefChat.foldLine
         }
-        if !user.attachments.isEmpty {
-            if !shown.isEmpty { y += Theme.Chat.chipsSpace }
+        if !layout.files.isEmpty {
+            if !shown.isEmpty || layout.dataChip != nil { y += Theme.Chat.chipsSpace }
             layout.chipsTop = y
-            y += chipsHeight(user.attachments, width: layout.inner)
+            y += chipsHeight(layout.files, width: layout.inner)
         }
         layout.authorTop = user.author == .owner ? 0 : Theme.ChiefChat.authorLine + Theme.ChiefChat.authorGap
         layout.bubble = NSSize(width: layout.inner + 2 * padX, height: y + padY)
@@ -1806,6 +1840,16 @@ public final class ChatListView: NSView {
         bubble.layer?.cornerRadius = Theme.Chat.bubbleRadius
         paintBubble(bubble, author: user.author)
         container.addSubview(bubble)
+        if let data = layout.dataChip {
+            let chip = makeChip(data.display, maxWidth: layout.inner, symbol: data.symbol)
+            chip.identifier = NSUserInterfaceItemIdentifier("chat.data.chip")
+            chip.toolTip = data.description
+            chip.setAccessibilityElement(true)
+            chip.setAccessibilityRole(.staticText)
+            chip.setAccessibilityLabel(data.description)
+            chip.frame.origin = NSPoint(x: Theme.Chat.bubblePaddingX, y: Theme.Chat.bubblePaddingY)
+            bubble.addSubview(chip)
+        }
         let folding = folds(user)
         for (index, (block, place)) in zip(layout.shown, layout.blocks).enumerated() {
             let view =
@@ -1823,9 +1867,9 @@ public final class ChatListView: NSView {
         if let foldTop = layout.foldTop {
             bubble.addSubview(makeFoldLine(user, rowID: rowID, origin: NSPoint(x: Theme.Chat.bubblePaddingX, y: foldTop), width: layout.inner))
         }
-        if !user.attachments.isEmpty {
+        if !layout.files.isEmpty {
             let chips = ChatFlipView(frame: NSRect(x: Theme.Chat.bubblePaddingX, y: 0, width: layout.inner, height: layout.bubble.height))
-            makeChips(user.attachments, width: layout.inner, into: chips, at: layout.chipsTop)
+            makeChips(layout.files, width: layout.inner, into: chips, at: layout.chipsTop)
             bubble.addSubview(chips)
         }
 
@@ -1976,14 +2020,14 @@ public final class ChatListView: NSView {
         Theme.Chat.chipPaddingX + Theme.Chat.chipIcon + Theme.Chat.chipInnerGap + chipNameWidth(attachment, maxWidth: maxWidth) + Theme.Chat.chipPaddingX
     }
 
-    private func makeChip(_ attachment: AttachmentChip, maxWidth: CGFloat) -> NSView {
+    private func makeChip(_ attachment: AttachmentChip, maxWidth: CGFloat, symbol: String? = nil) -> NSView {
         let width = chipWidth(attachment, maxWidth: maxWidth)
         let chip = ChatFlipView(frame: NSRect(x: 0, y: 0, width: width, height: Theme.Chat.chipHeight))
         chip.wantsLayer = true
         chip.layer?.backgroundColor = Theme.Color.raised.cgColor
         chip.layer?.cornerRadius = Theme.Chat.chipRadius
 
-        let symbolName = attachment.mediaType.hasPrefix("image/") ? "photo" : "doc"
+        let symbolName = symbol ?? (attachment.mediaType.hasPrefix("image/") ? "photo" : "doc")
         let icon = symbolView(symbolName, size: Theme.Chat.chipIcon, color: Theme.Color.soft)
         icon.frame.origin = NSPoint(x: Theme.Chat.chipPaddingX, y: (Theme.Chat.chipHeight - Theme.Chat.chipIcon) / 2)
         chip.addSubview(icon)

@@ -41,6 +41,7 @@ struct PhoneUsageToggle<Policy: UsageLimitPolicy>: View {
     let spoken: String
     let question: String
     var notice: (@MainActor () -> String?)? = nil
+    var held = false
     var activity: (@MainActor (UUID, Bool) -> Void)?
 
     @State private var action = UsageChange<Policy>()
@@ -51,7 +52,7 @@ struct PhoneUsageToggle<Policy: UsageLimitPolicy>: View {
     var body: some View {
         let policy = target.policy
         VStack(alignment: .leading, spacing: H.gap) {
-            Toggle(isOn: Binding(get: { policy.automatic }, set: { change($0) })) {
+            Toggle(isOn: Binding(get: { !held && policy.automatic }, set: { change($0) })) {
                 Text(verbatim: label)
                     .phoneFont(H.rowSize, .semibold).foregroundStyle(C.text)
                     .fixedSize(horizontal: false, vertical: true)
@@ -59,7 +60,7 @@ struct PhoneUsageToggle<Policy: UsageLimitPolicy>: View {
             .toggleStyle(.switch)
             .tint(C.accent)
             .frame(minHeight: M.tap)
-            .disabled(task != nil || action.busy || action.prepared)
+            .disabled(held || task != nil || action.busy || action.prepared)
             .accessibilityLabel(Text(verbatim: spoken))
             .accessibilityIdentifier(scope + ".toggle")
             if let message = action.message {
@@ -106,7 +107,7 @@ struct PhoneUsageToggle<Policy: UsageLimitPolicy>: View {
     }
 
     private func change(_ automatic: Bool) {
-        guard task == nil, !action.busy, !action.prepared, automatic != target.policy.automatic else { return }
+        guard !held, task == nil, !action.busy, !action.prepared, automatic != target.policy.automatic else { return }
         task = Task {
             defer { task = nil }
             if await action.prepare(target, current: { current() }), !Task.isCancelled {

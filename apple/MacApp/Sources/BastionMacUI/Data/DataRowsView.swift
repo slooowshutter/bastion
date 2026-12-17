@@ -4,6 +4,7 @@ import SwiftUI
 struct DataRowsView: View {
     @ObservedObject var model: DataModel
     var inspecting: Binding<Bool>?
+    @State private var pinnedTable: UUID?
 
     var body: some View {
         VStack(spacing: 0) {
@@ -24,7 +25,7 @@ struct DataRowsView: View {
                 }
             }
             if let result = model.rows {
-                DataResultGrid(result: result, model: model, inspecting: inspecting)
+                DataResultGrid(result: result, model: model, inspecting: inspecting, pinnedTable: $pinnedTable)
                     .id(model.sortColumn).id(model.descending).id(model.filterID)
                 DataAgentBar(model: model, result: result)
                 if let row = model.rowIndex, let column = model.columnIndex,
@@ -397,6 +398,7 @@ struct DataCellInspector: View {
     @ObservedObject var model: DataModel
     var wide = false
     @State private var presentation: UUID?
+    @StateObject private var mount = InspectorMount.Marker()
 
     var body: some View {
         VStack(spacing: 0) {
@@ -419,8 +421,32 @@ struct DataCellInspector: View {
             }
             details
         }
+        .background(InspectorMount(marker: mount))
         .onAppear { presentation = UUID() }
-        .onDisappear { presentation = nil }
+        .onDisappear {
+            if let presentation { model.dismissFullCell(presentation) }
+            presentation = nil
+        }
+        .onReceive(NotificationCenter.default.publisher(for: NSWindow.willBeginSheetNotification)) { note in
+            guard let window = note.object as? NSWindow, let presentation,
+                  window === mount.window || window === mount.window?.parent else { return }
+            model.dismissFullCell(presentation)
+            self.presentation = UUID()
+        }
+    }
+
+    private struct InspectorMount: NSViewRepresentable {
+        final class Marker: NSView, ObservableObject {
+            override func hitTest(_ point: NSPoint) -> NSView? { nil }
+            var available: Bool {
+                guard let window, !isHiddenOrHasHiddenAncestor, window.attachedSheet == nil,
+                      window.parent?.attachedSheet == nil, !window.isMiniaturized else { return false }
+                return (window.contentView as? DockRootView)?.hasSheet != true
+            }
+        }
+        let marker: Marker
+        func makeNSView(context: Context) -> Marker { marker }
+        func updateNSView(_ view: Marker, context: Context) {}
     }
 
     static func position(_ row: Int, rows: BNDataResult, filtered: Bool) -> String {
@@ -503,12 +529,26 @@ struct DataCellInspector: View {
         return "Row \(index + 1)"
     }
 
+    private func primaryKey(_ metadata: BNDataColumn?) -> Bool {
+        guard let metadata, metadata.keyPosition > 0, let selected = model.keySelection,
+              model.error == nil, let rows = model.rows, let table = model.object,
+              let catalog = model.catalogTable(namespace: model.namespace, name: table.name, in: model.browserNamespaces),
+              catalog == table, let columns = DataCellPresentation.columns(catalog, matching: rows),
+              columns.indices.contains(selected.column), columns[selected.column] == metadata else { return false }
+        let positions = columns.map(\.keyPosition).filter { $0 > 0 }.sorted()
+        return positions.enumerated().allSatisfy { Int($1) == $0 + 1 }
+    }
+
     private func value(_ cell: BNDataCell, column: BNDataResultColumn, metadata: BNDataColumn?) -> some View {
         let json = ["json", "jsonb"].contains(column.type.lowercased())
         let type = metadata?.type ?? ""
         let time = DataCellPresentation.time(cell, type: type)
         return VStack(alignment: .leading, spacing: 12) {
             HStack(spacing: 8) {
+                if primaryKey(metadata) {
+                    Image(systemName: "key").foregroundStyle(DataLook.amber)
+                        .accessibilityLabel("Primary key").accessibilityIdentifier("data.cell.primary")
+                }
                 Text(verbatim: column.name).font(DataLook.ui(15, .semibold))
                 Text(verbatim: column.type).font(DataLook.mono()).foregroundStyle(DataLook.mute)
             }
@@ -522,9 +562,10 @@ struct DataCellInspector: View {
                     Text(verbatim: detail).foregroundStyle(DataLook.mute)
                         .accessibilityIdentifier("data.cell.detail")
                     Spacer(minLength: 0)
-                    if model.canShowAll {
-                        Button("Show all") { [revision = model.gridID, row = model.rowIndex, index = model.columnIndex] in
-                            if revision == model.gridID, row == model.rowIndex, index == model.columnIndex { model.showAll() }
+                    if let target = model.fullCell, let presentation {
+                        Button("Show all") {
+                            guard self.presentation == presentation, mount.available else { return }
+                            model.showAll(target, presentation: presentation)
                         }
                         .disabled(model.busy).accessibilityIdentifier("data.showAll")
                     }
@@ -564,6 +605,11 @@ struct DataCellInspector: View {
             }
             .padding(10).frame(maxWidth: .infinity, alignment: .leading)
             .background(DataLook.wash, in: RoundedRectangle(cornerRadius: 8))
+            if let presentation, let visit = model.inspectorFieldVisit {
+                DataRelatedRows(model: model, inspectorIsCurrent: { [source = model.filterSource] in
+                    self.presentation == presentation && model.inspectorFieldVisit == visit && model.filterSource == source
+                })
+            }
         }
         .padding(.horizontal, 16).padding(.vertical, 24)
     }
