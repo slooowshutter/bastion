@@ -1,0 +1,20 @@
+{
+  "save_keeps_head": true,
+  "separate_index_and_worktree": true,
+  "captures_untracked": true,
+  "omits_ignored": true,
+  "delta": [
+    "extra",
+    "new",
+    "tracked"
+  ],
+  "restore_moves_head": true,
+  "restore_index": true,
+  "restore_worktree": true,
+  "restore_untracked": true,
+  "ignored_left_alone": true,
+  "repeat_preserves_mtime": true,
+  "merge_in_progress": 101,
+  "unmerged_index": 102,
+  "ancestor_repository": 103
+}
