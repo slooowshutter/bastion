@@ -131,8 +131,9 @@ struct DashboardAgentMark: View {
     var size: CGFloat = DashboardMetrics.tile
 
     var body: some View {
-        AgentMark(id: id, size: size, ink: look.mark, top: Color(look.tokens.raised),
-                  bottom: DashboardLook.mix(look.tokens.raised, 0.52, look.tokens.sheet), border: look.hairline)
+        // The quiet design shows the mark alone: no tile under it.
+        AgentMark(id: id, size: size, ink: look.mark, top: Quiet.on ? .clear : Color(look.tokens.raised),
+                  bottom: Quiet.on ? .clear : DashboardLook.mix(look.tokens.raised, 0.52, look.tokens.sheet), border: Quiet.on ? .clear : look.hairline)
     }
 }
 
@@ -142,8 +143,22 @@ struct DashboardBadge: View {
     let look: DashboardLook
 
     var body: some View {
+        if Quiet.on { quiet } else { classic }
+    }
+
+    /// The quiet design: the state's dot, then its word in the quiet text.
+    private var quiet: some View {
+        HStack(spacing: 6) {
+            if let dot = look.dot(status) { Circle().fill(dot).frame(width: Quiet.dot, height: Quiet.dot) }
+            Text(status.word).font(look.ui(DashboardMetrics.badgeFont)).foregroundStyle(look.soft).lineLimit(1)
+        }
+        .frame(height: DashboardMetrics.badgeHeight)
+        .fixedSize()
+    }
+
+    private var classic: some View {
         let tone = look.tone(status)
-        HStack(spacing: 5) {
+        return HStack(spacing: 5) {
             switch status {
             case .running: DashboardGlyph(icon: .spinner, size: 12, color: tone.text, line: 1.5)
             case .done: DashboardGlyph(icon: .done, size: 12, color: tone.text, line: 1.5)

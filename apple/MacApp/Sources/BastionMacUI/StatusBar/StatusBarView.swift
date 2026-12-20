@@ -90,7 +90,7 @@ final class StatusBarView: NSView {
         let settings = self.settings
         let before = height
         let preview = canPreview ? settings.stylePreview?.style : nil
-        let picked = StatusBarLooks.look(preview ?? settings.style)
+        let picked = displayedLook(preview ?? settings.style)
         let newLook = picked.style.id != look.style.id
         if newLook { look = picked }
         context.busy = given.contains { $0.id == .working && $0.tone == .busy }
@@ -279,6 +279,12 @@ final class StatusBarView: NSView {
                 .row(StatusBarMenuRowSpec(id: "settings", text: "Status bar settings", leading: .symbol("slider.horizontal.3"), compact: true, run: open)))
         }
         return lines
+    }
+
+    private func displayedLook(_ id: String) -> any StatusBarDrawing {
+        // The quiet design has its own bar in the place of the first look.
+        if Quiet.on, id == StatusBarLooks.all[0].style.id { return QuietBar() }
+        return StatusBarLooks.look(id)
     }
 
     /// The colors and the face of a new theme, which `Theme.style` holds

@@ -14,13 +14,13 @@ enum SidebarColors {
     static var mute: NSColor { Theme.Color.soft }
     /// The web's `--theme-faint`: the soft text at 65 percent over the window, the tokens' `faint`.
     static var faint: NSColor { Theme.style.faint.color() }
-    static var tint: NSColor { Theme.Color.hoverWash }
-    static var press: NSColor { Theme.Color.hover }
+    static var tint: NSColor { Quiet.on ? Theme.Color.text.withAlphaComponent(QuietWash.hover) : Theme.Color.hoverWash }
+    static var press: NSColor { Quiet.on ? Theme.Color.text.withAlphaComponent(QuietWash.selected) : Theme.Color.hover }
     static var line: NSColor { Theme.Color.line }
     /// The panel's color, under the agent's mark.
     static var frame: NSColor { Theme.Color.surface }
     /// The web's one warm object: the agent waits for the owner, and the count of Needs you.
-    static var apricot: NSColor { Theme.Chat.approvalWarm }
+    static var apricot: NSColor { Quiet.on ? Quiet.ask : Theme.Chat.approvalWarm }
     /// Words on the apricot pill: the window's color, as the status bar writes on its colored bar.
     static var onApricot: NSColor { Theme.style.window.color() }
     static var red: NSColor { Theme.Color.del }
@@ -38,7 +38,8 @@ enum SidebarColors {
 
     /// The corner of a button of `height`: the theme's, as the web's `--theme-button-radius`.
     static func corner(_ height: CGFloat) -> CGFloat {
-        Theme.style.corner(Theme.style.spec.buttonRadius, height: height)
+        if Quiet.on { return Quiet.radius }
+        return Theme.style.corner(Theme.style.spec.buttonRadius, height: height)
     }
 }
 
@@ -63,8 +64,12 @@ final class ProjectIconView: NSView {
     private(set) var mark: SidebarMarkView?
 
     /// `projectID` nil: the project is not known.
-    init(projectID: String?, state: AgentDot = .idle) {
+    /// The quiet design's row of a workspace: the state alone, in the middle, and no face.
+    private let dotOnly: Bool
+
+    init(projectID: String?, state: AgentDot = .idle, dotOnly: Bool = false) {
         shown = ProjectFaces.face(of: projectID)
+        self.dotOnly = dotOnly
         self.state = state
         super.init(frame: NSRect(x: 0, y: 0, width: SidebarMetrics.iconBox, height: SidebarMetrics.iconBox))
         wantsLayer = true
@@ -78,6 +83,7 @@ final class ProjectIconView: NSView {
         }
         glyph.imageScaling = .scaleNone
         glyph.imageAlignment = .alignCenter
+        glyph.isHidden = dotOnly
         addSubview(glyph)
         showMark()
     }
@@ -97,6 +103,13 @@ final class ProjectIconView: NSView {
         mark = state == .idle ? nil : SidebarMarkView(dot: state)
         if let mark { addSubview(mark) }
         needsLayout = true
+        needsDisplay = true
+    }
+
+    /// A workspace with nothing to say keeps a faint dot, so every name starts at the same place.
+    override func draw(_ dirtyRect: NSRect) {
+        guard dotOnly, state == .idle else { return }
+        QuietPaint.dot(SidebarColors.faint.withAlphaComponent(0.5), in: bounds)
     }
 
     override func layout() {
@@ -104,6 +117,10 @@ final class ProjectIconView: NSView {
         glyph.frame = bounds
         guard let mark else { return }
         let side = mark.side
+        if dotOnly {
+            mark.frame = NSRect(x: ((bounds.width - side) / 2).rounded(), y: ((bounds.height - side) / 2).rounded(), width: side, height: side)
+            return
+        }
         mark.frame = NSRect(
             x: bounds.maxX + SidebarMetrics.markRight - side, y: bounds.maxY + SidebarMetrics.markBelow - side, width: side, height: side)
     }
@@ -137,7 +154,8 @@ final class SidebarMarkView: NSView {
 
     /// The color of the dot: `nil` for the arc.
     var color: NSColor? {
-        switch dot {
+        if Quiet.on { return dot == .working ? nil : Quiet.color(of: dot) }
+        return switch dot {
         case .needsYou: SidebarColors.apricot
         case .error: SidebarColors.red
         case .unread: SidebarColors.text
@@ -165,7 +183,7 @@ final class SidebarMarkView: NSView {
         head.path = quarter
         head.fillColor = nil
         head.lineWidth = line
-        head.strokeColor = SidebarColors.text.cgColor
+        head.strokeColor = (Quiet.on ? Quiet.run : SidebarColors.text).cgColor
         if Motion.moves {
             let turn = CABasicAnimation(keyPath: "transform.rotation.z")
             turn.fromValue = 0
@@ -179,8 +197,10 @@ final class SidebarMarkView: NSView {
     }
 
     override func draw(_ dirtyRect: NSRect) {
-        SidebarColors.frame.setFill()
-        NSBezierPath(ovalIn: bounds).fill()
+        if superview is ProjectIconView, !Quiet.on {
+            SidebarColors.frame.setFill()
+            NSBezierPath(ovalIn: bounds).fill()
+        }
         guard let color else { return }
         color.setFill()
         let pad = SidebarMetrics.markPad

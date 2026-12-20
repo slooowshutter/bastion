@@ -210,6 +210,12 @@ final class SidebarNavRow: SidebarButton {
         pill.layer?.backgroundColor = SidebarColors.apricot.cgColor
         pill.layer?.cornerRadius = M.pillHeight / 2
         pillField.textColor = SidebarColors.onApricot
+        if Quiet.on {
+            // A number in the color of what waits, and no plate.
+            pill.layer?.backgroundColor = nil
+            pillField.textColor = Quiet.ask
+            pillField.font = SidebarColors.digits(M.headingSize)
+        }
     }
 
     override func layout() {
@@ -375,7 +381,7 @@ final class SidebarWorkspaceRow: SidebarButton {
         } else {
             chiefMark = nil
         }
-        icon = ProjectIconView(projectID: item.projectID, state: mark)
+        icon = ProjectIconView(projectID: item.projectID, state: mark, dotOnly: Quiet.on)
         icon.identifier = NSUserInterfaceItemIdentifier(SidebarID.rowIcon(row.id))
         nameField = shellLabel(row.name, font: SidebarColors.font(M.nameSize), color: SidebarColors.soft)
         nameField.identifier = NSUserInterfaceItemIdentifier(SidebarID.rowName(row.id))

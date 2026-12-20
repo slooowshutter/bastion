@@ -1661,7 +1661,8 @@ extension Theme.Palette {
             // and the amber of the states; its quiet words are a light warm
             // grey (515, 529): apricot at a quarter over `text` and `soft`.
             approvalWarm: Theme.mix(orange, amber, 0.5),
-            approvalWarmSoft: Theme.mix(Theme.mix(orange, amber, 0.5), RGB.mix(tokens.text, tokens.soft, 0.5).color(), 0.25),
+            // The quiet design's words beside a request are plain quiet words.
+            approvalWarmSoft: Quiet.on ? tokens.soft.color() : Theme.mix(Theme.mix(orange, amber, 0.5), RGB.mix(tokens.text, tokens.soft, 0.5).color(), 0.25),
             // Card A914. The web's `mute` (#908F89) and `faint` (#63625E)
             // are Graphite's `soft` at 83 and 52 percent over its `window`.
             listMute: RGB.mix(tokens.soft, tokens.window, 0.83).color(),

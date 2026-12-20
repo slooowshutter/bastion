@@ -104,10 +104,18 @@ final class AppearanceSettings: ObservableObject {
 
     /// Part 22. "Layout": how the pages are built, the web's `appearance.layout` (`notion-layout/store.ts`). Classic
     /// at first. A saved value the app does not know reads as Classic.
+    private var savedLayout: PageLayout {
+        defaults.string(forKey: Key.layout.defaultsKey).flatMap(PageLayout.init(rawValue:)) ?? .classic
+    }
+
     var layout: PageLayout {
-        get { defaults.string(forKey: Key.layout.defaultsKey).flatMap(PageLayout.init(rawValue:)) ?? .classic }
+        get {
+            // The quiet design is drawn over the Sidebar and the pages of this layout only.
+            if Quiet.on, self === Self.current { return .notion }
+            return savedLayout
+        }
         set {
-            guard newValue != layout else { return }
+            guard newValue != savedLayout else { return }
             write(newValue.rawValue, .layout)
             NotificationCenter.default.post(name: Self.layoutDidChange, object: self)
         }
@@ -131,11 +139,11 @@ final class AppearanceSettings: ObservableObject {
 
 /// Card A944. "Restore the defaults" puts the web's values back; the docks lay their tabs out again.
 extension AppearanceSettings: SettingsStore {
-    var isChanged: Bool { savedChatSize != Self.defaultChatSize || !tabCounts || motion != .system || layout != .classic }
+    var isChanged: Bool { savedChatSize != Self.defaultChatSize || !tabCounts || motion != .system || savedLayout != .classic }
 
     func restore() {
         palettePreview.end()
-        if layout != .classic { layout = .classic }
+        if savedLayout != .classic { layout = .classic }
         if savedChatSize != Self.defaultChatSize { chatSize = Self.defaultChatSize }
         if !tabCounts { tabCounts = true }
         if motion != .system { motion = .system }

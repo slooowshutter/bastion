@@ -213,7 +213,9 @@ private struct HomeOverviewPage: View {
         let mode = presentationBinding(keys)
         GeometryReader { proxy in
             let width = proxy.size.width
-            let column = NotionPage<EmptyView>.column(width: width)
+            // The quiet design: the Overview is one column of reading width, under the question and its box.
+            let quiet = Quiet.on && model.layout() != .classic && mode.wrappedValue == .overview
+            let column = quiet ? max(0, min(QuietHomeMetrics.column, width - 2 * QuietHomeMetrics.side)) : NotionPage<EmptyView>.column(width: width)
             // The page "Needs you"'s scroll view: the rows' places and the part of them in view are read as there.
             NeedsYouScroll(onMove: { model.restartNeedsYouDelays() }, onViewport: { model.noteNeedsYouViewport($0) }) {
                 VStack(alignment: .leading, spacing: 0) {
@@ -224,6 +226,8 @@ private struct HomeOverviewPage: View {
                             Button("Back to Overview") { keys.press(.page(.overview)) }
                                 .accessibilityIdentifier("home.projects.back")
                         }
+                    } else if quiet {
+                        QuietHomeStart(model: model, work: work)
                     } else {
                         HomeOverviewTop(model: model, work: work, selection: selection, presentation: mode,
                                         picker: presentationBinding(keys, fromPicker: true))
@@ -232,7 +236,8 @@ private struct HomeOverviewPage: View {
                         if mode.wrappedValue == .overview {
                             VStack(alignment: .leading, spacing: M.partGap) {
                                 HomeOverviewParts(model: model, work: work, usage: usage, column: column, wide: width >= M.wideFrom)
-                                DashboardHourlyActivity(model: model)
+                                // The hours of the day stay on the page "Usage" in the quiet design.
+                                if !quiet { DashboardHourlyActivity(model: model) }
                             }
                         } else if let choice = mode.wrappedValue {
                             HomeWorkspaceViews(model: model, work: work, presentation: choice, width: column, selection: selection)
@@ -243,7 +248,7 @@ private struct HomeOverviewPage: View {
                     .padding(.top, M.partsTop)
                 }
                 .frame(width: column, alignment: .leading)
-                .padding(.top, NotionMetrics.pageTopTight)
+                .padding(.top, quiet ? QuietHomeMetrics.top : NotionMetrics.pageTopTight)
                 .padding(.bottom, NotionMetrics.pageBottom)
                 .frame(maxWidth: .infinity)
             }
@@ -390,7 +395,17 @@ private struct HomeOverviewParts: View {
     var body: some View {
         // Each workspace of the hosts, read once for both parts that show them.
         let workspaces = HomeOverviewData.workspaces(hosts: work.source.hosts(), agents: model.state.all, ports: work.source.ports)
-        if wide {
+        if Quiet.on {
+            // One under the other, in the one column. What runs shows only while something does.
+            VStack(alignment: .leading, spacing: QuietHomeMetrics.partGap) {
+                HomeNeeds(model: model, work: work)
+                HomeWorkspaces(model: model, work: work, workspaces: workspaces)
+                if !HomeOverviewData.running(workspaces).isEmpty {
+                    HomeRunning(model: model, work: work, workspaces: workspaces).padding(.horizontal, QuietHomeMetrics.inset)
+                }
+                HomeLimits(usage: usage).padding(.horizontal, QuietHomeMetrics.inset)
+            }
+        } else if wide {
             let running = min(M.runningMax, max(M.runningMin, (column - 2 * M.columnGap) * M.runningShare))
             let left = max(0, column - M.columnGap - running)
             let shared = max(0, left - M.columnGap)
@@ -426,6 +441,21 @@ struct HomeOverviewHead<Extra: View>: View {
     @ViewBuilder let extra: Extra
 
     var body: some View {
+        if Quiet.on {
+            // A quiet label and its count, over the rows' words; the kinds are the rows' own marks.
+            HStack(alignment: .firstTextBaseline, spacing: M.headGap) {
+                heading
+                Spacer(minLength: 0)
+                action
+            }
+            .padding(.leading, QuietHomeMetrics.inset)
+            .padding(.trailing, QuietHomeMetrics.inset - M.quietInsetX)
+        } else {
+            classic
+        }
+    }
+
+    private var classic: some View {
         ViewThatFits(in: .horizontal) {
             HStack(alignment: .firstTextBaseline, spacing: M.headGap) {
                 heading
@@ -490,10 +520,17 @@ struct HomeOverviewList<Content: View>: View {
     @Environment(\.notionTokens) private var tokens
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 0) { content }
-            .frame(maxWidth: .infinity, alignment: .leading)
-            .clipShape(RoundedRectangle(cornerRadius: M.listRadius))
-            .overlay(RoundedRectangle(cornerRadius: M.listRadius).strokeBorder(tokens.lineShade, lineWidth: 1))
+        if Quiet.on {
+            // No ring and no hairline: rows on the page, a little air between them.
+            VStack(alignment: .leading, spacing: 1) { content }
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .padding(.top, -M.listTop / 2)
+        } else {
+            VStack(alignment: .leading, spacing: 0) { content }
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .clipShape(RoundedRectangle(cornerRadius: M.listRadius))
+                .overlay(RoundedRectangle(cornerRadius: M.listRadius).strokeBorder(tokens.lineShade, lineWidth: 1))
+        }
     }
 }
 
@@ -501,7 +538,7 @@ extension View {
     /// A hairline over a row of a list, except the first.
     func homeOverviewDivider(_ tokens: StyleTokens, first: Bool) -> some View {
         overlay(alignment: .top) {
-            if !first { Rectangle().fill(tokens.lineShade).frame(height: 1) }
+            if !first, !Quiet.on { Rectangle().fill(tokens.lineShade).frame(height: 1) }
         }
     }
 }

@@ -2477,7 +2477,8 @@ public final class ChatListView: NSView {
             var attrs: [NSAttributedString.Key: Any] = [.font: runFont, .foregroundColor: color, .paragraphStyle: paragraph]
             if run.style.contains(.code) {
                 attrs[.font] = Theme.Font.mono(spec.codeSize)
-                attrs[.foregroundColor] = look.notion ? Theme.Color.del : Theme.Color.text
+                // The quiet design keeps code in the text color: red is for what failed.
+                attrs[.foregroundColor] = look.notion && !Quiet.on ? Theme.Color.del : Theme.Color.text
                 attrs[inlineCodeKey] = true
             }
             if run.style.contains(.strike) { attrs[.strikethroughStyle] = NSUnderlineStyle.single.rawValue }

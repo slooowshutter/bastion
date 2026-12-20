@@ -1461,6 +1461,16 @@ public final class ChatController {
         defaults?.set(chatID, forKey: Self.selectedKey(workspaceID))
     }
 
+    /// A chat picked outside its tabs (the Sidebar, the panel of a workspace): its workspace shows it, at once when it
+    /// is the one in front.
+    func pick(_ chatID: String, inWorkspace workspaceID: String) {
+        select(chatID, inWorkspace: workspaceID)
+        changed()
+    }
+
+    /// The chat that the selected workspace shows.
+    var shownChatID: String? { target()?.chatID }
+
     /// "+": a new chat with the defaults of the host, selected. Returns its
     /// ID, or `nil` when the host refused: the notice says why. `agent`
     /// (card A42): an explicit choice; otherwise the saved default, then the

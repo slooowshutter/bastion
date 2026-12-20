@@ -94,11 +94,11 @@ private struct HomeMoreRow: View {
     var body: some View {
         Button(action: action) {
             Text("\(count) more")
-                .font(tokens.ui(M.moreFont))
+                .font(tokens.ui(Quiet.on ? Quiet.text : M.moreFont))
                 .foregroundStyle(Color(tokens.soft))
-                .padding(.horizontal, M.rowInsetX)
-                .frame(maxWidth: .infinity, minHeight: M.moreHeight, alignment: .leading)
-                .background(hovering ? tokens.tintShade : .clear)
+                .padding(.horizontal, Quiet.on ? QuietHomeMetrics.inset + SidebarMetrics.iconBox + SidebarMetrics.rowInnerGap : M.rowInsetX)
+                .frame(maxWidth: .infinity, minHeight: Quiet.on ? Quiet.row + 4 : M.moreHeight, alignment: .leading)
+                .background(RoundedRectangle(cornerRadius: Quiet.on ? Quiet.radius : 0).fill(hovering ? tokens.tintShade : .clear))
                 .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
@@ -573,18 +573,27 @@ private struct HomeNeedFrame<Words: View, Actions: View>: View {
     @ViewBuilder let actions: Actions
     @Environment(\.notionTokens) private var tokens
 
+    /// The quiet design: an agent that waits or failed is a dot of its state, a test or a to-do its small glyph.
+    private var stops: Bool { tone == .orange || tone == .red }
+    private var markBox: CGFloat { Quiet.on ? SidebarMetrics.iconBox : M.icon }
+    private var markGap: CGFloat { Quiet.on ? SidebarMetrics.rowInnerGap : M.rowGap }
+
     var body: some View {
         VStack(alignment: .leading, spacing: M.sublineTop) {
-            HStack(alignment: .center, spacing: M.rowGap) {
+            HStack(alignment: Quiet.on ? .top : .center, spacing: markGap) {
                 Group {
                     if chief {
-                        ChiefMark(color: tone.dot.color, size: NeedsYouChiefMetrics.mark(onTile: M.icon))
+                        ChiefMark(color: Quiet.on ? tone.quietDot : tone.dot.color, size: NeedsYouChiefMetrics.mark(onTile: M.icon))
+                    } else if Quiet.on, stops {
+                        Circle().fill(tone.quietDot).frame(width: Quiet.dot, height: Quiet.dot)
                     } else {
-                        Image(systemName: symbol).font(.system(size: M.glyph, weight: .regular)).foregroundStyle(tone.dot.color)
+                        Image(systemName: symbol).font(.system(size: Quiet.on ? 12 : M.glyph, weight: .regular))
+                            .foregroundStyle(Quiet.on ? Color(tokens.soft) : tone.dot.color)
                     }
                 }
-                .frame(width: M.icon, height: M.icon)
-                .background(RoundedRectangle(cornerRadius: M.iconRadius).fill(tone.wash.color))
+                // As high as the row's buttons, so the mark sits on the line of the title beside them.
+                .frame(width: markBox, height: Quiet.on ? NotionMetrics.smallButtonHeight : markBox)
+                .background(RoundedRectangle(cornerRadius: M.iconRadius).fill(Quiet.on ? Color.clear : tone.wash.color))
                 .accessibilityHidden(true)
                 HomeNeedLayout(stackButtons: stackButtons) {
                     words
@@ -596,12 +605,14 @@ private struct HomeNeedFrame<Words: View, Actions: View>: View {
                     .font(tokens.ui(NotionMetrics.smallFont))
                     .foregroundStyle(problem.tone.map { $0.dot.color } ?? Color(tokens.soft))
                     .fixedSize(horizontal: false, vertical: true)
-                    .padding(.leading, M.icon + M.rowGap)
+                    .padding(.leading, markBox + markGap)
             }
         }
-        .padding(.horizontal, M.rowInsetX)
-        .padding(.vertical, M.rowInsetY)
+        .padding(.horizontal, Quiet.on ? QuietHomeMetrics.inset : M.rowInsetX)
+        .padding(.vertical, Quiet.on ? 4 : M.rowInsetY)
         .frame(maxWidth: .infinity, alignment: .leading)
+        // The one filled block of the page: what an agent waits on.
+        .background(RoundedRectangle(cornerRadius: Quiet.radius).fill(Quiet.on && tone == .orange ? tokens.tintShade : .clear))
     }
 }
 
@@ -659,6 +670,41 @@ private struct HomeNeedWords: View {
     static let tooLong = "Too long to show here whole. Open it on Needs you."
 
     var body: some View {
+        if Quiet.on { quiet } else { classic }
+    }
+
+    /// The quiet design: the title and where it is on one line while they fit, then the request, whole.
+    private var quiet: some View {
+        let name = Text(title).font(tokens.ui(Quiet.text)).foregroundStyle(Color(tokens.text))
+        let spot = Text(place).font(tokens.ui(Quiet.text)).foregroundStyle(Color(tokens.soft)).lineLimit(1).truncationMode(.tail)
+        return VStack(alignment: .leading, spacing: 6) {
+            ViewThatFits(in: .horizontal) {
+                HStack(alignment: .firstTextBaseline, spacing: M.rowGap) {
+                    name.lineLimit(1).fixedSize()
+                    if !place.isEmpty { spot.fixedSize() }
+                }
+                VStack(alignment: .leading, spacing: 2) {
+                    name.fixedSize(horizontal: false, vertical: true)
+                    if !place.isEmpty { spot }
+                }
+            }
+            .frame(minHeight: NotionMetrics.smallButtonHeight)
+            if let request, request.whole {
+                code(request.box)
+                if let body = request.body, !body.isEmpty { code(body) }
+                if let detail = request.detail { soft(detail).fixedSize(horizontal: false, vertical: true) }
+            }
+            ForEach(notes, id: \.self) { note in
+                Text(note)
+                    .font(tokens.ui(NotionMetrics.smallFont))
+                    .foregroundStyle(NotionTone.orange.quietDot)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+    }
+
+    private var classic: some View {
         VStack(alignment: .leading, spacing: M.sublineTop) {
             Text(title)
                 .font(tokens.ui(NotionMetrics.bodyFont, .medium))

@@ -35,7 +35,7 @@ public final class StyleModel {
         }
         saved = loaded
         settings = loaded
-        tokens = StyleTokens(loaded.look, code: loaded.code)
+        tokens = StyleTokens(Quiet.look(of: loaded), code: loaded.code)
     }
 
     public private(set) var settings: StyleSettings
@@ -144,7 +144,7 @@ public final class StyleModel {
     private func display(_ next: StyleSettings) {
         guard next != settings else { return }
         settings = next
-        tokens = StyleTokens(next.look, code: next.code)
+        tokens = StyleTokens(Quiet.look(of: next), code: next.code)
         NotificationCenter.default.post(name: Self.didChange, object: self)
     }
 }
