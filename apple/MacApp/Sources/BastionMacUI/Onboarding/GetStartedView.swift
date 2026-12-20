@@ -339,7 +339,8 @@ public final class GetStartedView: NSView {
         let titleField = gsLabel(title, 17, .medium, color: GS.text)
         titleField.identifier = NSUserInterfaceItemIdentifier(GetStartedID.pageTitle)
         let head = GSHeader(title: titleField, aside: aside)
-        let stack = GSStack(spacing: 24, [head] + body(step))
+        let connections: [NSView] = step == .welcome ? [GetStartedHome(setup: self)] : []
+        let stack = GSStack(spacing: 24, connections + [head] + body(step))
         return stack
     }
 

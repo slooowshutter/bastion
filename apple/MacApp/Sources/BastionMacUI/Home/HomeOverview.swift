@@ -399,6 +399,7 @@ private struct HomeOverviewParts: View {
             // One under the other, in the one column. What runs shows only while something does.
             VStack(alignment: .leading, spacing: QuietHomeMetrics.partGap) {
                 HomeNeeds(model: model, work: work)
+                HomeAgendaView(model: model)
                 HomeWorkspaces(model: model, work: work, workspaces: workspaces)
                 if !HomeOverviewData.running(workspaces).isEmpty {
                     HomeRunning(model: model, work: work, workspaces: workspaces).padding(.horizontal, QuietHomeMetrics.inset)
@@ -412,6 +413,7 @@ private struct HomeOverviewParts: View {
             HStack(alignment: .top, spacing: M.columnGap) {
                 VStack(alignment: .leading, spacing: M.partGap) {
                     HomeNeeds(model: model, work: work)
+                    HomeAgendaView(model: model)
                     HStack(alignment: .top, spacing: M.columnGap) {
                         HomeWorkspaces(model: model, work: work, workspaces: workspaces).frame(width: shared * M.workspacesShare)
                         HomeLimits(usage: usage).frame(width: shared * (1 - M.workspacesShare))
@@ -423,6 +425,7 @@ private struct HomeOverviewParts: View {
         } else {
             VStack(alignment: .leading, spacing: M.partGap) {
                 HomeNeeds(model: model, work: work)
+                HomeAgendaView(model: model)
                 HomeWorkspaces(model: model, work: work, workspaces: workspaces)
                 HomeRunning(model: model, work: work, workspaces: workspaces)
                 HomeLimits(usage: usage)

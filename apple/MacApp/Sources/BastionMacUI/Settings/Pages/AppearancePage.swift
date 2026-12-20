@@ -1,5 +1,6 @@
 import AppKit
 import BastionKit
+import Combine
 import SwiftUI
 
 // Card A941. The Appearance page, the web's `Rows` of the section `appearance` (v11-palette.tsx, with
@@ -16,11 +17,14 @@ extension SettingsPage {
     static func appearance(settings: AppearanceSettings?) -> SettingsPage {
         SettingsPage(
             id: .appearance, label: "Appearance", glyph: .palette, category: "Appearance",
-            rows: { _ in AppearanceRow.all.map(\.row) },
+            rows: { model in AppearanceRow.all.map(\.row) + (model.app == nil ? [] : [HomeConnections.row]) },
             view: { model in AnyView(AppearancePageView(model: model, settings: settings ?? .current)) },
             results: { model, found in
                 let ids = Set(found.map(\.id))
-                return AnyView(AppearanceRowList(model: model, settings: settings ?? .current, rows: AppearanceRow.all.filter { ids.contains($0.id) }))
+                return AnyView(VStack(alignment: .leading, spacing: 0) {
+                    AppearanceRowList(model: model, settings: settings ?? .current, rows: AppearanceRow.all.filter { ids.contains($0.id) })
+                    if ids.contains(HomeConnections.row.id) { HomeConnections(tokens: model.tokens, access: (settings ?? .current).home) }
+                })
             },
             store: { _ in settings ?? .current })
     }
@@ -44,9 +48,13 @@ final class AppearanceSettings: ObservableObject {
     }
 
     private let defaults: UserDefaults
+    let home: HomeAccess
+    private var homeChanges: AnyCancellable?
 
     init(defaults: UserDefaults) {
         self.defaults = defaults
+        home = HomeAccess(defaults: defaults)
+        homeChanges = home.objectWillChange.sink { [weak self] _ in self?.objectWillChange.send() }
     }
 
     /// "Counts on tabs": the changed files on the tab of Changes, the passed checks on the tab of Checks. A change
@@ -139,10 +147,14 @@ final class AppearanceSettings: ObservableObject {
 
 /// Card A944. "Restore the defaults" puts the web's values back; the docks lay their tabs out again.
 extension AppearanceSettings: SettingsStore {
-    var isChanged: Bool { savedChatSize != Self.defaultChatSize || !tabCounts || motion != .system || savedLayout != .classic }
+    var isChanged: Bool {
+        savedChatSize != Self.defaultChatSize || !tabCounts || motion != .system || savedLayout != .classic
+            || !home.enabled.isEmpty || home.classifier != .rules
+    }
 
     func restore() {
         palettePreview.end()
+        home.restore()
         if savedLayout != .classic { layout = .classic }
         if savedChatSize != Self.defaultChatSize { chatSize = Self.defaultChatSize }
         if !tabCounts { tabCounts = true }
@@ -228,6 +240,7 @@ private struct AppearancePageView: View {
     var body: some View {
         SettingsPane(model: model, title: SettingsPage.appearance.label) {
             AppearanceRowList(model: model, settings: settings, rows: AppearanceRow.all)
+            HomeConnections(tokens: model.tokens, access: settings.home).settingsRow(HomeConnections.row.id, model: model)
         }
     }
 }
