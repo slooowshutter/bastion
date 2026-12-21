@@ -154,7 +154,7 @@ final class GSStack: FlippedView, GSSized {
 @MainActor
 final class GSButton: HoverControl, GSSized {
     enum Kind { case primary, secondary, quiet }
-    enum Size { case small, medium }
+    enum Size { case small, medium, full }
 
     let kind: Kind
     let size: GSButton.Size
@@ -173,9 +173,11 @@ final class GSButton: HoverControl, GSSized {
         refresh()
     }
 
-    private var height: CGFloat { size == .small ? 30 : 36 }
+    private var height: CGFloat { size == .full ? 44 : size == .small ? 30 : 36 }
     private var pad: CGFloat { size == .small ? 12 : 16 }
-    private var titleFont: NSFont { GS.font(size == .small ? 13 : 13.5, kind == .primary ? .medium : .regular) }
+    private var titleFont: NSFont {
+        size == .full ? GS.font(15, .semibold) : GS.font(size == .small ? 13 : 13.5, kind == .primary ? .medium : .regular)
+    }
 
     var width: CGFloat { shellTextSize(title, font: titleFont).width + 2 * pad }
     func height(forWidth width: CGFloat) -> CGFloat { height }
@@ -221,7 +223,7 @@ final class GSButton: HoverControl, GSSized {
 
     override func draw(_ dirtyRect: NSRect) {
         let rect = bounds
-        let radius = GS.buttonRadius(height: rect.height)
+        let radius = size == .full ? HomeOverviewMetrics.listRadius : GS.buttonRadius(height: rect.height)
         let fill: NSColor?
         switch kind {
         case .primary: fill = isHovered && !isOff ? GS.primaryHover : GS.text

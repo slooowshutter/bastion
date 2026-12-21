@@ -55,6 +55,7 @@ struct HomeAgendaItem: Identifiable, Equatable, Sendable {
     var emphasized = false
     var url: URL?
     var nextChange: Date?
+    var eventDate: Date?
 
     // Keep an identifier from Mail or EventKit inside a single path component.
     static func link(_ prefix: String, _ id: String) -> URL? {
@@ -116,7 +117,7 @@ struct HomeAgenda: Sendable {
             return HomeAgendaItem(
                 id: "\(event.id)-\(event.start.timeIntervalSinceReferenceDate)", title: event.title, detail: detail,
                 when: day + label, emphasized: ongoing, url: HomeAgendaItem.link("ical://ekevent/", event.id),
-                nextChange: event.start > now ? event.start : event.end > now ? event.end : nil)
+                nextChange: event.start > now ? event.start : event.end > now ? event.end : nil, eventDate: event.start)
         }
     }
 

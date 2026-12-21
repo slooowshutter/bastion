@@ -192,7 +192,7 @@ final class DockWorkShell: WorkShell {
         var all: [String: [SidebarChat]] = [:]
         for workspace in state.workspaces where workspace.state == .ready {
             let chats = chat.chats(ofWorkspace: workspace.workspaceID, onHost: hostID)
-            guard chats.count > 1 else { continue }
+            guard !chats.isEmpty else { continue }
             all[workspace.workspaceID] = chats.map { SidebarChat(id: $0.chatID, title: $0.title, dot: chat.dot(of: $0, onHost: hostID)) }
         }
         sidebar.chats = all

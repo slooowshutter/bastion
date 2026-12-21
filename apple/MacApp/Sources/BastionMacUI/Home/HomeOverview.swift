@@ -190,6 +190,7 @@ private struct HomeOverviewPage: View {
     // Dashboard composes several views. Only a single layout can be saved.
     @State private var presentation: HomeWorkspaceMode? = .overview
     @StateObject private var selection = HomeWorkspaceSelection()
+    @State private var design = HomeDesign.initial
 
     // Opening a saved view or a Dashboard tile must not replace the owner's last direct choice.
     private func presentationBinding(_ keys: DashboardPageKeys, fromPicker: Bool = false) -> Binding<HomeWorkspaceMode?> {
@@ -213,7 +214,6 @@ private struct HomeOverviewPage: View {
         let mode = presentationBinding(keys)
         GeometryReader { proxy in
             let width = proxy.size.width
-            // The quiet design: the Overview is one column of reading width, under the question and its box.
             let quiet = Quiet.on && model.layout() != .classic && mode.wrappedValue == .overview
             let column = quiet ? max(0, min(QuietHomeMetrics.column, width - 2 * QuietHomeMetrics.side)) : NotionPage<EmptyView>.column(width: width)
             // The page "Needs you"'s scroll view: the rows' places and the part of them in view are read as there.
@@ -226,16 +226,14 @@ private struct HomeOverviewPage: View {
                             Button("Back to Overview") { keys.press(.page(.overview)) }
                                 .accessibilityIdentifier("home.projects.back")
                         }
-                    } else if quiet {
-                        QuietHomeStart(model: model, work: work)
-                    } else {
+                    } else if !quiet {
                         HomeOverviewTop(model: model, work: work, selection: selection, presentation: mode,
                                         picker: presentationBinding(keys, fromPicker: true))
                     }
                     Group {
                         if mode.wrappedValue == .overview {
                             VStack(alignment: .leading, spacing: M.partGap) {
-                                HomeOverviewParts(model: model, work: work, usage: usage, column: column, wide: width >= M.wideFrom)
+                                HomeOverviewParts(model: model, work: work, usage: usage, column: column, wide: width >= M.wideFrom, design: design)
                                 // The hours of the day stay on the page "Usage" in the quiet design.
                                 if !quiet { DashboardHourlyActivity(model: model) }
                             }
@@ -245,7 +243,7 @@ private struct HomeOverviewPage: View {
                             HomeWorkspaceDashboard(model: model, work: work, selection: selection, presentation: mode, width: column)
                         }
                     }
-                    .padding(.top, M.partsTop)
+                    .padding(.top, quiet ? 0 : M.partsTop)
                 }
                 .frame(width: column, alignment: .leading)
                 .padding(.top, quiet ? QuietHomeMetrics.top : NotionMetrics.pageTopTight)
@@ -253,6 +251,17 @@ private struct HomeOverviewPage: View {
                 .frame(maxWidth: .infinity)
             }
             .id(model.showingProjects)
+            #if DEBUG
+            .overlay(alignment: .bottomTrailing) {
+                if quiet, !CommandLine.arguments.contains("--screenshot") {
+                    HomeDesignPicker(design: $design, viewport: proxy.size)
+                }
+            }
+            .onChange(of: design) {
+                model.restartNeedsYouDelays()
+                if !model.isFixture { UserDefaults.standard.set(design.rawValue, forKey: HomeDesign.key) }
+            }
+            #endif
         }
         .notionTokens(tokens)
         .background(NeedsYouCoverWatch(model: model))
@@ -391,21 +400,13 @@ private struct HomeOverviewParts: View {
     @ObservedObject var usage: DashboardUsage
     let column: CGFloat
     let wide: Bool
+    let design: HomeDesign
 
     var body: some View {
         // Each workspace of the hosts, read once for both parts that show them.
         let workspaces = HomeOverviewData.workspaces(hosts: work.source.hosts(), agents: model.state.all, ports: work.source.ports)
         if Quiet.on {
-            // One under the other, in the one column. What runs shows only while something does.
-            VStack(alignment: .leading, spacing: QuietHomeMetrics.partGap) {
-                HomeNeeds(model: model, work: work)
-                HomeAgendaView(model: model)
-                HomeWorkspaces(model: model, work: work, workspaces: workspaces)
-                if !HomeOverviewData.running(workspaces).isEmpty {
-                    HomeRunning(model: model, work: work, workspaces: workspaces).padding(.horizontal, QuietHomeMetrics.inset)
-                }
-                HomeLimits(usage: usage).padding(.horizontal, QuietHomeMetrics.inset)
-            }
+            HomeDashboard(model: model, work: work, usage: usage, workspaces: workspaces, width: column, design: design)
         } else if wide {
             let running = min(M.runningMax, max(M.runningMin, (column - 2 * M.columnGap) * M.runningShare))
             let left = max(0, column - M.columnGap - running)
@@ -447,7 +448,7 @@ struct HomeOverviewHead<Extra: View>: View {
         if Quiet.on {
             // A quiet label and its count, over the rows' words; the kinds are the rows' own marks.
             HStack(alignment: .firstTextBaseline, spacing: M.headGap) {
-                heading
+                HomeBoardHeading(title: title, count: count)
                 Spacer(minLength: 0)
                 action
             }

@@ -24,6 +24,7 @@ enum SidebarID {
     static func group(_ id: String) -> String { "sidebar.group.\(id)" }
     static func groupCount(_ id: String) -> String { "sidebar.groupCount.\(id)" }
     static func row(_ workspaceID: String) -> String { "sidebar.row.\(workspaceID)" }
+    static func conversations(_ workspaceID: String) -> String { "sidebar.conversations.\(workspaceID)" }
     static func chat(_ workspaceID: String, _ chatID: String) -> String { "sidebar.chat.\(workspaceID).\(chatID)" }
     static func project(_ projectID: String) -> String { "p:" + projectID }
     static func rowIcon(_ workspaceID: String) -> String { "sidebar.rowIcon.\(workspaceID)" }
@@ -67,6 +68,7 @@ final class SidebarView: FlippedView {
             projectID = nil
             groupUndo.clear()
             foldedGroups.removeAll()
+            expandedChats.removeAll()
             pinsFolded = false
             pinnedProjects = [:]
             createdWorkspaceID = nil
@@ -139,6 +141,7 @@ final class SidebarView: FlippedView {
     private var foldedGroups = Set<String>()
     /// The quiet design: the projects the owner folded.
     private var foldedProjects = Set<String>()
+    private var expandedChats = Set<String>()
     var creatingGroupID: String?
     var createdGroupID: String? {
         didSet {
@@ -274,7 +277,11 @@ final class SidebarView: FlippedView {
     /// The quiet design: the chats of each workspace, in the order of their tabs, and the one the workspace in front
     /// shows. A click on a chat calls `onChat` before the workspace is picked.
     var chats: [String: [SidebarChat]] = [:] {
-        didSet { if chats != oldValue { invalidate() } }
+        didSet {
+            guard chats != oldValue else { return }
+            expandedChats.formIntersection(chats.keys)
+            invalidate()
+        }
     }
     var shownChatID: String? {
         didSet { if shownChatID != oldValue { invalidate() } }
@@ -869,8 +876,7 @@ final class SidebarView: FlippedView {
         if let hoveredKey, !blocks.contains(where: { $0.key == hoveredKey }) { self.hoveredKey = nil }
     }
 
-    /// The quiet design's list: each project that has a workspace as a heading, its workspaces under it, and under a
-    /// workspace with more than one chat, its chats. A click on the heading folds the project.
+    /// A project and each of its workspaces fold independently.
     private func addProjects(_ rows: [SidebarRow]) {
         let byProject = Dictionary(grouping: rows) { $0.projectID }
         for organization in sections {
@@ -887,20 +893,7 @@ final class SidebarView: FlippedView {
                 }
                 add(heading, key: "g:" + key, height: M.headingHeight, gap: blocks.isEmpty ? 0 : M.groupGap)
                 guard open else { continue }
-                for item in items {
-                    addRow(item)
-                    let id = item.row.id
-                    guard let chats = chats[id], chats.count > 1 else { continue }
-                    for chat in chats {
-                        let lit = id == selectedWorkspaceID && chat.id == shownChatID && !(isHomeOn || isChiefOn)
-                        let view = SidebarChatRow(chat: chat, workspaceID: id, lit: lit)
-                        view.onClick = { [weak self] in
-                            self?.onChat?(id, chat.id)
-                            self?.pick(id)
-                        }
-                        add(view, key: "c:" + id + "/" + chat.id, height: SidebarChatRow.height, gap: M.rowGap)
-                    }
-                }
+                for item in items { addRow(item) }
             }
         }
     }
@@ -924,6 +917,24 @@ final class SidebarView: FlippedView {
             return self.menu(forRow: item)
         }
         add(view, key: "r:" + id, height: SidebarWorkspaceRow.height(item.row), gap: M.rowGap)
+        guard let conversations = chats[id], !conversations.isEmpty else { return }
+        let expanded = expandedChats.contains(id)
+        view.showDisclosure(expanded: expanded) { [weak self, weak view] in
+            guard let self, view?.superview === content else { return }
+            if !expandedChats.insert(id).inserted { expandedChats.remove(id) }
+            invalidate()
+        }
+        guard expanded else { return }
+        for chat in conversations {
+            let lit = id == selectedWorkspaceID && chat.id == shownChatID && !(isHomeOn || isChiefOn)
+            let row = SidebarChatRow(chat: chat, workspaceID: id, lit: lit)
+            row.onClick = { [weak self, weak row] in
+                guard let self, row?.superview === content else { return }
+                onChat?(id, chat.id)
+                pick(id)
+            }
+            add(row, key: "c:" + id + "/" + chat.id, height: SidebarChatRow.height, gap: M.rowGap)
+        }
     }
 
     private func add(_ view: SidebarButton, key: String, height: CGFloat, gap: CGFloat) {
