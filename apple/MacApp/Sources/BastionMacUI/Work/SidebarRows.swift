@@ -210,6 +210,12 @@ final class SidebarNavRow: SidebarButton {
         pill.layer?.backgroundColor = SidebarColors.apricot.cgColor
         pill.layer?.cornerRadius = M.pillHeight / 2
         pillField.textColor = SidebarColors.onApricot
+        if Quiet.on {
+            // A number in the color of what waits, and no plate.
+            pill.layer?.backgroundColor = nil
+            pillField.textColor = Quiet.ask
+            pillField.font = SidebarColors.digits(M.headingSize)
+        }
     }
 
     override func layout() {
@@ -375,7 +381,7 @@ final class SidebarWorkspaceRow: SidebarButton {
         } else {
             chiefMark = nil
         }
-        icon = ProjectIconView(projectID: item.projectID, state: mark)
+        icon = ProjectIconView(projectID: item.projectID, state: mark, dotOnly: Quiet.on)
         icon.identifier = NSUserInterfaceItemIdentifier(SidebarID.rowIcon(row.id))
         nameField = shellLabel(row.name, font: SidebarColors.font(M.nameSize), color: SidebarColors.soft)
         nameField.identifier = NSUserInterfaceItemIdentifier(SidebarID.rowName(row.id))
@@ -452,8 +458,24 @@ final class SidebarWorkspaceRow: SidebarButton {
         fatalError("SidebarWorkspaceRow is made in code")
     }
 
+    private var disclosure: ShellButton?
+
+    func showDisclosure(expanded: Bool, toggle: @escaping @MainActor () -> Void) {
+        let button = ShellButton(frame: .zero)
+        button.identifier = NSUserInterfaceItemIdentifier(SidebarID.conversations(item.row.id))
+        button.setSymbol(expanded ? "chevron.down" : "chevron.right", size: M.chevron - 2, color: SidebarColors.mute)
+        button.toolTip = expanded ? "Hide conversations" : "Show conversations"
+        button.setAccessibilityLabel("\(expanded ? "Hide" : "Show") conversations in \(item.row.name)")
+        button.setAccessibilityExpanded(expanded)
+        button.focusRingType = .exterior
+        button.onClick = toggle
+        disclosure = button
+        addSubview(button)
+    }
+
     /// Its buttons take their own clicks; anywhere else the row takes it.
     override func hitTest(_ point: NSPoint) -> NSView? {
+        if let hit = disclosure?.hitTest(convert(point, from: superview)) { return hit }
         for button in actions where !button.isHidden && button.alphaValue > 0 {
             if let hit = button.hitTest(convert(point, from: superview)) { return hit }
         }
@@ -478,6 +500,11 @@ final class SidebarWorkspaceRow: SidebarButton {
         let left = icon.frame.maxX + M.rowInnerGap
         // Card A3001: Chief's mark ends the row; the rest sits left of it.
         var end = bounds.width - M.rowPaddingX
+        if let disclosure {
+            let size = Quiet.button
+            disclosure.frame = NSRect(x: bounds.width - size, y: middle - size / 2, width: size, height: size)
+            end = disclosure.frame.minX
+        }
         if let chiefMark {
             chiefMark.frame = NSRect(x: end - ChiefMetrics.rowMark, y: middle - ChiefMetrics.rowMark / 2, width: ChiefMetrics.rowMark, height: ChiefMetrics.rowMark)
             end = chiefMark.frame.minX - ChiefMetrics.rowMarkGap

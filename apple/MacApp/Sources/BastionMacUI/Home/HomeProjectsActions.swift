@@ -142,7 +142,7 @@ struct HomeProjectActions: View {
             } else {
                 let organization = current.flatMap { HomeProjectOrganization(item, choice: $0, in: model) }
                 DashboardFlow(spacing: gap, lineSpacing: gap) {
-                    if item.projectKind == .git {
+                    if !Quiet.on, item.projectKind == .git {
                         Button(controller.creatingFromHome == item.id ? "Creating…" : "New workspace…") {
                             guard visible, selected(), let current, current.canCreate else { return }
                             generation = nil
@@ -190,7 +190,7 @@ struct HomeProjectActions: View {
                 }
                 if item.projectKind == .folder {
                     Text("A folder has one workspace. Add a Git repository to create more.").foregroundStyle(Color(tokens.soft))
-                } else if let current, current.repository.kind == .git, !current.canCreate {
+                } else if !Quiet.on, let current, current.repository.kind == .git, !current.canCreate {
                     Text("Choose this project or All projects in the Sidebar first.").foregroundStyle(Color(tokens.soft))
                 }
             }

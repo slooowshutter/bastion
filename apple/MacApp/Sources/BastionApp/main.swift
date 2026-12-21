@@ -82,7 +82,11 @@ import BastionMacUI
 let arguments = CommandLine.arguments
 
 /// The theme in front, for the life of the program (card A904).
-let styleModel = MainActor.assumeIsolated { StyleModel(defaults: .standard) }
+let styleModel = MainActor.assumeIsolated {
+    // The design must be known before the first view reads a color or a length.
+    Quiet.on = UserDefaults.standard.string(forKey: Quiet.defaultsKey) != "classic" && !CommandLine.arguments.contains("--classic")
+    return StyleModel(defaults: .standard)
+}
 
 func value(after flag: String) -> String? {
     guard let index = arguments.firstIndex(of: flag), index + 1 < arguments.count else { return nil }

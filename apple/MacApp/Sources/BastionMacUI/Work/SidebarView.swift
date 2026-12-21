@@ -24,6 +24,9 @@ enum SidebarID {
     static func group(_ id: String) -> String { "sidebar.group.\(id)" }
     static func groupCount(_ id: String) -> String { "sidebar.groupCount.\(id)" }
     static func row(_ workspaceID: String) -> String { "sidebar.row.\(workspaceID)" }
+    static func conversations(_ workspaceID: String) -> String { "sidebar.conversations.\(workspaceID)" }
+    static func chat(_ workspaceID: String, _ chatID: String) -> String { "sidebar.chat.\(workspaceID).\(chatID)" }
+    static func project(_ projectID: String) -> String { "p:" + projectID }
     static func rowIcon(_ workspaceID: String) -> String { "sidebar.rowIcon.\(workspaceID)" }
     static func rowName(_ workspaceID: String) -> String { "sidebar.rowName.\(workspaceID)" }
     static func rowDetail(_ workspaceID: String) -> String { "sidebar.rowDetail.\(workspaceID)" }
@@ -65,6 +68,7 @@ final class SidebarView: FlippedView {
             projectID = nil
             groupUndo.clear()
             foldedGroups.removeAll()
+            expandedChats.removeAll()
             pinsFolded = false
             pinnedProjects = [:]
             createdWorkspaceID = nil
@@ -135,6 +139,9 @@ final class SidebarView: FlippedView {
         }
     }
     private var foldedGroups = Set<String>()
+    /// The quiet design: the projects the owner folded.
+    private var foldedProjects = Set<String>()
+    private var expandedChats = Set<String>()
     var creatingGroupID: String?
     var createdGroupID: String? {
         didSet {
@@ -267,6 +274,19 @@ final class SidebarView: FlippedView {
     var agentDots: [String: AgentDot] = [:] {
         didSet { if agentDots != oldValue { invalidate() } }
     }
+    /// The quiet design: the chats of each workspace, in the order of their tabs, and the one the workspace in front
+    /// shows. A click on a chat calls `onChat` before the workspace is picked.
+    var chats: [String: [SidebarChat]] = [:] {
+        didSet {
+            guard chats != oldValue else { return }
+            expandedChats.formIntersection(chats.keys)
+            invalidate()
+        }
+    }
+    var shownChatID: String? {
+        didSet { if shownChatID != oldValue { invalidate() } }
+    }
+    var onChat: ((_ workspaceID: String, _ chatID: String) -> Void)?
     /// The workspaces with an agent that retries a request.
     var retrying: Set<String> = [] {
         didSet { if retrying != oldValue { invalidate() } }
@@ -327,6 +347,10 @@ final class SidebarView: FlippedView {
     let chiefRow: SidebarNavRow
     let needsYouRow = SidebarNavRow(symbol: "tray", title: "Needs you", id: SidebarID.needsYou, countID: SidebarID.needsYouCount)
     let newRow = SidebarNavRow(symbol: "plus", title: "New workspace", id: SidebarID.newWorkspace)
+    /// The quiet design: Home's other pages, in a menu.
+    let moreRow = SidebarNavRow(symbol: "ellipsis", title: "More", id: "sidebar.more")
+    /// The page of Home in front, as its page says it.
+    private var homeWord = DashboardPageFocus.page(.overview)
     let footer = SidebarFooter()
     private let scroll = NSScrollView()
     private let content = SidebarListView()
@@ -359,6 +383,9 @@ final class SidebarView: FlippedView {
         chiefRow.toolTip = ChiefText.rowTip
         needsYouRow.onClick = { [weak self] in self?.ask(#selector(HomeActions.showNeedsYou(_:))) }
         newRow.onClick = { [weak self] in self?.showNewWorkspaceMenu() }
+        moreRow.onClick = { [weak self] in self.map { _ = $0.tryToPerform(#selector(HomePageActions.showHomePages(_:)), with: $0.moreRow) } }
+        moreRow.toolTip = "Agents, Projects, Machines and the other pages"
+        moreRow.isHidden = !Quiet.on
         newRow.toolTip = "New workspace in a project"
         footer.onClick = { [weak self] in self?.showProjectMenu() }
         grouping.contextMenu = { [weak self] in self?.groupingMenu() }
@@ -374,7 +401,7 @@ final class SidebarView: FlippedView {
         content.identifier = NSUserInterfaceItemIdentifier(SidebarID.list)
         content.setAccessibilityLabel("Workspaces")
         content.onLeave = { [weak self] in self?.hover(nil) }
-        [searchRow, homeRow, chiefRow, needsYouRow, newRow, grouping, ownerMessage, scroll, groupUndo, footer].forEach(addSubview)
+        [searchRow, homeRow, chiefRow, needsYouRow, moreRow, newRow, grouping, ownerMessage, scroll, groupUndo, footer].forEach(addSubview)
         applyColors()
     }
 
@@ -423,7 +450,7 @@ final class SidebarView: FlippedView {
     func applyColors() {
         layer?.backgroundColor = SidebarColors.frame.cgColor
         ownerMessage.textColor = SidebarColors.red
-        for part in [searchRow, homeRow, chiefRow, needsYouRow, newRow, grouping, footer] as [SidebarButton] {
+        for part in [searchRow, homeRow, chiefRow, needsYouRow, moreRow, newRow, grouping, footer] as [SidebarButton] {
             part.changed(animated: false)
         }
         invalidate()
@@ -443,7 +470,9 @@ final class SidebarView: FlippedView {
         NotificationCenter.default.removeObserver(self, name: NSWindow.didResignKeyNotification, object: nil)
         NotificationCenter.default.removeObserver(self, name: HomeEvents.didChange, object: nil)
         NotificationCenter.default.removeObserver(self, name: ChiefEvents.didChange, object: nil)
+        NotificationCenter.default.removeObserver(self, name: HomeEvents.pageDidChange, object: nil)
         guard let window else { return }
+        NotificationCenter.default.addObserver(self, selector: #selector(homePageChanged(_:)), name: HomeEvents.pageDidChange, object: window)
         NotificationCenter.default.addObserver(self, selector: #selector(closeOwnerRename(_:)), name: NSWindow.willCloseNotification, object: window)
         NotificationCenter.default.addObserver(self, selector: #selector(cancelWorkspacePress(_:)), name: NSWindow.didResignKeyNotification, object: window)
         NotificationCenter.default.addObserver(self, selector: #selector(homeChanged(_:)), name: HomeEvents.didChange, object: window)
@@ -455,8 +484,24 @@ final class SidebarView: FlippedView {
         guard let on = note.userInfo?[HomeEvents.onKey] as? Bool, on != isHomeOn else { return }
         isHomeOn = on
         workspaceVisit += 1
-        homeRow.isActive = on
+        lightHome()
         invalidate()
+    }
+
+    @objc private func homePageChanged(_ note: Notification) {
+        guard let word = note.userInfo?[HomeEvents.pageKey] as? DashboardPageFocus else { return }
+        homeWord = word
+        lightHome()
+    }
+
+    /// Home's row is lit while Home is on. The quiet design has no row of pages, so there the row of the page in front
+    /// is lit: Home on Overview, Needs you on its page, More on any other.
+    private func lightHome() {
+        let needs = Quiet.on && homeWord == .page(.needsYou)
+        let more = Quiet.on && !needs && homeWord != .page(.overview)
+        homeRow.isActive = isHomeOn && !needs && !more
+        needsYouRow.isActive = isHomeOn && needs
+        moreRow.isActive = isHomeOn && more
     }
 
     /// Part 30, card A3001. Chief's place lights its row as Home does, and draws the selected workspace lighter:
@@ -798,12 +843,14 @@ final class SidebarView: FlippedView {
             add(create, key: "newGroup", height: M.rowHeight, gap: blocks.isEmpty ? 0 : M.rowGap)
             if buckets[""] != nil || !owner.groups.isEmpty { addGroup(nil) }
         }
+        let byProject = Quiet.on && !byOwner
+        if byProject { addProjects(rows) }
         let groups = byOwner ? [:] : Dictionary(grouping: rows) { SidebarGroup.of($0.progress?.stage) }
         let visibleArchive = archived.filter { projectID == nil || archivedProjects[$0.id] == projectID }
         let folds = SidebarFolds.current
         for group in SidebarGroup.allCases {
             let count = group == .archived ? visibleArchive.count : groups[group]?.count ?? 0
-            guard count > 0 else { continue }
+            guard count > 0, !byProject || group == .archived else { continue }
             let open = !folds.isFolded(group) || groups[group]?.contains(where: { $0.row.id == revealingCreation }) == true
             let heading = SidebarHeading(group: group, count: count, open: open)
             heading.onClick = { [weak self] in self?.fold(group) }
@@ -829,6 +876,28 @@ final class SidebarView: FlippedView {
         if let hoveredKey, !blocks.contains(where: { $0.key == hoveredKey }) { self.hoveredKey = nil }
     }
 
+    /// A project and each of its workspaces fold independently.
+    private func addProjects(_ rows: [SidebarRow]) {
+        let byProject = Dictionary(grouping: rows) { $0.projectID }
+        for organization in sections {
+            for project in organization.projects where projectID == nil || project.id == projectID {
+                guard let items = byProject[project.id], !items.isEmpty else { continue }
+                let key = SidebarID.project(project.id)
+                // ponytail: a fold lasts until the app quits; save it beside `SidebarFolds` if that is missed.
+                let open = !foldedProjects.contains(key) || items.contains { $0.row.id == revealingCreation }
+                let heading = SidebarHeading(key: key, title: project.name.isEmpty ? project.id : project.name, count: items.count, open: open)
+                heading.onClick = { [weak self] in
+                    guard let self else { return }
+                    if !foldedProjects.insert(key).inserted { foldedProjects.remove(key) }
+                    invalidate()
+                }
+                add(heading, key: "g:" + key, height: M.headingHeight, gap: blocks.isEmpty ? 0 : M.groupGap)
+                guard open else { continue }
+                for item in items { addRow(item) }
+            }
+        }
+    }
+
     private func addRow(_ item: SidebarRow, group: String? = nil) {
         let id = item.row.id
         let moving = moveStates[id]
@@ -848,6 +917,24 @@ final class SidebarView: FlippedView {
             return self.menu(forRow: item)
         }
         add(view, key: "r:" + id, height: SidebarWorkspaceRow.height(item.row), gap: M.rowGap)
+        guard let conversations = chats[id], !conversations.isEmpty else { return }
+        let expanded = expandedChats.contains(id)
+        view.showDisclosure(expanded: expanded) { [weak self, weak view] in
+            guard let self, view?.superview === content else { return }
+            if !expandedChats.insert(id).inserted { expandedChats.remove(id) }
+            invalidate()
+        }
+        guard expanded else { return }
+        for chat in conversations {
+            let lit = id == selectedWorkspaceID && chat.id == shownChatID && !(isHomeOn || isChiefOn)
+            let row = SidebarChatRow(chat: chat, workspaceID: id, lit: lit)
+            row.onClick = { [weak self, weak row] in
+                guard let self, row?.superview === content else { return }
+                onChat?(id, chat.id)
+                pick(id)
+            }
+            add(row, key: "c:" + id + "/" + chat.id, height: SidebarChatRow.height, gap: M.rowGap)
+        }
     }
 
     private func add(_ view: SidebarButton, key: String, height: CGFloat, gap: CGFloat) {
@@ -905,9 +992,13 @@ final class SidebarView: FlippedView {
         footer.face = project.map { switcherFace($0) }
         let inner = max(0, bounds.width - 2 * M.inset)
         var y = M.top
-        searchRow.frame = NSRect(x: M.inset, y: y, width: inner, height: M.searchHeight)
-        y += M.searchHeight + M.navTop
-        for row in [homeRow, chiefRow, needsYouRow, newRow] {
+        // The quiet design has the search in the top row.
+        searchRow.isHidden = Quiet.on
+        if !Quiet.on {
+            searchRow.frame = NSRect(x: M.inset, y: y, width: inner, height: M.searchHeight)
+            y += M.searchHeight + M.navTop
+        }
+        for row in Quiet.on ? [homeRow, chiefRow, needsYouRow, moreRow, newRow] : [homeRow, chiefRow, needsYouRow, newRow] {
             row.frame = NSRect(x: M.inset, y: y, width: inner, height: M.rowHeight)
             y += M.rowHeight + M.rowGap
         }
@@ -925,7 +1016,8 @@ final class SidebarView: FlippedView {
         }
         footer.isHidden = footer.name == nil
         let footTop = footer.isHidden ? bounds.height : bounds.height - M.inset - M.footerHeight
-        footer.frame = NSRect(x: M.inset, y: footTop, width: inner, height: M.footerHeight)
+        // The quiet design keeps the end of the foot for the window's Settings button.
+        footer.frame = NSRect(x: M.inset, y: footTop, width: max(0, inner - (Quiet.on ? Quiet.button + 4 : 0)), height: M.footerHeight)
         let listEnd = groupUndo.isHidden ? footTop : footTop - groupUndo.height
         groupUndo.frame = NSRect(x: M.inset, y: listEnd, width: inner, height: groupUndo.height)
         scroll.frame = NSRect(x: 0, y: y, width: bounds.width, height: max(0, listEnd - y))

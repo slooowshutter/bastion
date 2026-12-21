@@ -78,6 +78,7 @@ final class DockWorkShell: WorkShell {
         // Part 22, card A2205: the Sidebar shows the same marks.
         panel.sidebar.agentDots = dots
         panel.sidebar.retrying = retrying
+        if Quiet.on { showChats(on: panel.sidebar) }
         panel.sidebar.checkAccountMenu()
         showCounts()
     }
@@ -178,6 +179,25 @@ final class DockWorkShell: WorkShell {
     private func retryingWorkspaces() -> Set<String> {
         guard let work, let hostID = work.currentHostID, let chat = (dock?.window?.windowController as? DockWindowController)?.chat else { return [] }
         return chat.retryingWorkspaces(onHost: hostID)
+    }
+
+    /// The quiet design: the chats of each workspace under it in the Sidebar. A click shows that chat.
+    private func showChats(on sidebar: SidebarView) {
+        guard let work, let hostID = work.currentHostID, let chat = (dock?.window?.windowController as? DockWindowController)?.chat,
+            let state = work.work(ofHost: hostID)
+        else {
+            sidebar.chats = [:]
+            return
+        }
+        var all: [String: [SidebarChat]] = [:]
+        for workspace in state.workspaces where workspace.state == .ready {
+            let chats = chat.chats(ofWorkspace: workspace.workspaceID, onHost: hostID)
+            guard !chats.isEmpty else { continue }
+            all[workspace.workspaceID] = chats.map { SidebarChat(id: $0.chatID, title: $0.title, dot: chat.dot(of: $0, onHost: hostID)) }
+        }
+        sidebar.chats = all
+        sidebar.shownChatID = chat.shownChatID
+        sidebar.onChat = { [weak chat] workspaceID, chatID in chat?.pick(chatID, inWorkspace: workspaceID) }
     }
 
     private func agentDots() -> [String: AgentDot] {
