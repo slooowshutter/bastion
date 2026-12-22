@@ -39,9 +39,9 @@ if [ "${1:-}" = --quick ]; then echo "QUICK CHECK PASSED in ${SECONDS}s"; exit 0
 scope="$(python3 ../scripts/changed-scope.py rust)"
 echo "scope rust: $scope"
 # shellcheck disable=SC2086 # the scope is several words
-step "cargo clippy" cargo clippy --locked $scope --all-targets -- -D warnings
+step "cargo clippy" cargo clippy -q --locked $scope --all-targets -- -D warnings
 # AGENTS.md rule 5, in the sources only: tests may unwrap.
 # shellcheck disable=SC2086
-step "no unwrap or expect" cargo clippy --locked $scope -- -D warnings -D clippy::unwrap_used -D clippy::expect_used
+step "no unwrap or expect" cargo clippy -q --locked $scope -- -D warnings -D clippy::unwrap_used -D clippy::expect_used
 step "protocol and core tests" cargo test --locked -q -p bastion-protocol -p bastion-core
 echo "CHECK PASSED in ${SECONDS}s"
