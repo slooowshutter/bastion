@@ -5,7 +5,11 @@
 # always passes.
 [ "$(jq -r .stop_hook_active)" = true ] && exit 0
 cd "$CLAUDE_PROJECT_DIR" && base="$(git merge-base HEAD origin/develop)" || exit 0
-changed="$(git diff "$base" -- engine proto scripts apple tests/fixtures)"
+# A hook runs without a question, so it runs only scripts that develop already
+# has. A branch that changes them, or adds one, is checked by CI.
+own="$(git diff --name-only "$base" -- scripts .github/scripts; git ls-files --others --exclude-standard -- scripts .github/scripts)"
+[ -z "$own" ] || exit 0
+changed="$(git diff "$base" -- engine proto apple tests/fixtures)"
 [ -n "$changed" ] || exit 0
 # The same change that passed before is not checked again: a plain question
 # costs nothing.
