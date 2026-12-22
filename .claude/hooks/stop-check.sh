@@ -5,9 +5,11 @@
 # always passes.
 [ "$(jq -r .stop_hook_active)" = true ] && exit 0
 cd "$CLAUDE_PROJECT_DIR" && base="$(git merge-base HEAD origin/develop)" || exit 0
-# A hook runs without a question, so it runs only scripts that develop already
-# has. A branch that changes them, or adds one, is checked by CI.
-own="$(git diff --name-only "$base" -- scripts .github/scripts; git ls-files --others --exclude-standard -- scripts .github/scripts)"
+# A hook runs without a question, so it runs only programs that develop already
+# has. A branch that changes one, adds a file next to them (ignored ones too:
+# Python would import it), or picks another toolchain, is checked by CI.
+code=(scripts .github/scripts rust-toolchain{,.toml} engine/rust-toolchain{,.toml} .cargo engine/.cargo)
+own="$(git diff --name-only "$base" -- "${code[@]}"; git ls-files --others -- "${code[@]}")"
 [ -z "$own" ] || exit 0
 changed="$(git diff "$base" -- engine proto apple tests/fixtures)"
 [ -n "$changed" ] || exit 0
