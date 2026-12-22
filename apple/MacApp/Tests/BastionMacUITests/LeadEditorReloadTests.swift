@@ -154,14 +154,17 @@ private func changedOnDisk(_ bench: A35Bench, _ disk: Shared<(text: String, revi
         try await a35Until("the editor has the file") { (find(bench.root, ReviewID.editor) as? EditorView)?.text == "one\n" }
         let editor = try #require(find(bench.root, ReviewID.editor) as? EditorView)
 
+        // One look waits at the host. There is one at a time, so no other is
+        // on its way when the host goes away: on a busy Mac it landed late.
+        await bench.host.hold { if case .readFile(let read) = $0.body { read.maxBytes == 0 } else { false } }
+        try await a35Until("a look waits at the host") { await bench.host.heldCount == 1 }
+
         // The connection is down: a command would wait for it and go out again at the reconnect.
         bench.review.isReady = { _ in false }
+        await bench.host.release()
         let away = await revisionReads(bench).count
         try await Task.sleep(for: .milliseconds(500))
-        // The one look already on its way when the host went away (one at a
-        // time) may land late on a busy pool. A Mac that kept asking would
-        // make about 25 in this half second.
-        #expect(await revisionReads(bench).count <= away + 1, "the app asked a host that is away")
+        #expect(await revisionReads(bench).count == away, "the app asked a host that is away")
 
         // The file changed meanwhile. The host is back: one look, then the new text.
         bench.review.filePollInterval = 3600
