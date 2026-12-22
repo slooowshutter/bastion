@@ -1,5 +1,7 @@
 # Rules for every builder
 
+These rules are for a builder in the sandbox, whose prompt is one card. In any other chat (Conductor, Claude Code, Codex) follow `CLAUDE.md`; from this file only the table "Shared helpers" is for you.
+
 You build one card of Bastion. The card is your prompt. It is also in `tasks/<ID>.md`.
 
 ## The ten rules
