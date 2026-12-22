@@ -581,7 +581,10 @@ impl Decoder {
             if let Some(event) = self.close_part(ts_ms, raw_ref) {
                 events.push(event);
             }
-            let turn = self.state.turn.as_mut().expect("a turn is open");
+            // The turn is open: looked at above.
+            let Some(turn) = self.state.turn.as_mut() else {
+                return events;
+            };
             let n = turn.parts;
             turn.parts = turn.parts.saturating_add(1);
             turn.open = Some(Part {
@@ -606,8 +609,10 @@ impl Decoder {
             item_id
         };
         let (offset, channel) = {
-            let turn = self.state.turn.as_mut().expect("a turn is open");
-            let part = turn.open.as_mut().expect("a part is open");
+            // The part is open: found or made above.
+            let Some(part) = self.state.turn.as_mut().and_then(|turn| turn.open.as_mut()) else {
+                return events;
+            };
             let offset = part.total;
             part.total = part.total.saturating_add(u64::try_from(text.len()).unwrap_or(u64::MAX));
             if !part.cut {

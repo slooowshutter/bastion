@@ -88,6 +88,10 @@ done
 
 failed=()
 started=$SECONDS
+# The commit that these checks prove, for the status at the end. A tree with
+# changes proves no commit.
+gate_sha=""
+[ -z "$(git status --porcelain)" ] && gate_sha="$(git rev-parse HEAD)"
 
 # A card gate builds and tests the crates or packages that the card changes
 # and what depends on them. The full gate runs everything (changed-scope.py).
@@ -178,6 +182,8 @@ if [ "$only" != "--swift" ]; then
     step "vte has no std feature" bash -c 'cd engine && graph="$(cargo tree -p bastion-term -e features -i vte)" || exit; if grep "vte feature \"std\"" <<< "$graph"; then echo "vte has its std feature"; exit 1; fi'
     step "cargo fmt"    bash -c 'cd engine && cargo fmt --all --check'
     step "cargo clippy" bash -c 'cd engine && cargo clippy $BASTION_GATE_SCOPE --all-targets -- -D warnings'
+    # AGENTS.md rule 5, in the sources only: tests may unwrap.
+    step "no unwrap or expect" bash -c 'cd engine && cargo clippy --locked $BASTION_GATE_SCOPE -- -D warnings -D clippy::unwrap_used -D clippy::expect_used'
     # The tests start the new bastiond and bastion: built first and run once,
     # so the first-run check of macOS is not inside their waits (see below).
     step "cargo test"   bash -c 'cd engine && cargo test -q $BASTION_GATE_SCOPE --no-run && { target/debug/bastiond --help; target/debug/bastion --help; } >/dev/null 2>&1; cargo test $BASTION_GATE_SCOPE --no-fail-fast -- "$@"' _ ${rust_skip[@]+"${rust_skip[@]}"}
@@ -207,7 +213,9 @@ fi
 
 if [ "$only" != "--rust" ]; then
     step "app fixtures match" scripts/sync-app-fixtures.sh --check
-    if [ -x apple/BastionKit/.build/checkouts/swift-protobuf/.build/release/protoc-gen-swift ]; then
+    # The full gate posts a status, so it skips nothing: the script builds the
+    # plugin when it is not there.
+    if [ -z "$only" ] || [ -x apple/BastionKit/.build/checkouts/swift-protobuf/.build/release/protoc-gen-swift ]; then
         step "bastion.pb.swift matches the schema" scripts/gen-proto-swift.sh --check
     else
         echo "skip  bastion.pb.swift check (the plugin is not built here: scripts/gen-proto-swift.sh builds it)"
@@ -244,6 +252,10 @@ if [ "$only" != "--rust" ]; then
             echo "skip  iPhone app (xcodebuild): not inside the sandbox of a builder"
         else
             step "iPhone app (xcodebuild, Simulator)" bash -c 'cd apple/PhoneApp && xcodegen generate --quiet && xcodebuild -project BastionPhone.xcodeproj -scheme BastionPhone -configuration Debug -destination "generic/platform=iOS Simulator" -derivedDataPath .build/xcode -skipPackagePluginValidation -skipMacroValidation build -quiet'
+            # As TestFlight compiles it, without the signature. Fixture code
+            # is there in Debug and in the Simulator only, so code that uses it
+            # by mistake passes the step above (runs 45876684009, 49166430869).
+            step "iPhone app (Release, device)" bash -c 'cd apple/PhoneApp && xcodebuild -project BastionPhone.xcodeproj -scheme BastionPhone -configuration Release -destination "generic/platform=iOS" -derivedDataPath .build/xcode-release -skipPackagePluginValidation -skipMacroValidation CODE_SIGNING_ALLOWED=NO build -quiet'
         fi
     fi
 fi
@@ -272,5 +284,15 @@ echo "--- gate: $((SECONDS - started))s, left out: ${xfail[*]:-none}"
 if [ "${#failed[@]}" -gt 0 ]; then
     echo "GATE FAILED: ${failed[*]}"
     exit 1
+fi
+# The ruleset of main asks for the status `full-gate` on the exact commit. A
+# commit made while the gate ran, or a change that is not committed, gets none.
+if [ -z "$only" ] && [ "$in_sandbox" = 0 ] && [ "${#xfail[@]}" -eq 0 ]; then
+    if [ -z "$gate_sha" ] || [ -n "$(git status --porcelain)" ] || [ "$(git rev-parse HEAD)" != "$gate_sha" ]; then
+        echo "note: no status, the tree has changes that are not committed, or moved while the gate ran"
+    else
+        gh api "repos/slooowshutter/bastion/statuses/$gate_sha" -f state=success -f context=full-gate \
+            -f description="gate.sh $((SECONDS - started))s" >/dev/null || echo "note: status not posted, push the commit first"
+    fi
 fi
 echo "GATE PASSED"

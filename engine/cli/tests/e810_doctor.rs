@@ -67,6 +67,7 @@ fn calls(file: &Path) -> String {
     std::fs::read_to_string(file).unwrap_or_default()
 }
 
+#[cfg(target_os = "macos")]
 fn uid() -> String {
     let output = std::process::Command::new("/usr/bin/id").arg("-u").output().expect("id runs");
     String::from_utf8_lossy(&output.stdout).trim().to_string()
