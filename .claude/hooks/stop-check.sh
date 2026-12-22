@@ -13,7 +13,8 @@ cd "$CLAUDE_PROJECT_DIR" && base="$(git merge-base HEAD origin/develop)" || exit
 code=(scripts .github/scripts rust-toolchain{,.toml} engine/rust-toolchain{,.toml} .cargo engine/.cargo)
 own="$(git diff --name-only "$base" -- "${code[@]}"; git ls-files --others -- "${code[@]}")"
 [ -z "$own" ] || exit 0
-changed="$(git diff "$base" -- engine proto apple tests/fixtures)"
+files=(engine proto apple tests/fixtures)
+changed="$(git diff "$base" -- "${files[@]}"; git ls-files --others --exclude-standard -- "${files[@]}" | git hash-object --stdin-paths)"
 [ -n "$changed" ] || exit 0
 # The same change that passed before is not checked again: a plain question
 # costs nothing.
