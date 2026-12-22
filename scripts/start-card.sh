@@ -51,6 +51,8 @@ make_folder() {
     git clone -q "$root" "$tree" || { rm -rf "$tree"; sleep 2; git clone -q "$root" "$tree"; }
     git -C "$tree" checkout -q -b "card/$id"
     git -C "$tree" remote remove origin
+    # What scripts/changed-scope.py compares with: the commit the card starts from.
+    git -C "$tree" update-ref refs/remotes/origin/develop HEAD
     git -C "$root" rev-parse HEAD > "$build/logs/$id.base"
     # Build caches inside the folder of the card, cloned in an instant on APFS.
     for cache in engine/target apple/BastionKit/.build apple/MacApp/.build apple/PhoneApp/.build tests/chatlist/.build; do

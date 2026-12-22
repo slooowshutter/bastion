@@ -5,7 +5,7 @@
   changed-scope.py swift   prints package names, separated by spaces
   changed-scope.py selftest
 
-The changed files are the ones that differ from the merge base with main
+The changed files are the ones that differ from the merge base with develop
 (committed or not) plus the new files that git does not track yet: a builder
 never commits, so the working tree is what counts. When in doubt the scope is
 everything. A wrong "nothing" would let a broken card pass.
@@ -29,7 +29,9 @@ def changed_files(root):
     """The changed paths, or None when git cannot tell (then: full scope)."""
     try:
         base = None
-        for ref in ("origin/main", "main"):
+        # Work merges to develop. The promotions to main have one parent, so
+        # its merge base with develop stays weeks old (30 Nov, seen on 22 Dec).
+        for ref in ("origin/develop", "origin/main", "main"):
             try:
                 base = run(["git", "merge-base", "HEAD", ref], root).strip()
                 break
@@ -171,6 +173,17 @@ def selftest():
         sh(r, "git", "checkout", "-q", "--", "apple")
         put(r, "tests/t.py", "y\n")
         check("swift tests/", swift_scope(r), "BastionKit MacApp PhoneApp")
+        # Work merges to develop: what is there already is no change of this one, however old main is.
+        sh(r, "git", "checkout", "-q", "-f", "main")
+        sh(r, "git", "checkout", "-q", "-b", "merged")
+        put(r, "engine/base/src/lib.rs", "// merged\n")
+        put(r, "apple/BastionKit/Sources/a.swift", "merged\n")
+        sh(r, "git", "commit", "-qam", "merged")
+        sh(r, "git", "update-ref", "refs/remotes/origin/develop", "HEAD")
+        put(r, "engine/leaf/src/lib.rs", "// y\n")
+        put(r, "apple/PhoneApp/Sources/a.swift", "y\n")
+        check("since develop", rust_scope(r), "-p bastion-leaf")
+        check("since develop swift", swift_scope(r), "PhoneApp")
         # No base branch: full scope.
         n = repo(tmp, "other")
         put(n, "engine/leaf/src/lib.rs", "// y\n")
