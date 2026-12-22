@@ -2,6 +2,10 @@
 # The fast check: after a change, and on every pull request (ci.yml). The full
 # gate is scripts/gate.sh. This one compiles no Swift: a change in apple/ needs
 # `scripts/gate.sh --swift`.
+#
+#   scripts/check.sh           everything below
+#   scripts/check.sh --quick   only the steps that compile nothing (the Stop
+#                              hook of .claude/settings.json)
 set -euo pipefail
 cd "$(dirname "$0")/.."
 log="$(mktemp)"; trap 'rm -f "$log"' EXIT
@@ -28,10 +32,12 @@ step "mac-release selftest" python3 .github/scripts/mac-release.py selftest
 step "no AppKit in BastionKit" absent '^(@testable )?import (AppKit|UIKit)' apple/BastionKit/Sources
 step "no try! in the Swift sources" absent '\btry!' apple/*/Sources --include='*.swift'
 
-scope="$(python3 scripts/changed-scope.py rust)"
-echo "scope rust: $scope"
 cd engine
 step "cargo fmt" cargo fmt --all --check
+if [ "${1:-}" = --quick ]; then echo "QUICK CHECK PASSED in ${SECONDS}s"; exit 0; fi
+
+scope="$(python3 ../scripts/changed-scope.py rust)"
+echo "scope rust: $scope"
 # shellcheck disable=SC2086 # the scope is several words
 step "cargo clippy" cargo clippy --locked $scope --all-targets -- -D warnings
 # AGENTS.md rule 5, in the sources only: tests may unwrap.

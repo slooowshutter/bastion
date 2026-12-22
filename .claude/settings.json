@@ -8,5 +8,18 @@
       "Bash(*deploy-host.sh*--remove*)",
       "Bash(*deploy-host.sh*--restart-keeper*)"
     ]
+  },
+  "hooks": {
+    "Stop": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "\"$CLAUDE_PROJECT_DIR\"/.claude/hooks/stop-check.sh",
+            "timeout": 60
+          }
+        ]
+      }
+    ]
   }
 }

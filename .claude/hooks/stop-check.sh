@@ -1,0 +1,19 @@
+#!/bin/bash
+# Stop hook (.claude/settings.json): scripts/check.sh --quick, when this branch
+# changed something it looks at. It compiles nothing, so several chats at once
+# do not load the Mac. A failure goes back to Claude once; the second stop
+# always passes.
+[ "$(jq -r .stop_hook_active)" = true ] && exit 0
+cd "$CLAUDE_PROJECT_DIR" && base="$(git merge-base HEAD origin/develop)" || exit 0
+changed="$(git diff "$base" -- engine proto scripts apple tests/fixtures)"
+[ -n "$changed" ] || exit 0
+# The same change that passed before is not checked again: a plain question
+# costs nothing.
+passed="$(git rev-parse --git-dir)/stop-check-passed"
+now="$(shasum <<< "$changed")"
+[ "$now" = "$(cat "$passed" 2>/dev/null)" ] && exit 0
+if out="$(scripts/check.sh --quick 2>&1)"; then
+    echo "$now" > "$passed"
+else
+    jq -n --arg out "$(tail -c 4000 <<< "$out")" '{decision: "block", reason: ("scripts/check.sh --quick failed:\n" + $out)}'
+fi
