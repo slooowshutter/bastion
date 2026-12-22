@@ -285,9 +285,9 @@ if [ "${#failed[@]}" -gt 0 ]; then
 fi
 # The ruleset of main asks for the status `full-gate` on the exact commit. A
 # commit made while the gate ran, or a change that is not committed, gets none.
-if [ -z "$only" ] && [ "$in_sandbox" = 0 ] && [ "${#xfail[@]}" -eq 0 ] && [ -n "$gate_sha" ]; then
-    if [ -n "$(git status --porcelain)" ] || [ "$(git rev-parse HEAD)" != "$gate_sha" ]; then
-        echo "note: no status, the tree changed while the gate ran"
+if [ -z "$only" ] && [ "$in_sandbox" = 0 ] && [ "${#xfail[@]}" -eq 0 ]; then
+    if [ -z "$gate_sha" ] || [ -n "$(git status --porcelain)" ] || [ "$(git rev-parse HEAD)" != "$gate_sha" ]; then
+        echo "note: no status, the tree has changes that are not committed, or moved while the gate ran"
     else
         gh api "repos/slooowshutter/bastion/statuses/$gate_sha" -f state=success -f context=full-gate \
             -f description="gate.sh $((SECONDS - started))s" >/dev/null || echo "note: status not posted, push the commit first"
