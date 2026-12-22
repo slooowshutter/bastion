@@ -7,8 +7,18 @@ When your prompt is one card of `tasks/`, follow `AGENTS.md` instead of this fil
 ## What publishes
 
 - **A push to `main` publishes to real machines, with no click.** The home Mac installs the engine by itself about 10 minutes later, the Mac app updates itself, and TestFlight gets a build.
-- **A push to `staging` uploads a TestFlight build.**
-- Promote only when Marc asks for a release: push the promotion commit to `promote/<date>`, run the full gate on it, then `git push origin HEAD:main`. `full-gate` and `check` must be green on that exact commit.
+- **A push to `staging` uploads a TestFlight build.** So does a TestFlight run started by hand, from any branch.
+- Promote only when Marc asks for a release. `main` is not in the history of `develop`, so a promotion is one commit with the files of `develop` and the current `main` as its only parent. It never needs force:
+
+  ```sh
+  git fetch origin
+  c=$(git commit-tree 'origin/develop^{tree}' -p origin/main -m "Promote develop to main: <what ships>")
+  git push origin "${c}:refs/heads/promote/<date>"  # GitHub runs `check` on it
+  git switch --detach "$c" && scripts/gate.sh       # posts `full-gate` on it
+  git push origin "${c}:main"                       # when both are green on that commit
+  ```
+
+- `full-gate` says that the gate passed on that commit. Only `gate.sh` posts it, never you by hand.
 - The repository is public, with its whole history. Private notes, material taken from other companies' apps and real tokens stay out of it, fixtures included.
 
 ## Checks

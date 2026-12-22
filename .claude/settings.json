@@ -5,6 +5,7 @@
       "Bash(git clean*)",
       "Bash(gh secret *)",
       "Bash(gh release delete*)",
+      "Bash(gh api*/statuses/*)",
       "Bash(*deploy-host.sh*--remove*)",
       "Bash(*deploy-host.sh*--restart-keeper*)"
     ]
