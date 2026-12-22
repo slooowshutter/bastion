@@ -213,7 +213,9 @@ fi
 
 if [ "$only" != "--rust" ]; then
     step "app fixtures match" scripts/sync-app-fixtures.sh --check
-    if [ -x apple/BastionKit/.build/checkouts/swift-protobuf/.build/release/protoc-gen-swift ]; then
+    # The full gate posts a status, so it skips nothing: the script builds the
+    # plugin when it is not there.
+    if [ -z "$only" ] || [ -x apple/BastionKit/.build/checkouts/swift-protobuf/.build/release/protoc-gen-swift ]; then
         step "bastion.pb.swift matches the schema" scripts/gen-proto-swift.sh --check
     else
         echo "skip  bastion.pb.swift check (the plugin is not built here: scripts/gen-proto-swift.sh builds it)"
