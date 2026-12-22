@@ -156,10 +156,12 @@ private func changedOnDisk(_ bench: A35Bench, _ disk: Shared<(text: String, revi
 
         // The connection is down: a command would wait for it and go out again at the reconnect.
         bench.review.isReady = { _ in false }
-        try await Task.sleep(for: .milliseconds(50))
         let away = await revisionReads(bench).count
         try await Task.sleep(for: .milliseconds(500))
-        #expect(await revisionReads(bench).count == away, "the app asked a host that is away")
+        // The one look already on its way when the host went away (one at a
+        // time) may land late on a busy pool. A Mac that kept asking would
+        // make about 25 in this half second.
+        #expect(await revisionReads(bench).count <= away + 1, "the app asked a host that is away")
 
         // The file changed meanwhile. The host is back: one look, then the new text.
         bench.review.filePollInterval = 3600
