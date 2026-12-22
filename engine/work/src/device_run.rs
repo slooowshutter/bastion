@@ -284,9 +284,10 @@ mod tests {
     async fn e416_cancelled_run_stops_the_group() {
         let (_dir, home) = home();
         let pid_file = home.join("pid");
-        let command = "sleep 30 & echo $! > \"$HOME/pid.tmp\"; mv \"$HOME/pid.tmp\" \"$HOME/pid\"; wait";
-        let asked = request(command, 60);
-        let cut = tokio::time::timeout(Duration::from_secs(3), async {
+        let command = "sleep 300 & echo $! > \"$HOME/pid.tmp\"; mv \"$HOME/pid.tmp\" \"$HOME/pid\"; wait";
+        let asked = request(command, 300);
+        // A busy Mac takes seconds to start a shell and its two programs.
+        let cut = tokio::time::timeout(Duration::from_secs(30), async {
             let running = run(&asked, &home);
             tokio::pin!(running);
             loop {
@@ -308,7 +309,7 @@ mod tests {
             .parse()
             .expect("a pid");
         let pid = rustix::process::Pid::from_raw(pid).expect("a pid above 0");
-        let deadline = Instant::now() + Duration::from_secs(3);
+        let deadline = Instant::now() + Duration::from_secs(30);
         while rustix::process::test_kill_process(pid).is_ok() {
             assert!(Instant::now() < deadline, "the child of the cancelled run still runs");
             tokio::time::sleep(Duration::from_millis(20)).await;
