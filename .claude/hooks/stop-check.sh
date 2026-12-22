@@ -5,9 +5,11 @@
 # always passes.
 [ "$(jq -r .stop_hook_active)" = true ] && exit 0
 cd "$CLAUDE_PROJECT_DIR" && base="$(git merge-base HEAD origin/develop)" || exit 0
-# A hook runs without a question, so it runs only programs that develop already
-# has. A branch that changes one, adds a file next to them (ignored ones too:
-# Python would import it), or picks another toolchain, is checked by CI.
+# A hook runs without a question. So a branch that changes a program of the
+# check, puts a file next to one (an ignored file too: Python would import it)
+# or picks another toolchain is left to CI. This is no wall against a hostile
+# branch, which could change this file itself: that wall is the question of
+# Claude Code whether you trust the folder.
 code=(scripts .github/scripts rust-toolchain{,.toml} engine/rust-toolchain{,.toml} .cargo engine/.cargo)
 own="$(git diff --name-only "$base" -- "${code[@]}"; git ls-files --others -- "${code[@]}")"
 [ -z "$own" ] || exit 0
