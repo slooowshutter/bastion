@@ -44,6 +44,7 @@ public enum GetStartedID {
     public static func logIn(_ tool: GetStartedToolID) -> String { "getStarted.logIn.\(tool.rawValue)" }
     public static let checkAgain = "getStarted.checkAgain"
     public static let openFolder = "getStarted.openFolder"
+    static let branchCommit = "getStarted.branchCommit"
     static let firstWorkspace = "getStarted.firstWorkspace"
     public static let clone = "getStarted.clone"
     public static let tour = "getStarted.tour"
@@ -64,6 +65,10 @@ public final class GetStartedView: NSView {
     private var headingWidth: CGFloat = 0
     private let scroll = NSScrollView()
     private let page = FlippedView()
+    private let card = GetStartedCard()
+    private let previous = ShellButton(frame: .zero)
+    private let stepScroll = NSScrollView()
+    private var stepActions = GSStack()
     private var columnStack = GSStack()
     private var foot = gsParagraph("", 12.5, color: GS.mute, line: 19)
     private var pageStack = GSStack()
@@ -74,7 +79,14 @@ public final class GetStartedView: NSView {
     private weak var machineDetailsCard: GetStartedMachineDetails?
     private weak var tailnetCard: GetStartedTailnetCard?
 
-    public init() {
+    let guided: Bool
+
+    public convenience init() {
+        self.init(guided: Quiet.on)
+    }
+
+    init(guided: Bool) {
+        self.guided = guided
         super.init(frame: NSRect(origin: .zero, size: NSSize(width: 1100, height: 800)))
         identifier = NSUserInterfaceItemIdentifier(GetStartedID.view)
         scroll.drawsBackground = false
@@ -95,10 +107,11 @@ public final class GetStartedView: NSView {
     override public func viewDidMoveToWindow() {
         super.viewDidMoveToWindow()
         if window == nil { removeExpansion() }
-        if window != nil, owner?.firstWorkspace != nil { show(model) }
+        if model.progress.current == .tools || (window != nil && owner?.firstWorkspace != nil) { show(model) }
         needsLayout = true
         owner?.refreshSleep()
         owner?.refreshTailnet()
+        owner?.refreshBranchCommit()
     }
 
     override public func viewDidHide() {
@@ -106,14 +119,16 @@ public final class GetStartedView: NSView {
         removeExpansion()
         owner?.refreshSleep()
         owner?.clearTailnet()
+        owner?.refreshBranchCommit(closing: true)
     }
 
     override public func viewDidUnhide() {
         super.viewDidUnhide()
-        if owner?.firstWorkspace != nil { show(model) }
+        if model.progress.current == .tools || owner?.firstWorkspace != nil { show(model) }
         needsLayout = true
         owner?.refreshSleep()
         owner?.refreshTailnet()
+        owner?.refreshBranchCommit()
     }
 
     func updateTailnet() {
@@ -133,10 +148,39 @@ public final class GetStartedView: NSView {
 
     /// Draws the tab for `model`, in the theme in front.
     public func show(_ model: GetStartedModel) {
+        if guided, self.model.progress.current != model.progress.current {
+            scroll.contentView.scroll(to: .zero)
+            stepScroll.contentView.scroll(to: .zero)
+        }
         self.model = model
         columnStack.removeFromSuperview()
         foot.removeFromSuperview()
         pageStack.removeFromSuperview()
+        if guided {
+            column.isHidden = true
+            card.step = model.progress.current
+            if card.superview == nil {
+                page.addSubview(card)
+                stepScroll.drawsBackground = false
+                stepScroll.hasVerticalScroller = true
+                stepScroll.autohidesScrollers = true
+                stepScroll.scrollerStyle = .overlay
+                card.addSubview(stepScroll)
+                previous.identifier = NSUserInterfaceItemIdentifier(GetStartedID.back)
+                previous.setAccessibilityLabel(GetStartedText.back)
+                previous.focusRingType = .exterior
+                previous.onClick = { [weak self] in self?.send(.back) }
+                card.addSubview(previous)
+            }
+            previous.setSymbol("chevron.left", size: SidebarMetrics.chevron, color: GS.soft)
+            previous.isHidden = card.step == .welcome
+            stepActions.removeFromSuperview()
+            pageStack = guidedStep()
+            stepScroll.documentView = pageStack
+            card.addSubview(stepActions)
+            needsLayout = true
+            return
+        }
         columnStack = checklist()
         foot = gsParagraph(GetStartedText.footNote, 12.5, color: GS.mute, line: 19)
         pageStack = pageOf()
@@ -191,6 +235,10 @@ public final class GetStartedView: NSView {
 
     override public func layout() {
         super.layout()
+        if guided {
+            layoutCard()
+            return
+        }
         let width = min(columnWidth(bounds.width), max(headingWidth, bounds.width))
         let narrow = !fitsColumns(bounds.width)
         // A small group can always scroll to the full page, even in a small window.
@@ -219,7 +267,7 @@ public final class GetStartedView: NSView {
     }
 
     override public func draw(_ dirtyRect: NSRect) {
-        GS.work.setFill()
+        (guided ? GS.ink : GS.work).setFill()
         bounds.fill()
     }
 
@@ -231,6 +279,93 @@ public final class GetStartedView: NSView {
         let button = GSButton(title, kind: kind, id: id)
         button.onPress = { [weak self] in self?.send(action) }
         return button
+    }
+
+    // MARK: Guided setup
+
+    private func layoutCard() {
+        scroll.frame = bounds
+        let viewport = scroll.contentSize
+        let margin = GetStartedCard.margin
+        let pad = GetStartedCard.pad
+        let width = min(GetStartedCard.width, max(GS.columnWidth - 2 * pad, viewport.width - 2 * margin))
+        scroll.hasHorizontalScroller = width > viewport.width
+        let inset = width < GS.columnWidth ? margin : pad
+        let inner = width - 2 * inset
+        let top = pad + (viewport.height < GetStartedCard.height + 2 * margin ? GS.columnPadX : GS.pagePadX)
+        let needed = pageStack.height(forWidth: inner)
+        let footer = stepActions.height(forWidth: inner)
+        let fixed = top + margin + footer + inset
+        let desired = max(GetStartedCard.height, fixed + needed)
+        let height = max(fixed + GS.pagePadX, min(desired, viewport.height - 2 * margin))
+        page.frame = NSRect(origin: .zero, size: NSSize(width: max(width, viewport.width), height: max(height + 2 * margin, viewport.height)))
+        card.frame = NSRect(x: ((page.bounds.width - width) / 2).rounded(), y: ((page.bounds.height - height) / 2).rounded(),
+                            width: width, height: height)
+        previous.frame = NSRect(x: 0, y: pad - SidebarMetrics.chevron, width: pad, height: pad)
+        stepActions.frame = NSRect(x: inset, y: height - inset - footer, width: inner, height: footer)
+        // The middle scrolls on a small display. Back, Continue and Skip stay within reach.
+        stepScroll.frame = NSRect(x: inset, y: top, width: inner + margin, height: height - fixed)
+        pageStack.frame = NSRect(x: 0, y: 0, width: inner, height: needed)
+    }
+
+    private func guidedStep() -> GSStack {
+        let step = model.progress.current
+        let heading: String
+        let detail: String
+        var views: [NSView]
+        var actions: [GSButton] = []
+        func primary(_ label: String, _ id: String, _ action: GetStartedAction) -> GSButton {
+            let control = GSButton(label, kind: .primary, size: .full, id: id)
+            control.onPress = { [weak self] in self?.send(action) }
+            return control
+        }
+        let mac = model.chosen?.isLocal == true ? "this Mac" : model.chosenName
+        switch step {
+        case .welcome:
+            heading = "Welcome to Bastion"
+            detail = "See what needs a decision, which emails need a reply and what’s coming up. Choose what appears on Home."
+            views = [GetStartedHome(setup: self)]
+        case .machine:
+            heading = "Where should your agents run?"
+            detail = "Start on this Mac, or choose one that stays awake so work can continue when you close your laptop."
+            views = [SetupIllustration(.machine), machines()]
+        case .tools:
+            heading = "Connect your tools"
+            detail = "Sign in to GitHub and one coding agent on \(mac). Bastion uses your existing subscriptions."
+            views = [toolList(), button(GetStartedText.checkAgain, .secondary, id: GetStartedID.checkAgain, .checkAgain).small()]
+        case .project:
+            heading = "Choose your first project"
+            detail = "Open a folder or clone a repository on \(mac). You can add more projects later."
+            views = [projectChoices()]
+            if let project = model.facts.projects.last { views.insert(chosenProject(project), at: 0) }
+            else { views.insert(SetupIllustration(.project), at: 0) }
+        case nil:
+            heading = "You’re all set"
+            detail = "Take a quick tour or choose New workspace in the sidebar when you’re ready to start."
+            views = [SetupIllustration(.done)]
+            if let project = model.facts.projects.last { views.append(chosenProject(project)) }
+            let start = primary(GetStartedText.tourStart, GetStartedID.tourStart, .startTour)
+            start.isOff = !tourIsBuilt
+            actions = [start, button(GetStartedText.tourSkip, .quiet, id: GetStartedID.tourSkip, .skipTour)]
+        }
+        if let step {
+            if step != .project || model.canContinue {
+                let next = primary(GetStartedText.next, GetStartedID.next, .next)
+                next.isOff = !model.canContinue
+                actions.append(next)
+            }
+            if !model.canContinue { actions.append(button(GetStartedText.skip, .quiet, id: GetStartedID.skip, .skip)) }
+        }
+        currentAction = actions.first { !$0.isOff }
+        let title = gsParagraph(heading, QuietHomeMetrics.headline, color: GS.text, line: GS.columnPadX, weight: .bold)
+        title.identifier = NSUserInterfaceItemIdentifier(GetStartedID.pageTitle)
+        let subtitle = gsParagraph(detail, HomeOverviewMetrics.sinceFont, color: GS.soft, line: SidebarMetrics.iconBox)
+        let body = GSStack(spacing: GS.rowPadY, views)
+        body.identifier = NSUserInterfaceItemIdentifier(step == nil ? GetStartedID.tour : GetStartedID.current)
+        stepActions = GSStack(spacing: HomeOverviewMetrics.subTop, actions)
+        let stack = GSStack(spacing: GS.rowPadX, [title, subtitle, body])
+        stack.gaps = [1: QuietHomeMetrics.inset]
+        return stack
     }
 
     // MARK: The checklist
@@ -335,7 +470,8 @@ public final class GetStartedView: NSView {
         let titleField = gsLabel(title, 17, .medium, color: GS.text)
         titleField.identifier = NSUserInterfaceItemIdentifier(GetStartedID.pageTitle)
         let head = GSHeader(title: titleField, aside: aside)
-        let stack = GSStack(spacing: 24, [head] + body(step))
+        let connections: [NSView] = step == .welcome ? [GetStartedHome(setup: self)] : []
+        let stack = GSStack(spacing: 24, connections + [head] + body(step))
         return stack
     }
 
@@ -405,6 +541,13 @@ public final class GetStartedView: NSView {
         return GSStack(spacing: 10, cards)
     }
 
+    func containsLogin(_ button: GSButton) -> Bool {
+        guard let row = button.superview as? GSRow, row.trail === button else { return false }
+        return row.isDescendant(of: pageStack) && pageStack.isDescendant(of: self)
+            && button.isEnabled && !button.isOff && !button.isHiddenOrHasHiddenAncestor
+            && button.window === window && window?.isMiniaturized != true
+    }
+
     private func toolList() -> NSView {
         let mac = model.chosenName
         let rows = GetStartedToolID.allCases.map { tool -> NSView in
@@ -419,9 +562,13 @@ public final class GetStartedView: NSView {
                 }
             let status = gsLabel(GetStartedText.status(tool, state, mac: mac), 12.5, color: statusColor)
             var words: [NSView] = [name, status]
-            if let detail = GetStartedText.detail(tool, state, mac: mac) {
+            if let detail = GetStartedText.detail(tool, state, mac: mac), !guided || state != .signedOut {
                 words.append(GSSpace(6))
                 words.append(gsParagraph(detail, 12.5, color: GS.mute, line: 18.75))
+            }
+            @MainActor func recheck() -> NSView? {
+                guard !guided else { return nil }
+                return button(GetStartedText.checkAgain, .secondary, id: GetStartedID.checkAgain + "." + tool.rawValue, .checkAgain).small()
             }
             let trail: NSView?
             var foot: NSView?
@@ -441,11 +588,26 @@ public final class GetStartedView: NSView {
                     trail = GSDone()
                 }
             case .checking, .inTerminal: trail = GSStatus(state == .checking ? GetStartedText.checking : "Waiting", dot: GSSpinner(size: 12))
-            case .signedOut: trail = button(GetStartedText.logIn, .secondary, id: GetStartedID.logIn(tool), .logIn(tool)).small()
+            case .signedOut:
+                let target = model.facts.signedOutLogins[tool]
+                if target != nil || owner == nil {
+                    let login = GSButton(GetStartedText.logIn, kind: .secondary, size: .small, id: GetStartedID.logIn(tool))
+                    login.onPress = { [weak self, weak login] in
+                        guard let self, let login else { return }
+                        if let target, let owner = self.owner {
+                            owner.offerLogin(tool, target: target, from: login)
+                        } else if self.owner == nil, self.containsLogin(login) {
+                            self.send(.logIn(tool))
+                        }
+                    }
+                    trail = login
+                } else {
+                    trail = recheck()
+                }
             case .failed:
-                trail = button(GetStartedText.checkAgain, .secondary, id: GetStartedID.checkAgain + "." + tool.rawValue, .checkAgain).small()
+                trail = recheck()
             case .missing(let install):
-                trail = button(GetStartedText.checkAgain, .secondary, id: GetStartedID.checkAgain + "." + tool.rawValue, .checkAgain).small()
+                trail = recheck()
                 foot = DialogCommandBox(command: install) { [weak self] command in self?.send(.copy(command)) }
             }
             let row = GSRow(lead: lead, words: words, trail: trail, foot: foot, id: GetStartedID.tool(tool))
@@ -502,7 +664,14 @@ public final class GetStartedView: NSView {
         let name = gsLabel(project.name, 16, .medium, color: GS.text)
         let place = gsLabel("\(project.folder) on \(model.chosenName)", 12.5, color: GS.mute)
         let head = GSRow(lead: GSTile(.folder, size: 46, accent: true), leadSize: 46, words: [name, place], trail: nil)
-        let facts = GSFacts([("Mac", model.chosenName), ("Folder", project.folder), ("Origin", project.origin.isEmpty ? "None" : project.origin)])
+        if guided, owner?.branchCommit == nil, model.facts.projectBranch == nil, model.facts.projectChanges == nil {
+            return GSGroup([head])
+        }
+        let origin = GitHubOrigin.repository("https://" + project.origin)
+        let facts = GSFacts([("Branch", model.facts.projectBranch ?? "Unavailable"),
+                             ("Changes", model.facts.projectChanges ?? "Unavailable"),
+                             ("Origin", project.origin.isEmpty ? "None" : origin.map { ToolCallText.safe($0) } ?? "Unavailable")])
+        if let commit = owner?.branchCommit { return GSGroup([head, facts, commit.row()]) }
         return GSGroup([head, facts])
     }
 }

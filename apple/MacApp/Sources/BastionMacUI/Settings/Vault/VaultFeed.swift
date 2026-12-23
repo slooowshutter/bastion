@@ -213,6 +213,7 @@ struct VaultPageFacts: Equatable {
     var pools: [BNVaultPool] = []
     var inactivePools: [BNVaultPool] = []
     var poolEdit: VaultPoolEdit?
+    var poolEditExpired = false
     var poolEnabled = false
     var checkedOrderListing: Int?
     var poolBusy: String?
@@ -237,6 +238,7 @@ struct VaultPageFacts: Equatable {
     var adding = false
     var addBusy: String?
     var addError: String?
+    var savedKeyRow: String?
 
     var host: VaultHost? { hosts.first { $0.id == hostID } }
     var hostName: String { host?.name ?? "" }
@@ -262,6 +264,7 @@ final class VaultFeed: ObservableObject {
     static let voiceAgent = "vault.voice.agent"
     static let voiceKey = "vault.voice.key"
     private var poolEdit: VaultPoolEdit?
+    private var poolEditExpired = false
     private var poolBusy: String?
     private var refreshAfterPool = false
     private var poolErrors: [String: String] = [:]
@@ -284,6 +287,8 @@ final class VaultFeed: ObservableObject {
     /// The same for the account.
     private var asked = 0
     private var applied = 0
+    /// The action stays eligible only while its original editor is on this page.
+    private var saveReceipt: (request: Int, row: String)?
     private var accountApplied = 0
     private var reading: Int?
     private var vault: BNVault?
@@ -293,6 +298,7 @@ final class VaultFeed: ObservableObject {
     private var sawCheckedProviderEdits = false
     private var sawCheckedOrder = false
     private var sawCheckedOriginalEdits = false
+    private var checkedPoolEndpoints: [String: Set<String>] = [:]
     private var originals: [String: VaultOriginalEdit] = [:]
     // Secure field callbacks also expire on a change of editor or listing.
     private var originalVisit = -1
@@ -370,9 +376,13 @@ final class VaultFeed: ObservableObject {
     }
 
     func disappeared() {
+        saveReceipt = nil
         showing = max(0, showing - 1)
-        if showing == 0 { clearOriginals() }
-        if showing == 0 || !checks.isEmpty {
+        if showing == 0 {
+            clearOriginals()
+            retirePoolEdit()
+        }
+        if showing == 0 || !checks.isEmpty || facts.savedKeyRow != nil {
             checks = [:]
             publish()
         }
@@ -384,6 +394,7 @@ final class VaultFeed: ObservableObject {
         let known = Set(hosts.map(\.id))
         let wanted = chosen.flatMap { known.contains($0) ? $0 : nil } ?? source.current().flatMap { known.contains($0) ? $0 : nil } ?? hosts.first?.id
         let ready = hosts.first { $0.id == wanted }?.isReady ?? false
+        if !ready { saveReceipt = nil }
         if !ready { clearOriginals() }
         let local = hosts.first { $0.id == wanted }?.localConnection
         if wanted != hostID || local != facts.host?.localConnection || source.live?.changed(wanted) == true || (ready && !hostReady) {
@@ -434,8 +445,10 @@ final class VaultFeed: ObservableObject {
     }
 
     private func switchTo(_ id: String?) {
+        saveReceipt = nil
         stopSignIn()
         poolEdit = nil
+        poolEditExpired = false
         poolBusy = nil
         checks = [:]
         checking = false
@@ -451,6 +464,7 @@ final class VaultFeed: ObservableObject {
         sawCheckedProviderEdits = false
         sawCheckedOrder = false
         sawCheckedOriginalEdits = false
+        checkedPoolEndpoints = [:]
         clearOriginals()
         listError = nil
         reading = nil
@@ -475,7 +489,7 @@ final class VaultFeed: ObservableObject {
         if hostReady { read() }
     }
 
-    private func read(includeAccount: Bool = true) {
+    private func read(includeAccount: Bool = true, excluding secret: String = "", owner: String = "", reopenFailedAdd: Bool = false) {
         clearOriginals()
         guard let hostID, hosts.first(where: { $0.id == hostID })?.isReady == true else { return }
         checks = [:]
@@ -485,24 +499,35 @@ final class VaultFeed: ObservableObject {
             refreshAfterPool = true
             return
         }
+        let retry = reopenFailedAdd && poolEdit?.mode == .add ? poolEdit?.pool : nil
+        retirePoolEdit()
         confirming = nil
         reading = asked + 1
-        sendForVault(.listVault(BNListVault()), to: hostID) { [weak self] failure in
-            self?.listError = failure
+        sendForVault(.listVault(BNListVault()), to: hostID, validating: { result in
+            guard case .vault(let list) = result else { return true }
+            return Self.safeLabels(in: list, value: secret, owner: owner)
+        }) { [weak self] failure in
+            self?.listError = Self.redactedFailure(failure, value: secret, owner: owner)
+        } done: { [weak self] taken in
+            // A deferred read after a refused Add keeps the validation error, never the old field bindings.
+            guard taken, let retry, let self, self.showing > 0, self.reading == nil, self.poolEditExpired,
+                  self.poolErrors[retry.statusID] != nil, self.vault?.pools.contains(retry) == true else { return }
+            self.poolEdit = VaultPoolEdit(hostID: hostID, pool: retry, keyID: "", mode: .add)
+            self.poolEditExpired = false
         }
         if includeAccount { readAccount() }
     }
 
     /// Azure and OpenRouter answer with provider metadata. Their priority lists come from the Vault.
-    func providerChanged(on host: String, refresh: Bool) {
+    func providerChanged(on host: String, refresh: Bool, excluding secret: String = "") {
         guard host == hostID else { return }
         checks = [:]
         if refresh {
-            clearPoolEdit()
+            retirePoolEdit()
             poolErrors = [:]
             vault?.pools = []
             vault?.inactivePools = []
-            read(includeAccount: false)
+            read(includeAccount: false, excluding: secret)
         }
         publish()
     }
@@ -520,6 +545,9 @@ final class VaultFeed: ObservableObject {
     /// A field of a row drawn for `hostID` changed. A field of another host types nothing.
     func type(_ text: String, row: String, hostID: String) {
         guard requireCurrent(hostID), drafts[row] != text else { return }
+        if row == Self.newName || row == Self.newValue {
+            guard adding, addBusy == nil else { return }
+        }
         if row == VaultX.elevenLabsID || BastionID.isValid(row) {
             guard let shown = facts.row(row), shown.editing, shown.busy == nil else { return }
             if shown.isSet, !currentOriginal(row, on: hostID) {
@@ -594,7 +622,7 @@ final class VaultFeed: ObservableObject {
             }
             if self.refreshAfterPool || !taken {
                 self.refreshAfterPool = false
-                self.read()
+                self.read(excluding: key)
             }
         }
         publish()
@@ -641,6 +669,7 @@ final class VaultFeed: ObservableObject {
     /// "Replace": the row's field opens, empty, and takes the keyboard.
     func replace(_ row: String, hostID: String) {
         guard poolBusy == nil, requireCurrent(hostID), facts.row(row)?.isSet == true, busy[row] == nil else { return }
+        saveReceipt = nil
         if row != VaultX.keyID {
             guard facts.poolEnabled, let shown = original(row, on: hostID) else {
                 rejectOriginal(row)
@@ -660,6 +689,7 @@ final class VaultFeed: ObservableObject {
     /// "Cancel" of Replace, or Escape in the field: what was typed goes, unsent.
     func cancelEdit(_ row: String, hostID: String) {
         guard hostID == self.hostID else { return }
+        saveReceipt = nil
         if originals.removeValue(forKey: row) != nil { originalVisit -= 1 }
         editing.remove(row)
         focusing.remove(row)
@@ -724,7 +754,7 @@ final class VaultFeed: ObservableObject {
             guard taken else {
                 if let self, let reviewed, reviewed.checked, reviewed == self.originals[row] {
                     self.rejectOriginal(row)
-                    if self.reading == nil { self.read(includeAccount: false) }
+                    if self.reading == nil { self.read(includeAccount: false, excluding: value, owner: reviewed.row.name) }
                 }
                 return
             }
@@ -785,6 +815,7 @@ final class VaultFeed: ObservableObject {
     /// "Remove": the question, in the row.
     func askRemove(_ row: String, hostID: String) {
         guard requireCurrent(hostID), canRemove(row, hostID: hostID), let key = vault?.keys.first(where: { $0.keyID == row }) else { return }
+        saveReceipt = nil
         let pool = facts.pools.first { $0.providerID == row }
         confirming = (row, key, pool)
         publish()
@@ -856,7 +887,7 @@ final class VaultFeed: ObservableObject {
     }
 
     static func nameMatchesValue(_ name: String, _ value: String) -> Bool {
-        !value.isEmpty && trimmed(name).lowercased() == value.lowercased()
+        BNVaultKey.isExposed(value, in: [name])
     }
 
     // Only the legacy Speech entry sends the part after the first colon as a credential.
@@ -866,7 +897,7 @@ final class VaultFeed: ObservableObject {
         return String(match.1)
     }
 
-    private func entryRefusal(value: String, name: String, pool: BNVaultPool? = nil, speechKey: String = "") -> String? {
+    func entryRefusal(value: String, name: String, pool: BNVaultPool? = nil, speechKey: String = "") -> String? {
         guard !value.isEmpty else { return nil }
         let labels = [name, "Primary"] + facts.keys.map(\.name)
             + (facts.pools + facts.inactivePools).flatMap { $0.keys.map(\.name) }
@@ -942,16 +973,37 @@ final class VaultFeed: ObservableObject {
         return hostID == self.hostID && facts.poolEnabled && lists.contains(pool) && poolBusy == nil
     }
 
+    private func canEditPool(_ pool: BNVaultPool, hostID: String, inactive: Bool) -> Bool {
+        guard accepts(pool, hostID: hostID, inactive: inactive) else { return false }
+        guard let live = source.live else { return true }
+        guard live.accepts(hostID), live.hasSnapshot(hostID) else { return false }
+        guard live.reviewsEdits else { return true }
+        guard let vault, pool.checkedEdits, pool.unknownFields.data.isEmpty,
+              pool.keys.allSatisfy({ $0.unknownFields.data.isEmpty }) else { return false }
+        return inactive ? Self.inactiveIndex(pool, in: vault) != nil : vault.matchesActive(pool)
+    }
+
+    func poolEditAction(
+        _ mode: VaultPoolEdit.Mode, keyID: String = "", in pool: BNVaultPool, hostID: String, shown: VaultPageFacts
+    ) -> () -> Void {
+        { [weak self, visit = shown.visit, listing = shown.listing] in
+            guard let self, showing > 0, visit == self.visit, listing == applied else { return }
+            editPool(mode, keyID: keyID, in: pool, hostID: hostID)
+        }
+    }
+
     func editPool(_ mode: VaultPoolEdit.Mode, keyID: String = "", in pool: BNVaultPool, hostID: String) {
-        guard requireCurrent(hostID), accepts(pool, hostID: hostID, inactive: mode == .removeInactive), poolEdit == nil else { return }
+        guard requireCurrent(hostID), canEditPool(pool, hostID: hostID, inactive: mode == .removeInactive), poolEdit == nil else { return }
         if mode == .add {
             guard keyID.isEmpty else { return }
         } else {
-            guard !keyID.isEmpty, pool.keys.contains(where: { $0.keyID == keyID }),
+            guard !keyID.isEmpty, pool.keys.contains(where: { $0.keyID.utf8.elementsEqual(keyID.utf8) }),
                   keyID != "primary" || mode == .rename else { return }
         }
         let edit = VaultPoolEdit(hostID: hostID, pool: pool, keyID: keyID, mode: mode)
+        saveReceipt = nil
         poolEdit = edit
+        poolEditExpired = false
         poolErrors[pool.statusID] = nil
         if mode == .rename { drafts[Self.poolName] = edit.name }
         publish()
@@ -960,6 +1012,12 @@ final class VaultFeed: ObservableObject {
     func typePool(_ text: String, secure: Bool, edit: VaultPoolEdit) {
         guard poolEdit == edit, poolBusy == nil, secure ? edit.needsValue : edit.needsName else { return }
         type(text, row: secure ? Self.poolValue : Self.poolName, hostID: edit.hostID)
+    }
+
+    private func retirePoolEdit() {
+        guard poolEdit != nil, poolBusy == nil else { return }
+        poolEditExpired = true
+        clearPoolEdit()
     }
 
     private func clearPoolEdit() {
@@ -976,13 +1034,13 @@ final class VaultFeed: ObservableObject {
     }
 
     func canSavePoolEdit(_ edit: VaultPoolEdit) -> Bool {
-        poolEdit == edit && accepts(edit.pool, hostID: edit.hostID, inactive: edit.mode == .removeInactive)
+        poolEdit == edit && canEditPool(edit.pool, hostID: edit.hostID, inactive: edit.mode == .removeInactive)
             && (!edit.needsName || !Self.trimmed(draft(Self.poolName)).isEmpty)
             && (!edit.needsValue || !Self.trimmed(draft(Self.poolValue)).isEmpty)
     }
 
     func savePoolEdit(_ edit: VaultPoolEdit) {
-        guard requireCurrent(edit.hostID), canSavePoolEdit(edit) else { return }
+        guard poolEdit == edit, requireCurrent(edit.hostID), canSavePoolEdit(edit) else { return }
         if edit.mode == .remove || edit.mode == .removeInactive {
             changePool(edit.mode == .remove ? .removeID(edit.keyID) : .removeInactiveID(edit.keyID), pool: edit.pool, hostID: edit.hostID)
             return
@@ -1012,9 +1070,11 @@ final class VaultFeed: ObservableObject {
     }
 
     func movePoolKey(_ id: String, move: KeyPriorityMove, in pool: BNVaultPool, hostID: String, listing: Int? = nil) {
+        // A refresh can restore the exact same order while an old control is still retained.
+        if let listing, showing == 0 || listing != applied { return }
         guard requireCurrent(hostID), accepts(pool, hostID: hostID), poolEdit == nil, let vault else { return }
-        if move == .first {
-            guard showing > 0, vault.checkedOrder, listing == applied else { return }
+        if move == .first || move == .last {
+            guard vault.checkedOrder, listing != nil else { return }
         }
         let ids = pool.keys.map(\.keyID)
         guard let next = move.order(ids, moving: id) else { return }
@@ -1041,11 +1101,27 @@ final class VaultFeed: ObservableObject {
     }
 
     private func changePool(_ action: BNChangeVaultPool.OneOf_Action, pool: BNVaultPool, hostID: String) {
+        if !pool.checkedEdits, checkedPoolEndpoints[pool.providerID]?.contains(pool.endpoint) == true {
+            clearPoolEdit()
+            poolErrors[pool.statusID] = "This host can no longer verify key edits. Refresh the Vault."
+            publish()
+            return
+        }
         var command = BNChangeVaultPool()
         command.providerID = pool.providerID
         command.endpoint = pool.endpoint
         command.action = action
-        if pool.checkedEdits, let edit = poolEdit, !edit.keyID.isEmpty {
+        if source.live?.reviewsEdits == true, poolEdit != nil {
+            var reviewed = BNReviewedVaultEdit()
+            reviewed.expected = pool
+            switch action {
+            case .save(let save): reviewed.save = save
+            case .removeID(let id): reviewed.removeID = id
+            case .removeInactiveID(let id): reviewed.removeInactiveID = id
+            default: return
+            }
+            command.reviewedEdit = reviewed
+        } else if pool.checkedEdits, let edit = poolEdit, !edit.keyID.isEmpty {
             guard let key = pool.keys.first(where: { $0.keyID == edit.keyID }) else { return }
             var checked = BNCheckedVaultEdit()
             checked.previousSetMs = key.setMs
@@ -1055,7 +1131,7 @@ final class VaultFeed: ObservableObject {
             case .removeID(let id): checked.removeID = id
             case .removeInactiveID(let id): checked.removeInactiveID = id
             case .order, .checkedOrder, .checked, .removeCustom, .removeOriginal, .configureElevenlabs, .configureProvider,
-                 .verify, .replaceOriginal: return
+                 .verify, .replaceOriginal, .reviewedEdit: return
             }
             command.checked = checked
         }
@@ -1065,36 +1141,185 @@ final class VaultFeed: ObservableObject {
         case .order, .checkedOrder, .removeID: changesRouting = true
         default: changesRouting = false
         }
-        let refreshOnFailure: Bool
+        var refreshOnFailure: Bool
         switch command.action {
         case .checked, .order, .checkedOrder: refreshOnFailure = true
+        case .reviewedEdit: refreshOnFailure = poolEdit?.mode != .add
         default: refreshOnFailure = false
         }
         poolBusy = pool.statusID
         poolErrors[pool.statusID] = nil
-        sendForVault(.changeVaultPool(command), to: hostID) { [weak self] failure in
+        sendForVault(.changeVaultPool(command), to: hostID, validating: { [weak self] result in
+            guard let self else { return false }
+            guard case .vault(let reply) = result, self.acceptsPoolChange(action, in: pool, reply: reply) else {
+                // A malformed acknowledgement cannot authorize another read or a retry.
+                refreshOnFailure = false
+                self.refreshAfterPool = false
+                self.clearPoolEdit()
+                return false
+            }
+            return true
+        }) { [weak self] failure in
             self?.poolErrors[pool.statusID] = failure
         } done: { [weak self] taken in
             guard let self else { return }
             self.poolBusy = nil
+            let secret = if case .save(let key) = action { key.value } else { "" }
             if taken {
                 self.clearPoolEdit()
-                if changesRouting { self.providers.poolChanged(hostID, provider: pool.providerID) }
+                if changesRouting { self.providers.poolChanged(hostID, provider: pool.providerID, excluding: secret) }
             }
             if self.refreshAfterPool {
                 self.refreshAfterPool = false
-                self.read()
+                self.read(excluding: secret, owner: pool.name, reopenFailedAdd: !taken)
             } else if !taken, refreshOnFailure {
-                self.read(includeAccount: false)
+                self.read(includeAccount: false, excluding: secret, owner: pool.name)
             }
         }
         publish()
     }
 
+    private func acceptsPoolChange(_ action: BNChangeVaultPool.OneOf_Action, in pool: BNVaultPool, reply: BNVault) -> Bool {
+        guard let vault, reply.unknownFields.data.isEmpty else { return false }
+        switch action {
+        case .save(let save) where save.value.isEmpty:
+            return Self.matchesPoolEdit(save.keyID, rename: save.name, in: pool, previous: vault, reply: reply)
+        case .removeID(let id):
+            return Self.matchesPoolEdit(id, in: pool, previous: vault, reply: reply)
+        case .removeInactiveID(let id):
+            return Self.matchesPoolEdit(id, inactive: true, in: pool, previous: vault, reply: reply)
+        default: break
+        }
+        guard vault.matchesActive(pool),
+              let updated = reply.pools.first(where: { $0.providerID == pool.providerID }),
+              !pool.checkedEdits || updated.checkedEdits else { return false }
+        var expected = pool
+        expected.checkedEdits = updated.checkedEdits
+        func ordered(_ order: BNVaultKeyOrder) -> Bool {
+            expected.keys = order.keyIds.compactMap { id in pool.keys.first { $0.keyID == id } }
+            return expected.keys.count == pool.keys.count && reply.matchesActive(expected)
+        }
+        switch action {
+        case .checkedOrder(let checked): return reply.checkedOrder && ordered(checked.order)
+        case .order(let order): return ordered(order)
+        case .save(let save) where !save.value.isEmpty:
+            let adding = save.keyID.isEmpty
+            let index = adding ? pool.keys.count : pool.keys.firstIndex(where: { $0.keyID == save.keyID })
+            guard let index, updated.keys.indices.contains(index) else { return false }
+            let key = updated.keys[index]
+            if updated.checkedEdits {
+                let previous = adding ? 0 : pool.keys[index].setMs
+                guard BastionID.isValid(key.keyID), key.setMs > 0, key.setMs > previous,
+                      !reply.keys.contains(where: { $0.keyID == key.keyID }),
+                      (reply.pools + reply.inactivePools).flatMap(\.keys).count(where: { $0.keyID == key.keyID }) == 1
+                else { return false }
+            }
+            guard !key.builtin, key.keyID != "primary", key.unknownFields.data.isEmpty, key.setMs >= 0,
+                  key.name.utf8.elementsEqual(save.name.utf8),
+                  key.masked.utf8.elementsEqual(Self.expectedMask(save.value).utf8)
+                    || (!updated.checkedEdits && key.masked == "••••"),
+                  Self.safeBackupReply(reply, previous: vault, value: save.value, owner: pool.name)
+            else { return false }
+            if adding {
+                guard !pool.keys.contains(where: { $0.name.lowercased() == key.name.lowercased() }),
+                      key.use.isEmpty || key.use.utf8.elementsEqual(pool.name.utf8) else { return false }
+                expected.keys.append(key)
+            } else {
+                expected.keys[index].masked = key.masked
+                expected.keys[index].setMs = key.setMs
+            }
+            return reply.matchesActive(expected)
+        default: return false
+        }
+    }
+
+    private static func inactiveIndex(_ pool: BNVaultPool, in vault: BNVault) -> Int? {
+        func sameResource(_ list: BNVaultPool) -> Bool {
+            list.providerID == pool.providerID && list.endpoint == pool.endpoint
+        }
+        guard pool.isInactiveBackupList, !vault.pools.contains(where: sameResource),
+              vault.inactivePools.count(where: sameResource) == 1,
+              let index = vault.inactivePools.firstIndex(of: pool),
+              Set(pool.keys.map(\.keyID)).count == pool.keys.count,
+              pool.keys.allSatisfy({ VaultKeyCheck.masked($0.masked) }) else { return nil }
+        do {
+            return try vault.inactivePools[index].serializedData() == pool.serializedData() ? index : nil
+        } catch {
+            vaultLogger.error("Could not encode the masked Vault to verify inactive keys.")
+            return nil
+        }
+    }
+
+    /// Neither a label change nor a removal can introduce new values or revisions.
+    private static func matchesPoolEdit(
+        _ id: String, rename: String? = nil, inactive: Bool = false,
+        in pool: BNVaultPool, previous: BNVault, reply: BNVault
+    ) -> Bool {
+        guard !pool.providerID.isEmpty, !id.isEmpty,
+              let index = pool.keys.firstIndex(where: { $0.keyID.utf8.elementsEqual(id.utf8) }) else { return false }
+        if pool.checkedEdits, id != "primary" {
+            guard BastionID.isValid(id), !pool.keys[index].builtin, pool.keys[index].setMs > 0,
+                  !previous.keys.contains(where: { $0.keyID == id }),
+                  (previous.pools + previous.inactivePools).flatMap(\.keys).count(where: { $0.keyID == id }) == 1
+            else { return false }
+        }
+        var expected = previous
+        if inactive {
+            guard let list = inactiveIndex(pool, in: previous) else { return false }
+            expected.inactivePools[list].keys.remove(at: index)
+            if expected.inactivePools[list].keys.isEmpty { expected.inactivePools.remove(at: list) }
+        } else {
+            guard previous.matchesActive(pool), let list = previous.pools.firstIndex(of: pool) else { return false }
+            if let rename {
+                guard !rename.utf8.elementsEqual(pool.keys[index].name.utf8),
+                      !pool.keys.contains(where: { $0.keyID != id && $0.name.lowercased() == rename.lowercased() })
+                else { return false }
+                expected.pools[list].keys[index].name = rename
+            } else {
+                guard id != "primary" else { return false }
+                expected.pools[list].keys.remove(at: index)
+            }
+        }
+        // Swift string equality normalizes Unicode, while the host checks exact bytes.
+        do {
+            return try expected.serializedData() == reply.serializedData()
+        } catch {
+            vaultLogger.error("Could not encode the masked Vault to verify a key edit.")
+            return false
+        }
+    }
+
+    private static func fields(_ vault: BNVault) -> [String] {
+        let lists = vault.pools + vault.inactivePools
+        let keys = vault.keys + lists.flatMap(\.keys)
+        return lists.flatMap { [$0.providerID, $0.endpoint, $0.name] }
+            + keys.flatMap { [$0.keyID, $0.name, $0.use, $0.masked] }
+    }
+
+    static func safeLabels(in reply: BNVault, value: String, owner: String = "") -> Bool {
+        guard !value.isEmpty else { return true }
+        let bare = speechKey(value, owner: owner)
+        return !fields(reply).contains { nameMatchesValue($0, value) || nameMatchesValue($0, bare) }
+    }
+
+    private static func safeBackupReply(_ reply: BNVault, previous: BNVault, value: String, owner: String) -> Bool {
+        let rows = reply.keys + (reply.pools + reply.inactivePools).flatMap(\.keys)
+        guard rows.allSatisfy({ $0.masked.isEmpty || VaultKeyCheck.masked($0.masked) }) else { return false }
+        // Existing words and newly generated UUIDs can contain a short key by coincidence.
+        let known = Set(fields(previous))
+        let secrets = [value, speechKey(value, owner: owner)].filter { !$0.isEmpty }
+        return fields(reply).allSatisfy { field in
+            guard !secrets.contains(where: { nameMatchesValue(field, $0) }) else { return false }
+            return known.contains(field) || BastionID.isValid(field)
+                || !secrets.contains { field.range(of: $0, options: .caseInsensitive) != nil }
+        }
+    }
+
     // MARK: Add a key
 
     func add() {
-        guard poolBusy == nil, let hostID, requireCurrent(hostID), vault != nil, !adding else { return }
+        guard poolBusy == nil, let hostID, requireCurrent(hostID), vault != nil, !adding, addBusy == nil else { return }
+        saveReceipt = nil
         adding = true
         addError = nil
         confirming = nil
@@ -1102,6 +1327,7 @@ final class VaultFeed: ObservableObject {
     }
 
     func cancelAdd() {
+        saveReceipt = nil
         adding = false
         addError = nil
         drafts[Self.newName] = nil
@@ -1318,10 +1544,12 @@ final class VaultFeed: ObservableObject {
     /// The Settings window closes: every typed value goes, and the fields and questions close, with nothing sent. A
     /// sign-in goes on: the browser holds it, and it ends on Cancel, at its end, or after `X_LOGIN_WAIT`.
     func windowWillClose() {
+        saveReceipt = nil
         clearOriginals()
         drafts = [:]
         checks = [:]
         poolEdit = nil
+        poolEditExpired = false
         poolErrors = [:]
         if let hostID { providers.cancel(hostID) }
         editing = []
@@ -1333,6 +1561,48 @@ final class VaultFeed: ObservableObject {
     }
 
     // MARK: The answers
+
+    func clearSaveReceipt() {
+        guard saveReceipt != nil else { return }
+        saveReceipt = nil
+        publish()
+    }
+
+    /// CONTRACTS-18 §2.2. The engine counts Unicode scalars, not grapheme clusters.
+    private static func expectedMask(_ value: String) -> String {
+        let middle = "••••"
+        let scalars = value.unicodeScalars
+        guard scalars.count >= Limits.vaultMaskMinChars else { return middle }
+        return String(scalars.prefix(middle.count)) + middle + String(scalars.suffix(middle.count))
+    }
+
+    /// Validate before installing any part of a save response, even after its confirmation was dismissed.
+    private func savedKey(in reply: BNVault, owner: String, replacing: VaultOriginalEdit?, value: String) -> (key: BNVaultKey, verified: Bool)? {
+        func safe(_ key: BNVaultKey) -> Bool { key.masked.isEmpty || VaultKeyCheck.masked(key.masked) }
+        let name = replacing?.row.name ?? owner
+        let matches = reply.keys.filter { $0.name.caseInsensitiveCompare(name) == .orderedSame }
+        guard let previous = vault, let host = facts.host,
+              matches.count == 1, let key = matches.first, key.name.utf8.elementsEqual(name.utf8),
+              reply.keys.allSatisfy({ safe($0) }),
+              (reply.pools + reply.inactivePools).allSatisfy({ $0.keys.allSatisfy { safe($0) } }),
+              VaultOriginalEdit(key.keyID, host: host, visit: visit, listing: applied, vault: reply) != nil,
+              replacing.map({ $0.row.keyID == key.keyID }) ??
+                (!key.builtin && !previous.keys.contains { $0.keyID == key.keyID || $0.name.caseInsensitiveCompare(name) == .orderedSame })
+        else { return nil }
+        // Some old hosts fully hide even long values. Display them without claiming a match.
+        let verified = key.masked.utf8.elementsEqual(Self.expectedMask(value).utf8)
+        guard verified || key.masked == "••••" else { return nil }
+        return (key, verified)
+    }
+
+    private func confirmSave(_ number: Int, key: BNVaultKey?, replacing: VaultOriginalEdit?) {
+        guard saveReceipt?.request == number else { return }
+        guard let key, let hostID, key.setMs > (replacing?.row.setMs ?? 0), original(key.keyID, on: hostID) != nil
+        else { saveReceipt = nil; return }
+        DispatchQueue.main.asyncAfter(deadline: .now() + Theme.Bar.toastTime) { [weak self] in
+            if self?.saveReceipt?.request == number { self?.clearSaveReceipt() }
+        }
+    }
 
     private func nextNumber() -> Int {
         asked += 1
@@ -1351,6 +1621,7 @@ final class VaultFeed: ObservableObject {
     /// whether the host took the command.
     private func sendForVault(
         _ command: BNCommand.OneOf_Body, to hostID: String, replacing: VaultOriginalEdit? = nil,
+        validating: @escaping @MainActor (BNCommandResult.OneOf_Result) -> Bool = { _ in true },
         failed: @escaping @MainActor (String) -> Void,
         done: @escaping @MainActor (Bool) -> Void = { _ in }
     ) {
@@ -1359,27 +1630,34 @@ final class VaultFeed: ObservableObject {
         let number = nextNumber()
         let visit = visit
         let commandName = Self.name(of: command)
+        var saveRow = replacing.map { VaultPageRows.key($0.row.keyID) }
         let secret: String
         var agent = ""
         var owner = ""
         switch command {
         case .setVaultKey(let set):
-            secret = replacing == nil ? set.value : ""
+            if set.keyID.isEmpty { saveRow = VaultPageRows.add }
+            secret = set.value
             owner = set.name
         case .changeVaultPool(let change):
             if let edit = poolEdit, edit.pool.providerID == change.providerID { owner = edit.pool.name }
-            if case .configureElevenlabs(let setup) = change.action {
+            if case .replaceOriginal(let edit) = change.action {
+                secret = edit.replacement.value
+            } else if case .configureElevenlabs(let setup) = change.action {
                 secret = setup.settings.apiKey
                 agent = setup.settings.agentID
             } else if case .configureProvider(let setup) = change.action {
                 secret = setup.settings.key
             } else if case .checked(let edit) = change.action {
                 secret = edit.save.value
+            } else if case .reviewedEdit(let edit) = change.action {
+                secret = edit.save.value
             } else {
                 secret = change.save.value
             }
         default: secret = ""
         }
+        saveReceipt = showing > 0 && hostReady && reading == nil && listError == nil ? saveRow.map { (number, $0) } : nil
         source.send(hostID, command) { [weak self] answer in
             guard let self, self.visit == visit, self.hostID == hostID else { return }
             if self.reading == number { self.reading = nil }
@@ -1390,8 +1668,30 @@ final class VaultFeed: ObservableObject {
                 self.publish()
                 return
             }
+            if case .success(let result) = answer, !validating(result) {
+                failed("This Mac didn’t confirm the change. Refresh the Vault.")
+                done(false)
+                self.publish()
+                return
+            }
             switch answer {
             case .success(.vault(let vault)):
+                guard Self.safeLabels(in: vault, value: secret, owner: replacing?.row.name ?? owner) else {
+                    failed(replacing == nil ? DashboardCommandFailure.unexpected.text : VaultOriginalEdit.review)
+                    done(false)
+                    self.publish()
+                    return
+                }
+                var confirmed: BNVaultKey?
+                if saveRow != nil {
+                    guard let saved = self.savedKey(in: vault, owner: owner, replacing: replacing, value: secret) else {
+                        failed(replacing == nil ? DashboardCommandFailure.unexpected.text : VaultOriginalEdit.review)
+                        done(false)
+                        self.publish()
+                        return
+                    }
+                    if saved.verified { confirmed = saved.key }
+                }
                 if vault.checkedOriginalEdits { self.sawCheckedOriginalEdits = true }
                 if let replacing, !replacing.accepts(vault) {
                     failed(VaultOriginalEdit.review)
@@ -1400,11 +1700,15 @@ final class VaultFeed: ObservableObject {
                     return
                 }
                 self.clearOriginals()
+                self.retirePoolEdit()
                 if vault.keys.contains(where: { $0.keyID == VaultX.elevenLabsID && !$0.masked.isEmpty }) {
                     self.drafts[VaultX.elevenLabsID] = nil
                 }
                 self.applied = number
                 self.vault = vault
+                for pool in vault.pools + vault.inactivePools where pool.checkedEdits {
+                    self.checkedPoolEndpoints[pool.providerID, default: []].insert(pool.endpoint)
+                }
                 if !vault.pools.isEmpty { self.sawActivePools = true }
                 if let original = self.legacyVoiceSetup,
                    !vault.keys.contains(original) || !vault.pools.isEmpty || !vault.inactivePools.isEmpty ||
@@ -1417,6 +1721,7 @@ final class VaultFeed: ObservableObject {
                     self.sawPoolSupport = true
                 }
                 self.listError = nil
+                self.confirmSave(number, key: confirmed, replacing: replacing)
                 done(true)
             case .success:
                 failed(DashboardCommandFailure.unexpected.text)
@@ -1439,7 +1744,8 @@ final class VaultFeed: ObservableObject {
     /// A refusal must never echo what was just pasted into a secure field.
     static func redactedFailure(_ text: String, value: String, owner: String = "") -> String {
         guard !value.isEmpty else { return text }
-        let message = text.replacingOccurrences(of: value, with: "••••")
+        let message = text.replacingOccurrences(of: value, with: "••••",
+                                                options: value.unicodeScalars.count >= Limits.vaultMaskMinChars ? .caseInsensitive : [])
         let key = speechKey(value, owner: owner)
         return key.isEmpty ? message : message.replacingOccurrences(of: key, with: "••••", options: .caseInsensitive)
     }
@@ -1519,6 +1825,7 @@ final class VaultFeed: ObservableObject {
             return
         }
         facts.phase = .shown
+        if saveReceipt?.request == applied { facts.savedKeyRow = saveReceipt?.row }
         facts.pools = vault.pools.filter { pool in
             pool.providerID != VaultX.keyID && pool.keys.contains { $0.keyID == "primary" && !$0.masked.isEmpty }
         }
@@ -1537,12 +1844,13 @@ final class VaultFeed: ObservableObject {
         facts.poolEnabled = host.isReady && reading == nil && listError == nil && busy.isEmpty && addBusy == nil
             && poolBusy == nil && providers.state(hostID).busy == nil
         facts.poolBusy = poolBusy
+        facts.listing = applied
         facts.checkedOrderListing = vault.checkedOrder ? applied : nil
         facts.poolEdit = poolEdit
+        facts.poolEditExpired = poolEditExpired
         facts.poolErrors = poolErrors
         facts.checking = checking
         if host.isReady, source.canCheck(hostID) {
-            facts.listing = applied
             facts.checkable = Set(facts.pools.filter(vault.supportsCheck).map(\.providerID))
             facts.checks = checks
         } else {

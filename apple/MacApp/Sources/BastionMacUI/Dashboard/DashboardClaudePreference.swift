@@ -16,10 +16,20 @@ struct DashboardClaudePreference: View {
         let change = usage.orderChange
         VStack(alignment: .leading, spacing: 8) {
             if policy.first {
-                Label("First choice for new chats", systemImage: "checkmark")
+                Label("First in account order", systemImage: "checkmark")
                     .foregroundStyle(look.strong)
-                    .accessibilityLabel("First choice for new Claude chats, \(label)")
+                    .accessibilityLabel("First in Claude account order, \(label)")
                     .accessibilityIdentifier("\(id).first")
+                if change.confirmed == target, usage.preference(for: name) == target {
+                    let text = policy.success(on: target.machine)
+                    Text(verbatim: text)
+                        .foregroundStyle(look.body)
+                        .accessibilityIdentifier("\(id).confirmed")
+                        .onAppear { AccessibilityNotification.Announcement(text).post() }
+                }
+                if let visit = usage.modeVisit(for: name) {
+                    DashboardClaudeMode(usage: usage, visit: visit, look: look)
+                }
             } else if selection && change.prepared {
                 Text(verbatim: policy.confirmation(on: target.machine))
                     .foregroundStyle(look.body)
@@ -38,7 +48,7 @@ struct DashboardClaudePreference: View {
                     DashboardClaudeChoiceLabel(action: policy.action, allowance: allowance, look: look)
                 }
                     .buttonStyle(.plain)
-                    .disabled(change.busy || change.prepared)
+                    .disabled(change.busy || change.prepared || usage.modeEditor.busy)
                     .accessibilityLabel("Use \(label) for new Claude chats")
                     .accessibilityIdentifier("\(id).choose")
                 if selection, let message = change.message {

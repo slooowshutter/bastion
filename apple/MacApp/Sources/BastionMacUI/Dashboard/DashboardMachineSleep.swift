@@ -103,8 +103,7 @@ final class DashboardMachineSleep: ObservableObject {
         onChange?()
     }
 
-    // Chat dots can be newer than the host list. They are keyed by chat ID,
-    // so an ambiguous chat must not produce an exact count for either Mac.
+    // Chat dots can be newer than the host list. Keep the conservative count for ambiguous IDs.
     static func running(on host: AppModel.Host, in app: AppModel) -> Int? {
         guard host.state.epoch != nil else { return nil }
         let workspaces = Dictionary(grouping: host.work.workspaces, by: \.workspaceID)
@@ -119,7 +118,7 @@ final class DashboardMachineSleep: ObservableObject {
             case .unspecified, .UNRECOGNIZED: return nil
             default: break
             }
-            if app.chat.dot(of: chat) == .working { count += 1 }
+            if app.chat.dot(of: chat, onHost: host.record.id) == .working { count += 1 }
         }
         for other in app.hosts.values where other.record.id != host.record.id {
             if other.work.chats.contains(where: { seen.contains($0.chatID) }) { return nil }

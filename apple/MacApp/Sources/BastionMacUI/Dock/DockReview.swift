@@ -105,6 +105,7 @@ final class DockReviewHost: ReviewHost {
         let id = Self.panelID(kind)
         let beside = kinds.lazy.compactMap { dock.model.group(holding: Self.panelID($0))?.id }.first
         dock.setGroup(holding: id, visible: true)
+        dock.setOverview(false)
         dock.change { $0.add(id, to: beside) }
         review?.render()
     }
@@ -131,6 +132,7 @@ final class DockReviewHost: ReviewHost {
     /// when that workspace comes back (the review gives it again then). The
     /// next layout has no tab for it, which must not close the editor.
     func leaveWorkspace() {
+        if !covers.isEmpty { fileTitleChanged() }
         for cover in covers { dock?.forget(Self.filePanelID(cover.path)) }
         covers.removeAll()
         envTab = nil
@@ -171,6 +173,16 @@ final class DockReviewHost: ReviewHost {
         review?.activateEditor(file.view)
     }
 
+    func fileTitleChanged() {
+        root?.refreshFileTitle()
+    }
+
+    func presentsInTitle(_ view: EditorView, path: String) -> Bool {
+        guard let dock, let group = dock.model.group(holding: Self.filePanelID(path)),
+              let holder = dock.groupView(group.id), view.isDescendant(of: holder) else { return false }
+        return presents(view, path: path)
+    }
+
     /// A retained control from a hidden split must not navigate the current file.
     func presents(_ view: EditorView, path: String) -> Bool {
         let id = Self.filePanelID(path)
@@ -186,6 +198,7 @@ final class DockReviewHost: ReviewHost {
     /// closes its editor, and a drawer whose tab came in front is drawn.
     private func placed() {
         guard !syncing, !restoring, let dock, let review else { return }
+        if !covers.isEmpty { fileTitleChanged() }
         for cover in covers where dock.model.group(holding: Self.filePanelID(cover.path)) == nil {
             close(cover)
         }
@@ -282,6 +295,7 @@ final class DockReviewHost: ReviewHost {
     func setCover(_ view: NSView?, path: String?) {
         onRender?()
         guard let dock, !syncing else { return }
+        if view != nil || !covers.isEmpty { fileTitleChanged() }
         // The layout is first placed without the replaceable preview.
         // Its temporary front file must not enter history or trigger a poll.
         defer {

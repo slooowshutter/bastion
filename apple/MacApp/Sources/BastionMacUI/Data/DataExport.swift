@@ -20,7 +20,10 @@ struct DataExport: Sendable {
 
     let text: String
     let shortened: Bool
-    let omitted: Bool
+    let omittedHeaders: Int
+    let omittedCells: Int
+    let visibleCuts: Int
+    var omitted: Bool { omittedHeaders > 0 || omittedCells > 0 }
 
     init(_ result: BNDataResult, as format: Format) throws {
         try self.init(result, as: format, forChat: false)
@@ -29,14 +32,14 @@ struct DataExport: Sendable {
     init(_ result: BNDataResult, as format: Format, forChat: Bool) throws {
         guard !result.hasError, !result.columns.isEmpty else { throw Failure.invalidResult }
         var cut = false
-        var skipped = false
+        var hiddenHeaders = 0, hiddenCells = 0, visibleCuts = 0
         func omit(_ text: String) -> Bool {
             Self.hasPrivateContent(text) || (forChat && Self.unsafeForChat(text))
         }
         let privateColumns = result.columns.map { Self.isPrivate($0) || (forChat && omit($0.name)) }
         let names = result.columns.map { column in
             if omit(column.name) {
-                skipped = true
+                hiddenHeaders += 1
                 return "[omitted]"
             }
             return column.name
@@ -45,16 +48,21 @@ struct DataExport: Sendable {
             guard row.cells.count == names.count else { throw Failure.invalidResult }
             return row.cells.enumerated().map { index, cell -> String? in
                 guard !cell.isNull else { return nil }
+                // Keep the original export warning for any cut, even if masking wins in the preview.
                 if cell.cut { cut = true }
                 if privateColumns[index] || cell.text.utf8.count > Limits.dataCellMaxBytes || omit(cell.text) {
-                    skipped = true
+                    hiddenCells += 1
                     return "[omitted]"
                 }
-                return cell.cut ? cell.text + "…" : cell.text
+                guard cell.cut else { return cell.text }
+                visibleCuts += 1
+                return cell.text + "…"
             }
         }
         shortened = cut
-        omitted = skipped
+        omittedHeaders = hiddenHeaders
+        omittedCells = hiddenCells
+        self.visibleCuts = visibleCuts
         switch format {
         case .json:
             let bytes = try JSONEncoder().encode(Table(columns: names, rows: rows))

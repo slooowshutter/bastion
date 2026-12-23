@@ -63,9 +63,15 @@ struct AgentLoadsSection<Bastion: View>: View {
                     .padding(.top, AgentLoadsMetrics.groupTop - AgentsMetrics.formRowPadding)
             }
             if let keys, let shown {
+                let revision = loads.switchRevision
                 Group {
+                    if !shown.servers.isEmpty, let choices {
+                        Text("Changes apply to all accounts and folders for \(agentName) on \(choices.hostName) from the next prompt.")
+                            .foregroundStyle(AgentsMetrics.mute(tokens))
+                            .text(tokens, SettingsMetrics.descriptionFont)
+                    }
                     ForEach(shown.servers) { group in
-                        AgentLoadsServerGroup(tokens: tokens, loads: loads, keys: keys, group: group)
+                        AgentLoadsServerGroup(tokens: tokens, loads: loads, keys: keys, group: group, revision: revision)
                     }
                     if shown.servers.isEmpty {
                         AgentLoadsEmpty(text: "\(agentName) has no MCP server of its own here.", tokens: tokens)
@@ -93,6 +99,12 @@ struct AgentLoadsSection<Bastion: View>: View {
                 // Card A948b's rule: nothing drawn for one host and keys passes to others.
                 .id(keys)
             }
+        }
+        .onReceive(NotificationCenter.default.publisher(for: NSApplication.willResignActiveNotification)) { _ in
+            loads.retireCopy()
+        }
+        .onReceive(NotificationCenter.default.publisher(for: NSWindow.didResignKeyNotification)) { note in
+            if (note.object as? NSWindow)?.windowController is SettingsWindowController { loads.retireCopy() }
         }
     }
 }
@@ -276,6 +288,7 @@ private struct AgentLoadsServerGroup: View {
     @ObservedObject var loads: AgentLoadsState
     let keys: AgentLoadsState.Keys
     let group: AgentLoadsShown.ServerGroup
+    let revision: UUID
 
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
@@ -283,7 +296,7 @@ private struct AgentLoadsServerGroup: View {
                 HStack(spacing: SettingsMetrics.rowSpacing - AgentsMetrics.buttonSpacing) {
                     if let title = group.turnOffBrokenTitle {
                         AgentLoadsLink(title: title, isEnabled: group.broken.contains { loads.busy["server:\($0)"] == nil }, tokens: tokens) {
-                            loads.perform(group.broken.map { .serverOff($0) }, shown: keys)
+                            loads.switchServers(group.broken.map { .serverOff($0) }, shown: keys, revision: revision)
                         }
                     }
                     if group.kind == .claudeAI {
@@ -292,7 +305,7 @@ private struct AgentLoadsServerGroup: View {
                 }
             }
             ForEach(group.servers) { server in
-                AgentLoadsServerRow(tokens: tokens, loads: loads, keys: keys, server: server)
+                AgentLoadsServerRow(tokens: tokens, loads: loads, keys: keys, server: server, revision: revision)
                     .id(keys.row(server.id))
             }
         }
@@ -305,6 +318,7 @@ private struct AgentLoadsServerRow: View {
     @ObservedObject var loads: AgentLoadsState
     let keys: AgentLoadsState.Keys
     let server: AgentLoadsShown.Server
+    let revision: UUID
 
     private var dot: Color {
         switch server.dot {
@@ -329,6 +343,8 @@ private struct AgentLoadsServerRow: View {
         let row = "server:\(server.id)"
         let signIn = loads.signIn.flatMap { $0.server == server.id && $0.keys == keys ? $0 : nil }
         let busy = loads.busy[row]
+        let visit = loads.copyVisit
+        let checked = server.canGive && loads.needsCheckedCopy(server.id, shown: keys)
         VStack(alignment: .leading, spacing: 0) {
             HStack(alignment: .top, spacing: SettingsMetrics.rowSpacing) {
                 VStack(alignment: .leading, spacing: 0) {
@@ -352,6 +368,11 @@ private struct AgentLoadsServerRow: View {
                     .help(server.plugins.count > 1 ? "From \(server.pluginNames.joined(separator: ", "))" : "")
                     .padding(.leading, AgentsMetrics.dot + AgentsMetrics.dotSpacing)
                     .padding(.top, SettingsMetrics.descriptionGap)
+                    if let message = loads.confirmedSwitches[row] {
+                        Text(message).foregroundStyle(Color(tokens.text)).text(tokens, SettingsMetrics.descriptionFont)
+                            .padding(.leading, AgentsMetrics.dot + AgentsMetrics.dotSpacing)
+                            .padding(.top, SettingsMetrics.descriptionGap)
+                    }
                     if let signIn, !signIn.paste {
                         Text("Finish signing in to \(server.name) in your browser.").foregroundStyle(mute).text(tokens, SettingsMetrics.descriptionFont)
                             .padding(.leading, AgentsMetrics.dot + AgentsMetrics.dotSpacing)
@@ -363,8 +384,18 @@ private struct AgentLoadsServerRow: View {
                     }
                 }
                 .frame(maxWidth: .infinity, alignment: .leading)
-                trailing(signIn: signIn, busy: busy)
+                if checked, busy == nil, signIn == nil, !server.canSignIn, !server.canReconnect, loads.copyReview == nil,
+                   loads.canReviewCopy(server.id, shown: keys, visit: visit) {
+                    AgentsButton(title: "Review copy…", small: true, tokens: tokens) {
+                        loads.reviewCopy(server.id, shown: keys, visit: visit)
+                    }
+                    .accessibilityLabel("Review copying \(server.name) to the hub")
+                    .accessibilityIdentifier("agentLoads.copy.review")
                     .padding(.top, AgentsMetrics.centered(AgentsMetrics.smallButtonHeight))
+                } else {
+                    trailing(signIn: signIn, busy: busy)
+                        .padding(.top, AgentsMetrics.centered(AgentsMetrics.smallButtonHeight))
+                }
                 AgentsMoreMenu(label: "Actions for \(server.name)", tokens: tokens) {
                     if server.canSignIn {
                         Button("Sign in") { loads.beginSignIn(server: server.id, urlHost: server.urlHost, shown: keys) }.disabled(loads.signIn != nil)
@@ -372,24 +403,42 @@ private struct AgentLoadsServerRow: View {
                     if server.canReconnect {
                         Button("Reconnect") { loads.perform(.reconnect(server.id), shown: keys) }
                     }
-                    if server.canGive {
-                        Button("Give to every agent") { loads.perform(.giveToEveryAgent(server.id), shown: keys) }
+                    if server.canGive && !checked {
+                        Button("Give to every agent") {
+                            guard visit == loads.copyVisit, revision == loads.switchRevision else { return }
+                            loads.perform(.giveToEveryAgent(server.id), shown: keys)
+                        }
                     }
-                    if server.canSignIn || server.canReconnect || server.canGive {
+                    if server.canSignIn || server.canReconnect || (server.canGive && !checked) {
                         Divider()
                     }
                     // A choice holds for every account of the agent (CONTRACTS-12.md
                     // 9.4): a chat can move to another account by itself.
                     if server.isOff {
-                        Button("Turn on for every account") { loads.perform(.serverOn(server.id), shown: keys) }
+                        Button("Turn on for every account and folder") {
+                            loads.switchServers([.serverOn(server.id)], shown: keys, revision: revision)
+                        }
                     } else {
-                        Button("Turn off for every account") { loads.perform(.serverOff(server.id), shown: keys) }
+                        Button("Turn off for every account and folder") {
+                            loads.switchServers([.serverOff(server.id)], shown: keys, revision: revision)
+                        }
                     }
                 }
                 .disabled(busy != nil || signIn != nil)
                 .padding(.top, AgentsMetrics.centered(AgentsMetrics.more))
                 .padding(.leading, AgentsMetrics.buttonSpacing - SettingsMetrics.rowSpacing)
                 .padding(.trailing, -AgentsMetrics.moreTuck)
+            }
+            if let review = loads.copyReview, review.checked.request.name == server.id {
+                AgentServerCopyConfirmation(review: review, tokens: tokens, loads: loads)
+            }
+            if let receipt = loads.copyReceipt, receipt.row == row {
+                Text(verbatim: receipt.message)
+                    .foregroundStyle(Color(tokens.text))
+                    .text(tokens, SettingsMetrics.descriptionFont)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .padding(.leading, AgentsMetrics.dot + AgentsMetrics.dotSpacing)
+                    .padding(.top, SettingsMetrics.descriptionGap)
             }
             if let signIn, signIn.paste {
                 AgentLoadsPaste(tokens: tokens, loads: loads, server: server.name, finishing: signIn.finishing, error: loads.rowErrors[row])

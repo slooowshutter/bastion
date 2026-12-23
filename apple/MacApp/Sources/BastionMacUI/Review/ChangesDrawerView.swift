@@ -23,6 +23,8 @@ public struct ChangedFile: Equatable, Sendable, Identifiable {
     public var binary: Bool
 
     public var id: String { path }
+    var name: String { (path as NSString).lastPathComponent }
+    var folder: String { (path as NSString).deletingLastPathComponent }
 
     public init(path: String, oldPath: String = "", status: Status = .modified, added: UInt32? = nil, removed: UInt32? = nil, binary: Bool = false) {
         self.path = path
@@ -46,6 +48,16 @@ public enum DiffRow: Equatable, Sendable {
 /// What the Changes drawer shows. Its owner (card A35) makes it from
 /// `diff_workspace` and `diff_file`.
 public struct ChangesDrawerModel: Equatable, Sendable {
+    static func listNotes(_ diff: BNWorkspaceDiff) -> [String] {
+        var notes: [String] = []
+        if diff.cut { notes.append("The list is cut: more than \(diff.files.count) files changed.") }
+        if !diff.skipped.isEmpty {
+            notes.append(
+                diff.skipped.count == 1 ? "1 file is too large for the diff." : "\(diff.skipped.count) files are too large for the diff.")
+        }
+        return notes
+    }
+
     /// The changed files, in the order of the host (by path).
     public var files: [ChangedFile] = []
     /// The file whose diff shows. `nil`: none.
@@ -742,8 +754,8 @@ private final class ChangeRowButton: ShellButton {
     /// from; at the right the counts, or "Binary", or "Moved".
     private func configureTheWebsWay(_ file: ChangedFile) {
         let look = Theme.Review.self
-        let name = (file.path as NSString).lastPathComponent
-        let folder = (file.path as NSString).deletingLastPathComponent
+        let name = file.name
+        let folder = file.folder
         glyphView.glyph = ReviewGlyph.file(name)
         glyphView.color = look.mute
         let nameColor = file.status == .deleted ? look.mute : (isSelected ? Theme.Color.text : Theme.Color.soft)

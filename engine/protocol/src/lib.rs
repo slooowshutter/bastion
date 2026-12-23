@@ -22,6 +22,54 @@ impl std::fmt::Debug for pb::SetMcpSecret {
     }
 }
 
+impl std::fmt::Debug for pb::RunWorkspaceCommand {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("RunWorkspaceCommand(<redacted>)")
+    }
+}
+
+impl std::fmt::Debug for pb::CheckWorkspaceCommand {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("CheckWorkspaceCommand(<redacted>)")
+    }
+}
+
+impl std::fmt::Debug for pb::AnswerCurrentTest {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("AnswerCurrentTest(<redacted>)")
+    }
+}
+
+impl std::fmt::Debug for pb::CheckAgentServerCopy {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("CheckAgentServerCopy(<redacted>)")
+    }
+}
+
+impl std::fmt::Debug for pb::AgentServerCopy {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("AgentServerCopy(<redacted>)")
+    }
+}
+
+impl std::fmt::Debug for pb::AnswerCurrentChiefItem {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("AnswerCurrentChiefItem(<redacted>)")
+    }
+}
+
+impl std::fmt::Debug for pb::SetProjectPrompt {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("SetProjectPrompt(<redacted>)")
+    }
+}
+
+impl std::fmt::Debug for pb::ProjectPrompt {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("ProjectPrompt(<redacted>)")
+    }
+}
+
 /// A public row also carries a proposed rename before the host checks its label.
 impl std::fmt::Debug for pb::McpHeaderKey {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
@@ -59,6 +107,34 @@ impl std::fmt::Debug for pb::ChangeVaultPool {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.write_str("ChangeVaultPool(<redacted>)")
     }
+}
+
+impl std::fmt::Debug for pb::ReviewedVaultEdit {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("ReviewedVaultEdit(<redacted>)")
+    }
+}
+
+#[test]
+fn e4665_reviewed_edits_hide_the_displayed_keys_and_new_entry() {
+    let marker = ids::new_id();
+    let edit = pb::ReviewedVaultEdit {
+        expected: Some(pb::VaultPool {
+            name: marker.clone(),
+            ..Default::default()
+        }),
+        action: Some(pb::reviewed_vault_edit::Action::Save(pb::SetVaultKey {
+            name: marker.clone(),
+            value: marker.clone(),
+            ..Default::default()
+        })),
+    };
+    assert!(!format!("{edit:?}").contains(&marker));
+    let command = pb::ChangeVaultPool {
+        action: Some(pb::change_vault_pool::Action::ReviewedEdit(edit)),
+        ..Default::default()
+    };
+    assert!(!format!("{command:?}").contains(&marker));
 }
 
 impl std::fmt::Debug for pb::CheckedVaultEdit {

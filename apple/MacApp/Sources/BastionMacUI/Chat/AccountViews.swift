@@ -242,6 +242,16 @@ public struct LimitWaitModel: Equatable, Sendable {
     /// The words beside it: `ChatAccounts.goOnText(...)`.
     public var goOnText = "Automatically restart"
 
+    struct Restart: Equatable, Sendable {
+        let chat: BNChat
+        let visit: UUID
+        let link: ObjectIdentifier
+        let welcome: Int?
+        let organizationDefault: String
+    }
+    var restart: Restart?
+    var restartEnabled = true
+
     public init() {}
 }
 
@@ -295,7 +305,7 @@ public final class LimitWaitView: NSView {
     private let text = NSTextField(wrappingLabelWithString: "")
     private var buttons: [NSButton] = []
     private let goOnLabel = NSTextField(labelWithString: "Automatically restart")
-    private let goOnSwitch = ProjectsSwitchButton()
+    private var goOnSwitch = ProjectsSwitchButton()
 
     /// A new value never sends an action. The view calls
     /// `invalidateIntrinsicContentSize()` when `preferredHeight` changes.
@@ -303,6 +313,13 @@ public final class LimitWaitView: NSView {
         get { storedModel }
         set {
             let was = preferredHeight
+            if newValue.restart != storedModel.restart {
+                // A retained AppKit control must never toggle a replacement wait.
+                goOnSwitch.isEnabled = false
+                goOnSwitch.removeFromSuperview()
+                goOnSwitch = ProjectsSwitchButton()
+                installSwitch()
+            }
             storedModel = newValue
             rebuild()
             needsLayout = true
@@ -329,13 +346,16 @@ public final class LimitWaitView: NSView {
         goOnLabel.identifier = NSUserInterfaceItemIdentifier(LimitWaitID.goOnLabel)
         goOnLabel.font = Theme.Font.ui(Theme.Chat.noticeSize)
         addSubview(goOnLabel)
+        installSwitch()
+        rebuild()
+    }
+
+    private func installSwitch() {
         goOnSwitch.identifier = NSUserInterfaceItemIdentifier(LimitWaitID.goOn)
         goOnSwitch.setAccessibilityLabel("Automatically restart after the reset")
-        goOnSwitch.toolTip = "After the reset, this chat restarts by itself"
         goOnSwitch.target = self
         goOnSwitch.action = #selector(goOnPressed(_:))
         addSubview(goOnSwitch)
-        rebuild()
     }
 
     @available(*, unavailable)
@@ -419,7 +439,11 @@ public final class LimitWaitView: NSView {
         goOnLabel.stringValue = storedModel.goOnText
         goOnLabel.textColor = Theme.Color.mute
         goOnSwitch.isOn = storedModel.goesOn
-        goOnSwitch.isEnabled = storedModel.isEnabled
+        goOnSwitch.isEnabled = storedModel.isEnabled && storedModel.restartEnabled
+        let reason = storedModel.restart.map { UsageWait.resetTooFar($0.chat) } == true
+            ? UsageWait.resetTooFarReason : nil
+        goOnSwitch.toolTip = reason ?? (storedModel.restartEnabled ? "After the reset, this chat restarts by itself" : nil)
+        goOnSwitch.setAccessibilityHelp(reason)
         goOnSwitch.needsDisplay = true
         var entries = storedModel.otherAccounts.map { (LimitWaitID.continueOn($0), "Continue on account \($0)") }
         entries.append((LimitWaitID.wait, "Wait"))
@@ -507,6 +531,8 @@ public final class LimitWaitView: NSView {
     }
 
     @objc private func goOnPressed(_ sender: ProjectsSwitchButton) {
+        guard sender === goOnSwitch, sender.isEnabled, storedModel.restartEnabled,
+              storedModel.restart == nil || (superview as? ChatPaneView)?.limitView === self else { return }
         onAction?(.goOn(!sender.isOn))
     }
 

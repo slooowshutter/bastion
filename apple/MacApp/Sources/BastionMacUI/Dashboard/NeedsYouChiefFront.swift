@@ -133,7 +133,7 @@ private struct NeedsYouChiefCardView: View {
             VStack(alignment: .leading, spacing: 0) {
                 NeedsYouOwnCardHead(look: look, symbol: Self.symbol(chief.item.kind), title: chief.title, kind: kindLine)
                     .overlay(alignment: .topLeading) {
-                        if model.page == .needsYou, chief.hasQuestionKeys, work.sending[key] == nil,
+                        if model.page == .needsYou, chief.hasQuestionKeys || chief.hasTestNoteKey, work.sending[key] == nil,
                            !model.needsYou.tooTall.contains(key) {
                             NeedsYouChiefKeys(model: model, work: work, chief: chief, token: token,
                                              choose: { answers.action(for: $0)() }, focusNote: { noteFocused = true })
@@ -343,9 +343,13 @@ struct NeedsYouChiefAnswers: View {
     var noteFocus: FocusState<Bool>.Binding? = nil
 
     func action(for choiceID: String) -> () -> Void {
-        {
-            guard model.needsYou.picked == chief.id, model.currentWorkCard(chief.id, token: token) else { return }
-            _ = work.answer(chief, choiceID: choiceID, note: work.notes[chief.id] ?? "")
+        let selection = model.needsYou.failureVisit
+        let note = work.notes[chief.id] ?? ""
+        return {
+            guard model.page == .needsYou, model.needsYou.picked == chief.id, model.needsYou.failureVisit == selection,
+                  model.currentWorkCard(chief.id, token: token),
+                  (work.notes[chief.id] ?? "").utf8.elementsEqual(note.utf8) else { return }
+            _ = work.answer(chief, choiceID: choiceID, note: note)
         }
     }
 
@@ -354,12 +358,13 @@ struct NeedsYouChiefAnswers: View {
         let key = chief.id
         let item = chief.item
         let sending = work.sending[key] != nil
-        let armed = model.needsYouArmed(key) && !sending
+        let armed = model.needsYouArmed(key, card: .chief(chief.card)) && !sending
+            && (work.source.testApp == nil || chief.current != nil)
         let note = work.notes[key] ?? ""
         let hasNote = !note.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
         VStack(alignment: .leading, spacing: NeedsYouChiefMetrics.footGap) {
             if item.kind == .result || item.kind == .test {
-                NeedsYouChiefNote(model: model, work: work, chief: chief)
+                NeedsYouChiefNote(model: model, work: work, chief: chief, token: token, noteFocus: noteFocus)
                 HStack(spacing: NeedsYouOwnMetrics.buttonGap) {
                     Spacer(minLength: 0)
                     ForEach(NeedsYouChiefWords.answers(of: item)) { answer in
@@ -383,7 +388,7 @@ struct NeedsYouChiefAnswers: View {
                         }
                     }
                 }
-                NeedsYouChiefNote(model: model, work: work, chief: chief, questionFocus: noteFocus,
+                NeedsYouChiefNote(model: model, work: work, chief: chief, token: token, noteFocus: noteFocus,
                                   number: shortcut(item.choices.count + 1))
                 HStack(spacing: NeedsYouOwnMetrics.buttonGap) {
                     Spacer(minLength: 0)
@@ -391,7 +396,6 @@ struct NeedsYouChiefAnswers: View {
                         title: item.choices.isEmpty ? "Send" : "Send your words", look: look, style: item.choices.isEmpty ? .solid : .soft,
                         isOn: armed && hasNote, id: NeedsYouID.button("chief.send"), action: action(for: "")
                     )
-                    .keyboardShortcut(.return, modifiers: .command)
                 }
             }
         }
@@ -405,16 +409,22 @@ private struct NeedsYouChiefNote: View {
     @ObservedObject var model: DashboardModel
     @ObservedObject var work: NeedsYouWork
     let chief: NeedsYouChief
-    var questionFocus: FocusState<Bool>.Binding? = nil
+    let token: UUID
+    let noteFocus: FocusState<Bool>.Binding?
     var number: Int? = nil
     @FocusState private var focused: Bool
 
     var body: some View {
         let look = model.look
         let key = chief.id
-        let text = Binding<String>(get: { work.notes[key] ?? "" }, set: { work.notes[key] = $0 })
+        let text = Binding<String>(get: { work.notes[key] ?? "" }, set: { value in
+            guard model.page == .needsYou, model.needsYou.picked == key, model.currentWorkCard(key, token: token),
+                  model.needsYou.shown[key]?.card == .chief(chief.card), work.state.chief.contains(chief),
+                  work.sending[key] == nil else { return }
+            work.notes[key] = value
+        })
         let words = Self.words(chief.item)
-        let focus = questionFocus ?? $focused
+        let focus = noteFocus ?? $focused
         VStack(alignment: .leading, spacing: NeedsYouOwnMetrics.labelGap) {
             HStack(spacing: NeedsYouChiefMetrics.optionGap) {
                 if let number { NeedsYouChiefNumber(number: number, look: look) }
@@ -427,7 +437,12 @@ private struct NeedsYouChiefNote: View {
                     .tint(look.accent)
                     .scrollContentBackground(.hidden)
                     .focused(focus)
-                    .disabled(work.sending[key] != nil)
+                    .disabled(work.sending[key] != nil || (work.source.testApp != nil && chief.current == nil))
+                    .background {
+                        if focus.wrappedValue, chief.item.kind == .question, work.sending[key] == nil {
+                            NeedsYouChiefNoteKeys(model: model, work: work, chief: chief, token: token)
+                        }
+                    }
                     .accessibilityIdentifier(NeedsYouID.field("chief.note"))
                     .accessibilityHint(number.map { "With the question mark focused, press \($0) to write a note." } ?? "")
                 if text.wrappedValue.isEmpty {
@@ -464,7 +479,7 @@ private struct NeedsYouChiefNote: View {
 }
 
 /// A choice of a question: its whole label, as wide as the card, one click to answer.
-private struct NeedsYouChiefOption: View {
+struct NeedsYouChiefOption: View {
     let number: Int?
     let title: String
     let look: DashboardLook

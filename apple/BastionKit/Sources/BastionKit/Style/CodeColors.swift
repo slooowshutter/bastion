@@ -72,7 +72,7 @@ public enum CodeKind: String, CaseIterable, Sendable {
     case storage
     /// A built-in type (`number`, `i32`, `str`), or a name that starts with a capital (`Rank`).
     case type
-    /// A name after "." (`above.length`), a key before ":" (`rank:`, a JSON or YAML key), a TOML key before "=".
+    /// A name after "." (`above.length`), a key before ":" (`rank:`, a JSON or YAML key), a TOML key or a CSS property.
     case property
     /// Any other name, in the languages whose grammar on the web colors them: TypeScript, JavaScript, Rust and Go.
     case variable
@@ -185,10 +185,9 @@ public struct CodeColors: Sendable, Hashable {
         custom[role] ?? preset.apply(role.vitesse)
     }
 
-    /// Only an explicit Functions color paints a call name. Ordinary syntax and the default
-    /// text color stay independent of this preference, including for incremental line edits.
+    /// Call names and operator symbols stay plain unless the owner colors their roles.
     public func highlights(in text: String, language: CodeLanguage?, rules: [ColoredSpan]) -> (kinds: [CodeSpan], functions: [Range<Int>]) {
-        CodeKind.scan(in: text, language: language, rules: rules, functions: custom[.functions] != nil)
+        CodeKind.scan(in: text, language: language, rules: rules, functions: custom[.functions] != nil, operators: custom[.operators] != nil)
     }
 
     /// The color of a kind: the owner's color of its role, else the preset's color of the kind.
@@ -227,7 +226,8 @@ extension CodeKind {
     ///   grammars on the web leave it.
     /// - **Keys**: in JSON, a string followed (after spaces) by ":" is a `property`; in YAML, a name at the start of
     ///   its line (after spaces and "- ") followed by ":" and a space or the line end; in TOML, a name at the start of
-    ///   its line followed (after spaces) by "=". A key's name holds letters, digits, "_", "-" and ".".
+    ///   its line followed (after spaces) by "=". TOML also accepts a dotted path mixing bare and quoted names.
+    /// - **CSS**: a declaration name before ":", including hyphens and the "--" of a custom property.
     /// - **Brackets and separators** `( ) [ ] { } , ; . :` are `punctuation` in the languages with names, JSON, CSS
     ///   and SQL. Operators (`+ = > /`) stay plain: card A26b's rules keep `//` plain in Python.
     ///
@@ -238,18 +238,20 @@ extension CodeKind {
         scan(in: text, language: language, rules: rules, functions: false).kinds
     }
 
-    fileprivate static func scan(in text: String, language: CodeLanguage?, rules: [ColoredSpan], functions: Bool)
+    fileprivate static func scan(in text: String, language: CodeLanguage?, rules: [ColoredSpan], functions: Bool, operators: Bool = false)
         -> (kinds: [CodeSpan], functions: [Range<Int>])
     {
         guard !rules.isEmpty || language != nil else { return ([], []) }
         let units = Array(text.utf16)
         let words = language.map(CodeWords.of) ?? CodeWords()
-        var scan = KindScan(units: units, words: words, functions: functions, rust: language == .rust)
+        // In markup, configuration, CSS and shell the same symbols often belong to paths, URLs or names.
+        var scan = KindScan(units: units, words: words, functions: functions, operators: operators && (words.names || language == .sql),
+                            rust: language == .rust)
         var next = 0
         var i = 0
         while i < units.count {
             // A YAML or TOML key may hold a keyword or a number of `SyntaxRules` (`runs-on`): the spans it holds are passed.
-            if let end = scan.lineKey(at: i) {
+            if let end = scan.lineKey(at: i, rules: rules, next: next) {
                 i = end
                 continue
             }
@@ -259,6 +261,10 @@ extension CodeKind {
                 let end = min(units.count, rule.start + rule.length)
                 guard rule.start == i, end > i else { continue }
                 scan.rule(rule.color, from: i, to: end)
+                i = end
+                continue
+            }
+            if language == .css, let end = scan.cssProperty(at: i, rules: rules, next: next) {
                 i = end
                 continue
             }
@@ -349,19 +355,23 @@ private struct KindScan {
     private(set) var spans: [CodeSpan] = []
     /// The brackets opened on this line and not closed.
     private var open: [UInt16] = []
+    private var cssStart = true
 
     private let functions: Bool
+    private let operators: Bool
     private let rust: Bool
     private(set) var calls: [Range<Int>] = []
 
-    init(units: [UInt16], words: CodeWords, functions: Bool, rust: Bool) {
+    init(units: [UInt16], words: CodeWords, functions: Bool, operators: Bool, rust: Bool) {
         self.functions = functions
+        self.operators = operators
         self.rust = rust
         self.units = units
         self.words = words
     }
 
     private static let newline: UInt16 = 0x0A
+    private static let operatorSymbols = Set("!%&*+-/<=>?^|~".utf16)
 
     /// A span of `SyntaxRules` from `start` to `end`.
     mutating func rule(_ color: CodeColor, from start: Int, to end: Int) {
@@ -373,7 +383,68 @@ private struct KindScan {
         case .keyword: kind = words.keywords[String(decoding: units[start..<end], as: UTF16.self)] ?? .keyword
         }
         add(start, end, kind)
-        if units[start..<end].contains(Self.newline) { open.removeAll() }
+        if color != .comment { cssStart = false }
+        if units[start..<end].contains(Self.newline) {
+            open.removeAll()
+            cssStart = true
+        }
+    }
+
+    /// Test only the first name of a statement. Look ahead at most to its end on this line:
+    /// a nested selector like `button:hover` opens a block, while a declaration ends in ";" or "}".
+    mutating func cssProperty(at start: Int, rules: [ColoredSpan], next: Int) -> Int? {
+        let first = units[start]
+        switch first {
+        case Self.newline, 0x7B, 0x7D:
+            cssStart = true
+            return nil
+        case 0x3B:
+            cssStart = open.isEmpty || open.last == 0x7B
+            return nil
+        case 0x20, 0x09, 0x0D: return nil
+        default: break
+        }
+        guard cssStart else { return nil }
+        cssStart = false
+        guard (isWord(first) && !isDigit(first)) || first == 0x2D else { return nil }
+        let limit = next < rules.count ? rules[next].start : units.count
+        var end = start + 1
+        while end < limit, isWord(units[end]) || units[end] == 0x2D { end += 1 }
+        guard first != 0x2D || end > start + 1 else { return nil }
+
+        var i = end
+        var rule = next
+        var colon = false
+        while i < units.count {
+            if rule < rules.count, rules[rule].start == i {
+                let span = rules[rule]
+                guard colon || span.color == .comment else { return nil }
+                let stop = min(units.count, i + span.length)
+                // A multiline comment restarts the scan. Never look through it into the next statement.
+                guard stop > i, !units[i..<stop].contains(Self.newline) else { return nil }
+                i = stop
+                rule += 1
+                continue
+            }
+            if colon {
+                if units[i] == 0x7B || units[i] == Self.newline { return nil }
+                if units[i] == 0x3B || units[i] == 0x7D { break }
+            } else if units[i] == 0x3A {
+                colon = true
+                if i + 1 == units.count { break }
+                let value = units[i + 1]
+                if value == 0x3A { return nil }
+                if first == 0x2D && units[start + 1] == 0x2D { break }
+                // A pseudo-class starts immediately with an identifier.
+                if value != 0x2D && (!isWord(value) || isDigit(value)) { break }
+            } else if units[i] != 0x20 && units[i] != 0x09 {
+                return nil
+            }
+            i += 1
+        }
+        guard colon, i < units.count else { return nil }
+        add(start, end, .property)
+        return end
     }
 
     /// Reads the text from `i`, which no span of `SyntaxRules` holds, up to at most `limit`; answers where it stopped.
@@ -400,7 +471,7 @@ private struct KindScan {
             case 0x2C, 0x3B, 0x2E, 0x3A:  // , ; . :
                 add(i, i + 1, .punctuation)
             default:
-                break
+                if operators && Self.operatorSymbols.contains(unit) { add(i, i + 1, .punctuation) }
             }
         }
         return i + 1
@@ -431,37 +502,97 @@ private struct KindScan {
     }
 
     /// The end of YAML's or TOML's key that starts at `i`, which it adds as a `property`; nil when none starts there.
-    /// A key is first on its line (in YAML after "- " too), holds letters, digits, "_", "-" and ".", and is followed
-    /// by ": " (or ":" at the line end) in YAML, by "=" (after spaces) in TOML.
-    mutating func lineKey(at i: Int) -> Int? {
-        guard let mark = words.lineKey, isWord(units[i]), i == 0 || !isWord(units[i - 1]), startsLine(i, allowingDash: mark == 0x3A) else {
-            return nil
+    mutating func lineKey(at i: Int, rules: [ColoredSpan], next: Int) -> Int? {
+        guard let mark = words.lineKey else { return nil }
+        let quoted = units[i] == 0x22 || units[i] == 0x27
+        guard quoted || isWord(units[i]) || (mark == 0x3D && units[i] == 0x2D),
+              startsLine(i, allowingDash: mark == 0x3A) else { return nil }
+        if mark == 0x3D {
+            guard let end = tomlKeyEnd(at: i, rules: rules, next: next) else { return nil }
+            add(i, end, .property)
+            return end
         }
         var end = i
-        while end < units.count, isWord(units[end]) || units[end] == 0x2D || units[end] == 0x2E { end += 1 }
-        if mark == 0x3D {
-            guard isFollowed(by: mark, at: end, skippingSpaces: true) else { return nil }
+        if quoted {
+            guard let stop = quotedKeyEnd(at: i, yaml: true, rules: rules, next: next) else { return nil }
+            end = stop
         } else {
-            guard end < units.count, units[end] == mark else { return nil }
-            let after = end + 1 < units.count ? units[end + 1] : Self.newline
-            guard after == 0x20 || after == 0x09 || after == Self.newline || after == 0x0D else { return nil }
+            while end < units.count, isWord(units[end]) || units[end] == 0x2D || units[end] == 0x2E { end += 1 }
         }
+        let separator = quoted ? skippingSpaces(at: end) : end
+        guard separator < units.count, units[separator] == mark else { return nil }
+        let after = separator + 1 < units.count ? units[separator + 1] : Self.newline
+        guard after == 0x20 || after == 0x09 || after == Self.newline || after == 0x0D else { return nil }
         add(i, end, .property)
+        return end
+    }
+
+    /// Validate the whole path before replacing any string, number or keyword spans inside it.
+    private func tomlKeyEnd(at start: Int, rules: [ColoredSpan], next: Int) -> Int? {
+        var component = start
+        var rule = next
+        var hasBareName = false
+        while component < units.count {
+            var end = component
+            if units[component] == 0x22 || units[component] == 0x27 {
+                while rule < rules.count, rules[rule].start < component { rule += 1 }
+                guard let stop = quotedKeyEnd(at: component, yaml: false, rules: rules, next: rule) else { return nil }
+                end = stop
+            } else {
+                while end < units.count, units[end] < 0x80, isWord(units[end]) || units[end] == 0x2D { end += 1 }
+                guard end > component else { return nil }
+                hasBareName = true
+            }
+            let separator = skippingSpaces(at: end)
+            guard separator < units.count else { return nil }
+            if units[separator] == 0x3D {
+                // Keep a series of quoted strings without any bare component ambiguous.
+                return component == start || hasBareName ? end : nil
+            }
+            guard units[separator] == 0x2E else { return nil }
+            component = skippingSpaces(at: separator + 1)
+        }
+        return nil
+    }
+
+    /// SyntaxRules handles backslashes. YAML doubles single quotes, which leaves adjacent string spans.
+    private func quotedKeyEnd(at start: Int, yaml: Bool, rules: [ColoredSpan], next: Int) -> Int? {
+        let quote = units[start]
+        if !yaml, start + 2 < units.count, units[start + 1] == quote, units[start + 2] == quote { return nil }
+        var i = next
+        var end = start
+        repeat {
+            guard i < rules.count else { return nil }
+            let rule = rules[i]
+            guard rule.start == end, rule.color == .string, rule.length >= 2, rule.length <= units.count - end else { return nil }
+            end += rule.length
+            guard units[end - 1] == quote else { return nil }
+            i += 1
+        } while yaml && quote == 0x27 && end < units.count && units[end] == quote
+        guard !units[start..<end].contains(Self.newline) else { return nil }
         return end
     }
 
     /// Only spaces and tabs (and, with `allowingDash`, YAML's "- " of a list) stand before `start` on its line.
     private func startsLine(_ start: Int, allowingDash: Bool) -> Bool {
         var i = start - 1
-        if allowingDash, i >= 1, units[i] == 0x20, units[i - 1] == 0x2D { i -= 2 }
         while i >= 0, units[i] == 0x20 || units[i] == 0x09 { i -= 1 }
+        if allowingDash, i >= 0, i < start - 1, units[i] == 0x2D {
+            i -= 1
+            while i >= 0, units[i] == 0x20 || units[i] == 0x09 { i -= 1 }
+        }
         return i < 0 || units[i] == Self.newline
+    }
+
+    private func skippingSpaces(at: Int) -> Int {
+        var i = at
+        while i < units.count, units[i] == 0x20 || units[i] == 0x09 { i += 1 }
+        return i
     }
 
     /// `unit` stands at `at`, or after spaces and tabs with `skippingSpaces`.
     private func isFollowed(by unit: UInt16, at: Int, skippingSpaces: Bool) -> Bool {
-        var i = at
-        if skippingSpaces { while i < units.count, units[i] == 0x20 || units[i] == 0x09 { i += 1 } }
+        let i = skippingSpaces ? self.skippingSpaces(at: at) : at
         return i < units.count && units[i] == unit
     }
 

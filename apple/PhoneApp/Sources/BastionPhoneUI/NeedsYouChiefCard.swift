@@ -1,5 +1,6 @@
 import BastionKit
 import SwiftUI
+import os
 
 // Card A3012 (CONTRACTS-30.md 11.2 rule 1, as 10.4 rule 2). The cards of
 // Chief's items on "Needs you", in the blocks of the test card of card A1713:
@@ -49,6 +50,49 @@ struct NeedsYouChiefHead: View {
     }
 }
 
+/// A replacement can reuse the same ID. Retained buttons also lose their
+/// authority when the question disappears and later comes back.
+struct ChiefAnswerArm<Content: View>: View {
+    private struct Draw: Equatable {
+        let chief: NeedsYouChief
+        let visit: UUID?
+        let position: CGRect?
+
+        static func == (left: Draw, right: Draw) -> Bool {
+            left.visit == right.visit && left.position == right.position && left.chief.samePresentation(as: right.chief)
+        }
+    }
+
+    let chief: NeedsYouChief
+    let visit: UUID?
+    let content: (@escaping @MainActor () -> Bool) -> Content
+    @State private var position: CGRect?
+    @State private var ready: Draw?
+    @State private var token = UUID()
+
+    var body: some View {
+        let draw = Draw(chief: chief, visit: visit, position: position)
+        let stamp = token
+        content { visit != nil && ready == draw && token == stamp }
+            .onGeometryChange(for: CGRect.self) { $0.frame(in: .global).integral } action: { position = $0 }
+            .task(id: draw) {
+                ready = nil
+                token = UUID()
+                guard visit != nil, position != nil else { return }
+                do {
+                    try await Task.sleep(for: .seconds(Limits.chiefAnswerArmDelay))
+                    if !Task.isCancelled { ready = draw }
+                } catch is CancellationError {
+                    return
+                } catch {
+                    Logger(subsystem: "com.marclamy.bastion", category: "needs-you")
+                        .error("Chief answer delay failed: \(String(describing: type(of: error)), privacy: .public)")
+                }
+            }
+            .onDisappear { ready = nil; token = UUID() }
+    }
+}
+
 /// One item of Chief.
 struct NeedsYouChiefCard: View {
     var chief: NeedsYouChief
@@ -62,6 +106,7 @@ struct NeedsYouChiefCard: View {
     /// Opens the workspace that the item names. Nil: its name only shows.
     var openWorkspace: (@MainActor () -> Void)?
     var openPlan: @MainActor () -> Void = {}
+    var blocked = false
 
     @Environment(\.openURL) private var openURL
 
@@ -83,7 +128,7 @@ struct NeedsYouChiefCard: View {
                 .accessibilityAddTraits(.isHeader)
                 .accessibilityIdentifier(ids + ".title")
             content
-            answers
+            answers.disabled(blocked)
             if let failure = chief.failure { failureLine(failure) }
         }
         .padding(.vertical, N.cardVertical)
@@ -413,7 +458,7 @@ struct NeedsYouChiefCard: View {
 
 /// A choice of a question: its whole label, as wide as the card; one tap
 /// answers. While it is on its way it says so at its end.
-private struct NeedsYouChiefOption: View {
+struct NeedsYouChiefOption: View {
     var title: String
     var sending: Bool
     var off: Bool

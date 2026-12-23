@@ -34,7 +34,8 @@ use std::path::Path;
 
 use bastion_core::EngineError;
 use bastion_core::limits::{
-    CHECKS_MAX, PR_BODY_MAX_BYTES, PR_COMMENT_MAX_BYTES, PR_COMMENTS_MAX, PR_LIST_MAX, PR_TITLE_MAX, PUSH_TIMEOUT, TOOL_TIMEOUT,
+    CHECKS_MAX, GITHUB_TIME_MAX_BYTES, PR_BODY_MAX_BYTES, PR_COMMENT_MAX_BYTES, PR_COMMENTS_MAX, PR_LIST_MAX, PR_TITLE_MAX, PUSH_TIMEOUT,
+    TOOL_TIMEOUT,
 };
 use bastion_core::text::shorten;
 use bastion_protocol::ids::new_id;
@@ -46,6 +47,7 @@ use crate::git::Env;
 use crate::tools::{ToolRun, Tools, run, run_to_vec};
 
 pub(crate) mod checked_merge;
+mod project_merges;
 
 /// 5.2: origin has commits that the branch does not have. The code is
 /// `FAILED_PRECONDITION`: the app offers "Push with force" by the code.
@@ -830,7 +832,7 @@ pub async fn push_branch(place: Place<'_>, force: bool) -> Result<Option<pb::Pul
 ///    on GitHub all the same, and the next round of the `git:` stream shows
 ///    it; an error would make the owner make a second one.
 pub async fn create_pull_request(place: Place<'_>, title: &str, body: &str, draft: bool) -> Result<pb::PullRequest, EngineError> {
-    create(place, None, title, body, draft).await
+    create(place, None, title, body, draft, |_| {}).await
 }
 
 /// `create_pull_request` of one commit (CONTRACTS-30.md 5.2, "What the yes
@@ -844,11 +846,18 @@ pub async fn create_pull_request_at(
     body: &str,
     draft: bool,
 ) -> Result<pb::PullRequest, EngineError> {
-    create(place, Some(commit), title, body, draft).await
+    create(place, Some(commit), title, body, draft, |_| {}).await
 }
 
 /// `create_pull_request`, of `commit` when one is given, else of the branch.
-async fn create(place: Place<'_>, commit: Option<&str>, title: &str, body: &str, draft: bool) -> Result<pb::PullRequest, EngineError> {
+pub(crate) async fn create(
+    place: Place<'_>,
+    commit: Option<&str>,
+    title: &str,
+    body: &str,
+    draft: bool,
+    opened: impl FnOnce(u32),
+) -> Result<pb::PullRequest, EngineError> {
     check_title(title)?;
     check_body(body)?;
 
@@ -927,7 +936,13 @@ async fn create(place: Place<'_>, commit: Option<&str>, title: &str, body: &str,
         }
     };
     match view_pull_request(&json) {
-        Ok(pull_request) => Ok(pull_request),
+        Ok(pull_request) => {
+            // Only the creation response and matching readback together prove a new request.
+            if pull_request.number == number && !pull_request.existed {
+                opened(number);
+            }
+            Ok(pull_request)
+        }
         Err(error) => {
             tracing::warn!(%error, "the answer of the new pull request could not be read");
             Ok(pb::PullRequest::default())
@@ -1527,8 +1542,9 @@ fn comment_body(entry: &serde_json::Map<String, Value>) -> String {
 /// offset), or an empty text.
 fn time_of(entry: &serde_json::Map<String, Value>, key: &str) -> String {
     let time = text_field(entry, key);
-    let fine =
-        (20..=35).contains(&time.len()) && time.as_bytes()[4] == b'-' && time.bytes().all(|b| b.is_ascii_digit() || b"-:.+TZ".contains(&b));
+    let fine = (20..=GITHUB_TIME_MAX_BYTES).contains(&time.len())
+        && time.as_bytes()[4] == b'-'
+        && time.bytes().all(|b| b.is_ascii_digit() || b"-:.+TZ".contains(&b));
     if fine { time } else { String::new() }
 }
 

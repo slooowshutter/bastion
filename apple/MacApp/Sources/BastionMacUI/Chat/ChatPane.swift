@@ -156,13 +156,18 @@ final class ChatPaneView: FlippedView {
     private var pageHeading: NSHostingView<ChatPageHeading>?
     private var openPage: ((ChatPageSummary, DrawerKind) -> Void)?
     private var wantsFacts = false
+    private var wantsFiles = false
+    private var currentPage: ((ChatPageSummary) -> Bool)?
 
     @objc private func pageLayoutChanged() { refreshPage?() }
 
-    func setPage(_ next: ChatPageSummary?, open: ((ChatPageSummary, DrawerKind) -> Void)? = nil) {
+    func setPage(_ next: ChatPageSummary?, isCurrent: ((ChatPageSummary) -> Bool)? = nil,
+                 open: ((ChatPageSummary, DrawerKind) -> Void)? = nil) {
+        currentPage = isCurrent
         openPage = open
         guard page != next else { return }
         if next?.chat != page?.chat { wantsFacts = false }
+        if next?.chat != page?.chat || next?.review?.preview != page?.review?.preview { wantsFiles = false }
         page = next
         if next == nil {
             pageHeading?.removeFromSuperview()
@@ -177,24 +182,45 @@ final class ChatPaneView: FlippedView {
         let room = bottom - start - Theme.Chat.approvalButtonHeight - Theme.Chat.approvalTitleHeight
         let height = ChatPageHeading.height(page, expanded: false)
         guard room >= height, width >= NotionMetrics.factsLabel + NotionMetrics.factsGap + Theme.Chat.toolVerbWidth else {
+            wantsFiles = false
             pageHeading?.isHidden = true
             return top
         }
         let full = ChatPageHeading.height(page, expanded: true)
         let fits = room >= full
         let expanded = fits && wantsFacts
-        let frame = NSRect(x: left, y: start, width: width, height: expanded ? full : height)
-        let heading = ChatPageHeading(page: page, tokens: Theme.style, expanded: expanded, canExpand: fits) { [weak self] in
+        var previewHeight: CGFloat = 0
+        if expanded, let preview = page.review?.preview {
+            let rows = CGFloat(preview.files.count + preview.notes.count) * Theme.Review.changeRowHeight
+            let space = (room - full - NotionMetrics.factsRowGap) * Theme.Review.changeListMaxShare
+            if space >= Theme.Review.changeRowHeight { previewHeight = min(rows, space.rounded(.down)) }
+        }
+        if previewHeight == 0 { wantsFiles = false }
+        let showingFiles = wantsFiles
+        let extra = showingFiles ? previewHeight + NotionMetrics.factsRowGap : 0
+        let frame = NSRect(x: left, y: start, width: width, height: expanded ? full + extra : height)
+        let heading = ChatPageHeading(page: page, tokens: Theme.style, expanded: expanded, canExpand: fits,
+                                      previewHeight: previewHeight, showingFiles: showingFiles) { [weak self] in
             guard let self, self.page == page, self.pageHeading?.isHidden == false else { return }
             self.wantsFacts.toggle()
+            self.wantsFiles = false
+            self.needsLayout = true
+        } toggleFiles: { [weak self] in
+            guard let self, self.page == page, self.wantsFacts, self.wantsFiles == showingFiles,
+                  let host = self.pageHeading, !host.isHidden, host.rootView.previewHeight > 0,
+                  self.currentPage?(page) != false else { return }
+            self.wantsFiles.toggle()
             self.needsLayout = true
         } open: { [weak self] drawer in
-            guard let self, self.page == page, self.pageHeading?.isHidden == false, self.pageHeading?.rootView.expanded == true else { return }
+            guard let self, self.page == page, self.wantsFacts, self.wantsFiles == showingFiles,
+                  self.pageHeading?.isHidden == false, self.pageHeading?.rootView.expanded == true,
+                  self.currentPage?(page) != false else { return }
             self.openPage?(page, drawer)
         }
         if let pageHeading {
             let old = pageHeading.rootView
-            if old.page != page || old.expanded != expanded || old.canExpand != fits || old.tokens != Theme.style {
+            if old.page != page || old.expanded != expanded || old.canExpand != fits || old.tokens != Theme.style
+                || old.previewHeight != previewHeight || old.showingFiles != showingFiles {
                 pageHeading.rootView = heading
             }
             pageHeading.isHidden = false

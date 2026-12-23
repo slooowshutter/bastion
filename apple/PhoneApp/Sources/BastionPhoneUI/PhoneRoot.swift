@@ -765,6 +765,9 @@ struct PhoneLiveRoot: View {
         .onChange(of: ideas.hostReady) { _, ready in
             if loaded && scenePhase == .active && ready { talk.connectShortcut(on: model.hosts.first?.id) }
         }
+        .onChange(of: loaded && notifier.morning.openHome && !notifier.morning.busy, initial: true) { _, requested in
+            if requested { notifier.morning.takeHome(&opening) }
+        }
         .onChange(of: PhoneRoot.notificationRoute(notifier.opening, hosts: model.hosts), initial: true) { _, route in
             if route != .none { opening.cancel() }
             PhoneRoot.openNotification(route, model: model, notifier: notifier) { routes in
@@ -792,7 +795,7 @@ struct PhoneLiveRoot: View {
     }
 
     private var openingDecision: PhoneOpening.Decision? {
-        guard opening.pending else { return nil }
+        guard opening.pending, !notifier.morning.checkingTap, !notifier.morning.openHome else { return nil }
         let onHome = onDashboard && needsPath.isEmpty && chiefPath.isEmpty && ideaPath.isEmpty
             && !flow.isOpen && opensOnHome != true && scenePhase != .background
         let sheet = showing != nil || ideaFlow.sheet != nil || ideaFlow.viewing != nil || searchStart != nil
@@ -1033,14 +1036,19 @@ struct PhoneLiveRoot: View {
             let home = homeValues()
             return PhoneHomeOverview(home, details: agentControls.details(in: home), available: true).active
         }
+        func hasFailedStart() -> Bool {
+            !model.previousStarts.isEmpty || model.watchedRetry() != nil
+        }
+        func hasFailedTurn() -> Bool {
+            rows.contains { $0.chats.contains { $0.failureSetAside == false } }
+        }
         func failedStarts() -> NeedsYouFailedStarts? {
-            guard canReviewAgentFailures, !model.previousStarts.isEmpty || model.watchedRetry() != nil else { return nil }
+            guard canReviewAgentFailures, hasFailedStart() else { return nil }
             return NeedsYouFailedStarts(home: homeValues(), controls: agentControls, answers: answers,
                                         available: { canReviewAgentFailures }, inspect: inspectFailure)
         }
         func failedTurns() -> NeedsYouFailedTurns? {
-            guard canReviewAgentFailures, rows.contains(where: { $0.chats.contains { $0.failureSetAside == false } })
-            else { return nil }
+            guard canReviewAgentFailures, hasFailedTurn() else { return nil }
             let route = PhoneAgentApproval.Route(notifier: notifier) { canReviewAgentFailures }
             return NeedsYouFailedTurns(home: homeValues(), controls: agentControls, answers: answers,
                                        route: route, inspect: inspectFailure)
@@ -1066,8 +1074,12 @@ struct PhoneLiveRoot: View {
         }
         // Card A3011: a thread of Chief works on a Mac: the mark of Chief's row in the drawer twinkles.
         let working = PhoneRoot.chiefWorking(model.hosts)
-        let usage = PhoneDrawerUsage(shown: drawer == .menu && scenePhase == .active && showing == nil, model: model)
-        let contents = drawerValues(rows: rows, needs: needs, chiefWorking: working, shipping: shipping, usage: usage)
+        let menuShown = drawer == .menu && scenePhase == .active && showing == nil
+        let usage = PhoneDrawerUsage(shown: menuShown, model: model)
+        let failedChats = menuShown && loaded && !needs.stale && (hasFailedStart() || hasFailedTurn())
+            ? NeedsYouFailedTurns.drawerCount(in: homeValues(), controls: agentControls, hosts: model.hosts) : 0
+        let contents = drawerValues(rows: rows, needs: needs, failedChats: failedChats, chiefWorking: working,
+                                    shipping: shipping, usage: usage)
         let rail = rail(for: contents, needs: needs, home: homeValues)
         let project = selectedProject(in: rail)
         let railOpen = drawer == .rail || rail?.hasPanel == true
@@ -1367,6 +1379,7 @@ struct PhoneLiveRoot: View {
                     toolsModel: model,
                     voiceSettings: talk.settings,
                     alerts: notifier.alerts,
+                    morning: notifier.morning,
                     accountPicker: PhoneAccountPicker(model),
                     shown: scenePhase == .active,
                     terminalVisible: { [route = $showing] in
@@ -1459,14 +1472,14 @@ struct PhoneLiveRoot: View {
     }
 
     /// What the drawer shows, with the place in front.
-    private func drawerValues(rows: [PhoneDrawerRow], needs: NeedsYouValues, chiefWorking: Bool,
+    private func drawerValues(rows: [PhoneDrawerRow], needs: NeedsYouValues, failedChats: Int, chiefWorking: Bool,
                               shipping: [PhoneGitKey: NeedsYouShipping], usage: PhoneDrawerUsage?) -> PhoneDrawerValues {
         let place = drawerPlace
         let account = PhoneRoot.drawerAccount(hosts: model.hosts, usage: usage)
         var contents = PhoneDrawerValues(
             rows: rows, place: place, needsYou: needs.count,
             needsDetail: needs.stale ? "\(NeedsYouValues.notUpToDate) · \(needs.summary)" : needs.summary,
-            shippingNote: needs.shippingNote, chiefWorking: chiefWorking, ideasNotSent: ideas.pending.count,
+            shippingNote: needs.shippingNote, failedChats: failedChats, chiefWorking: chiefWorking, ideasNotSent: ideas.pending.count,
             talking: talk.phase != .idle,
             bookmarksUnread: ideas.x.unread, accountName: account.name, accountDetail: account.detail, usage: nil,
             machines: values.machines, archivedCount: model.hosts.reduce(0) { $0 + PhoneArchiveTarget.archived(on: $1).count },
@@ -1505,10 +1518,14 @@ struct PhoneLiveRoot: View {
         let usage = visible ? PhoneDrawerUsage(project: selected, model: model) : nil
         let detail = [selected.id.name, selected.source.machine, usage?.id.window.title].compactMap { $0 }.joined(separator: " · ")
         let owner = PhoneDrawerValues(accountName: usage?.organizationName ?? "", accountDetail: detail, machines: contents.machines)
-        let pick: @MainActor (PhoneRail.Pick) -> Void = { destination in
+        let active: @MainActor () -> Bool = {
             guard atRoot, showing == nil, scenePhase == .active, drawer == mode,
-                  contents.place == drawerPlace, current.current(model), selected.current(model) else { return }
-            if case .homePanel(let visit) = mode, !visit.current(current, place: drawerPlace, model: model) { return }
+                  contents.place == drawerPlace, current.current(model), selected.current(model) else { return false }
+            if case .homePanel(let visit) = mode { return visit.current(current, place: drawerPlace, model: model) }
+            return true
+        }
+        let pick: @MainActor (PhoneRail.Pick) -> Void = { destination in
+            guard active() else { return }
             let actions = drawerActions(for: contents)
             switch destination {
             case .reveal: drawer = .rail
@@ -1555,10 +1572,11 @@ struct PhoneLiveRoot: View {
                 drawer == mode && contents.place == drawerPlace && showing == nil && scenePhase == .active &&
                     atRoot && current.current(model) && panel.current(model)
             }
-        } else if homeVisible {
+        } else if case .homePanel(let visit) = mode {
             let values = home()
             rail.home = PhoneRailHome(values: values, details: agentControls.details(in: values),
-                                      usage: usage, meter: railMeter, spending: railSpend, pick: pick)
+                                      usage: usage, meter: railMeter, spending: railSpend,
+                                      merges: .init(model: model, visit: visit, active: active), pick: pick)
         } else if mode == .needsPanel {
             let cards = PhoneHomeNeedsChat.live(contents.rows, model: model, allWaiting: true)
             rail.attention = PhoneRailNeeds(
@@ -1822,9 +1840,10 @@ struct PhoneLiveRoot: View {
             },
             permitsAnswer: permits,
             // Card A3012: an answer to an item of Chief goes to its Mac; the workspace it names opens over this tab.
-            answerChief: { [model, answers] chief, choiceID, note in
-                answers.dismissTestReceipt()
-                answers.answerChief(chief, choiceID: choiceID, note: note, model: model)
+            submitChief: { chief, choiceID, note, displayed in
+                answers.answerChief(chief, choiceID: choiceID, note: note, model: model) {
+                    canConfirmTestAnswer && displayed()
+                }
             },
             openWorkspace: { [model, $needsPath] recordID, workspaceID in
                 guard PhoneRoot.canOpen(workspaceID: workspaceID, recordID: recordID, in: model.hosts) else { return }
@@ -2148,7 +2167,7 @@ private struct PhoneIdeaLive: View {
                             }
                         })
                 }
-                .overlay(alignment: .bottom) {
+                .safeAreaInset(edge: .bottom, spacing: 0) {
                     if started != nil {
                         BuildStartedBanner(shown: $started, showAsks: showAsks)
                             .padding(.horizontal, PhoneTheme.Metric.side)
@@ -3147,6 +3166,9 @@ extension PhoneRoot {
             }
             let model = try model(for: start, folder: folder, life: life, names: SystemDeviceName())
             let notifier = LocalNotifier(model: model, bundleIdentifier: Bundle.main.bundleIdentifier, makeCenter: systemNotificationCenter)
+            #if os(iOS) && !targetEnvironment(simulator) && !DEBUG
+            notifier.liveMorning = start == .live && NSClassFromString("XCTestCase") == nil
+            #endif
             notifier.push = pushHandler(model: model, notifier: notifier)
             let buildDefaults: UserDefaults
             // Card A1803: the fixture host stands in for X's pictures too.
@@ -3184,7 +3206,7 @@ extension PhoneRoot {
     /// The underlying dot drives actions and read receipts. A host-reported
     /// outcome supersedes the older watched flag and is applied only for display.
     static func dot(of chat: BNChat, facts: [String: PhoneChatFacts], on host: PhoneHost? = nil) -> AgentDot {
-        let known = facts[chat.chatID]
+        let known = if let host { host.facts(for: chat, fallback: facts) } else { facts[chat.chatID] }
         let marked = host?.drawerReads[chat.chatID].flatMap { $0.matches(chat) ? $0.lastSeq : nil }
         var watchedFailure = known?.lastTurnFailed == true && (!chat.hasLastTurn || chat.recordedTurnOutcome?.status == .failed)
         // A start suppresses the previous badge without claiming a successful completion.
@@ -3289,8 +3311,8 @@ extension PhoneRoot {
         default:
             if agent == .needsYou {
                 // Only a chat that waits now, with an approval, and that the phone watched.
-                let tool = chats.first { $0.pendingApprovals > 0 && facts[$0.chatID]?.approvalTool.isEmpty == false }
-                    .flatMap { facts[$0.chatID]?.approvalTool }
+                let tool = chats.lazy.filter { $0.pendingApprovals > 0 }
+                    .compactMap { host.facts(for: $0, fallback: facts)?.approvalTool }.first { !$0.isEmpty }
                 if let tool { detail = "Approve or deny: \(tool)" }
             } else if state == .idle || state == .unread, let next = progress?.next, !next.isEmpty {
                 detail = next
@@ -3504,9 +3526,14 @@ extension PhoneRoot {
             markdown = []
         }
         var approvals: [String: ChatCommandApproval] = [:]
+        // ChatRows formats even a missing timestamp as a time on January 1, 1970.
+        var missingTimes = Set<String>()
         let current = !chatID.isEmpty && state.chat.chatID.utf8.elementsEqual(chatID.utf8)
         if current {
-            for entry in state.entries where entry.commandApproval != nil { approvals[entry.id] = entry.commandApproval }
+            for entry in state.entries {
+                if let approval = entry.commandApproval { approvals[entry.id] = approval }
+                if entry.tsMs == 0 { missingTimes.insert(entry.id) }
+            }
         }
         var observed: LoadedToolCall.Observations?
         var steps = PhoneStepGroup()
@@ -3550,10 +3577,12 @@ extension PhoneRoot {
             flushText()
             switch row {
             case .user(let user) where user.author == .owner:
-                blocks.append(PhoneChatEntry(id: user.id, block: .owner(time: user.time, text: owners[user.id] ?? "")))
+                blocks.append(PhoneChatEntry(id: user.id, block: .owner(time: user.time, text: owners[user.id] ?? ""),
+                                             hasPromptTime: current && !missingTimes.contains(user.id)))
             case .user(let user):
                 let prompt = PhoneAuthored.of(user.author, time: user.time, text: owners[user.id] ?? "", thread: thread)
-                blocks.append(PhoneChatEntry(id: user.id, block: .authored(prompt)))
+                blocks.append(PhoneChatEntry(id: user.id, block: .authored(prompt),
+                                             hasPromptTime: current && !missingTimes.contains(user.id)))
             case .approval(let approval):
                 let key = PhoneApprovalKey(chatID: chatID, requestID: approval.requestID)
                 let request = approval.engineQuestion ?? state.approvals.first { $0.id == approval.requestID }?.request
@@ -3564,11 +3593,13 @@ extension PhoneRoot {
                     block: .approval(PhoneApproval(
                         detail: summary.detail ?? summary.title, command: command, machine: machine, request: request,
                         answering: answers[key], answerFailed: failed.contains(key)))))
-            case .turnEnd(let end):
+            case .turnEnd(var end):
                 let parts = [end.model, end.time, end.duration, end.status ?? ""].filter { !$0.isEmpty }
+                if !current || missingTimes.contains(end.id) { end.time = "" }
+                if !current { end.duration = "" }
                 let reply = replies[end.id]
                 let paths: [String] = thread ? [] : reply.map { WorkspaceArtifact.references(in: $0) } ?? []
-                blocks.append(PhoneChatEntry(id: end.id, block: .turnEnd(parts), reply: reply, artifactPaths: paths))
+                blocks.append(PhoneChatEntry(id: end.id, block: .turnEnd(parts), reply: reply, artifactPaths: paths, turnEnd: end))
             case .notice(let notice):
                 blocks.append(PhoneChatEntry(id: notice.id, block: .agentText([.plain(notice.text)])))
             case .restored(let restored):

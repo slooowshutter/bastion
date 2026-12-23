@@ -1,0 +1,841 @@
+{
+  "repos": {
+    "columns": {
+      "id": "TEXT",
+      "remote_url": "TEXT",
+      "name": "TEXT",
+      "default_branch": "TEXT",
+      "root_path": "TEXT",
+      "setup_script": "TEXT",
+      "created_at": "TEXT",
+      "updated_at": "TEXT",
+      "storage_version": "INTEGER",
+      "archive_script": "TEXT",
+      "display_order": "INTEGER",
+      "run_script": "TEXT",
+      "run_script_mode": "TEXT",
+      "remote": "TEXT",
+      "custom_prompt_code_review": "TEXT",
+      "custom_prompt_create_pr": "TEXT",
+      "custom_prompt_rename_branch": "TEXT",
+      "conductor_config": "TEXT",
+      "custom_prompt_general": "TEXT",
+      "icon": "TEXT",
+      "hidden": "INTEGER",
+      "custom_prompt_fix_errors": "TEXT",
+      "custom_prompt_resolve_merge_conflicts": "TEXT",
+      "file_include_globs": "TEXT",
+      "spotlight_testing": "INTEGER",
+      "version": "INTEGER",
+      "lifecycle_step": "TEXT",
+      "failure_code": "TEXT",
+      "failure_reason": "TEXT",
+      "failure_phase": "TEXT",
+      "root_missing": "INTEGER",
+      "display_name": "TEXT",
+      "legacy_storage_version": "INTEGER",
+      "organization_id": "TEXT"
+    },
+    "primaryKey": [
+      "id"
+    ],
+    "unique": [
+      [
+        "id"
+      ]
+    ]
+  },
+  "projects": {
+    "columns": {
+      "id": "TEXT",
+      "kind": "TEXT",
+      "display_name": "TEXT",
+      "storage_name": "TEXT",
+      "icon": "TEXT",
+      "display_order": "INTEGER",
+      "hidden": "INTEGER",
+      "version": "INTEGER",
+      "created_at": "TEXT",
+      "updated_at": "TEXT",
+      "alias_name": "TEXT",
+      "organization_id": "TEXT"
+    },
+    "primaryKey": [
+      "id"
+    ],
+    "unique": [
+      [
+        "id"
+      ]
+    ]
+  },
+  "project_repositories": {
+    "columns": {
+      "id": "TEXT",
+      "project_id": "TEXT",
+      "repository_id": "TEXT",
+      "position": "INTEGER",
+      "version": "INTEGER",
+      "created_at": "TEXT",
+      "updated_at": "TEXT"
+    },
+    "primaryKey": [
+      "id"
+    ],
+    "unique": [
+      [
+        "id"
+      ]
+    ]
+  },
+  "workspaces": {
+    "columns": {
+      "local_id": "TEXT",
+      "project_id": "TEXT",
+      "DEPRECATED_city_name": "TEXT",
+      "directory_name": "TEXT",
+      "DEPRECATED_archived": "INTEGER",
+      "active_session_id": "TEXT",
+      "branch": "TEXT",
+      "created_at": "TEXT",
+      "updated_at": "TEXT",
+      "unread": "INTEGER",
+      "placeholder_branch_name": "TEXT",
+      "state": "TEXT",
+      "initialization_parent_branch": "TEXT",
+      "big_terminal_mode": "INTEGER",
+      "setup_log_path": "TEXT",
+      "initialization_log_path": "TEXT",
+      "initialization_files_copied": "INTEGER",
+      "pinned_at": "TEXT",
+      "notes": "TEXT",
+      "intended_target_branch": "TEXT",
+      "manual_status": "TEXT",
+      "derived_status": "TEXT",
+      "archive_commit": "TEXT",
+      "pr_title": "TEXT",
+      "pr_description": "TEXT",
+      "secondary_directory_name": "TEXT",
+      "hosting_server_url": "TEXT",
+      "sandbox_provider": "TEXT",
+      "workspace_path": "TEXT",
+      "user_set_workspace_name": "INTEGER",
+      "user_set_branch_name": "INTEGER",
+      "workspace_name": "TEXT",
+      "permission_level": "TEXT",
+      "creator_user_id": "TEXT",
+      "remote_file_sync_enabled": "INTEGER",
+      "creator_client_id": "TEXT",
+      "organization_id": "TEXT",
+      "assignee_user_id": "TEXT",
+      "watcher_user_ids": "TEXT",
+      "workspace_template_id": "TEXT",
+      "is_computer_admin": "INTEGER",
+      "auto_forward_enabled": "INTEGER",
+      "restricted": "INTEGER",
+      "access_level": "TEXT",
+      "number": "INTEGER",
+      "port_forwarding_enabled": "INTEGER",
+      "id": "TEXT",
+      "revision": "INTEGER",
+      "last_activity_at": "TEXT",
+      "created_by_session_id": "TEXT",
+      "created_by_turn_id": "TEXT",
+      "version": "INTEGER",
+      "created_by_message_id": "TEXT",
+      "lifecycle_step": "TEXT",
+      "failure_reason": "TEXT",
+      "failure_phase": "TEXT",
+      "setup_script_failure_reason": "TEXT",
+      "failure_code": "TEXT",
+      "lifecycle_warning": "TEXT",
+      "branch_detached": "INTEGER",
+      "root_ownership": "TEXT",
+      "fork_source_session_id": "TEXT",
+      "fork_source_turn_id": "TEXT",
+      "transfer_source_cloud_workspace_id": "TEXT",
+      "upstream_branch": "TEXT",
+      "upstream_remote_url": "TEXT",
+      "archive_conductor_root": "TEXT",
+      "runner_environment_id": "TEXT",
+      "parent_workspace_id": "TEXT",
+      "created_by_app_client_id": "TEXT"
+    },
+    "primaryKey": [
+      "local_id"
+    ],
+    "unique": [
+      [
+        "organization_id",
+        "number"
+      ],
+      [
+        "local_id"
+      ]
+    ]
+  },
+  "workspace_checkouts": {
+    "columns": {
+      "id": "TEXT",
+      "workspace_id": "TEXT",
+      "repository_id": "TEXT",
+      "path": "TEXT",
+      "position": "INTEGER",
+      "branch": "TEXT",
+      "initialization_parent_branch": "TEXT",
+      "intended_target_branch": "TEXT",
+      "archive_commit": "TEXT",
+      "pr_title": "TEXT",
+      "pr_description": "TEXT",
+      "branch_detached": "INTEGER",
+      "derived_status": "TEXT",
+      "lifecycle_step": "TEXT",
+      "version": "INTEGER",
+      "created_at": "TEXT",
+      "updated_at": "TEXT",
+      "upstream_branch": "TEXT",
+      "upstream_remote_url": "TEXT"
+    },
+    "primaryKey": [
+      "id"
+    ],
+    "unique": [
+      [
+        "id"
+      ]
+    ]
+  },
+  "workspace_links": {
+    "columns": {
+      "id": "TEXT",
+      "version": "INTEGER",
+      "created_at": "TEXT",
+      "updated_at": "TEXT",
+      "organization_id": "TEXT",
+      "source_workspace_id": "TEXT",
+      "kind": "TEXT",
+      "target_workspace_id": "TEXT",
+      "directory_path": "TEXT",
+      "position": "INTEGER"
+    },
+    "primaryKey": [
+      "id"
+    ],
+    "unique": [
+      [
+        "id"
+      ]
+    ]
+  },
+  "workspace_pull_requests": {
+    "columns": {
+      "id": "TEXT",
+      "organization_id": "TEXT",
+      "workspace_id": "TEXT",
+      "repository_id": "TEXT",
+      "pull_request_repository": "TEXT",
+      "number": "INTEGER",
+      "url": "TEXT",
+      "link_source": "TEXT",
+      "linked_at": "TEXT",
+      "unlinked_at": "TEXT",
+      "version": "INTEGER",
+      "created_at": "TEXT",
+      "updated_at": "TEXT",
+      "github_repository_id": "INTEGER"
+    },
+    "primaryKey": [
+      "id"
+    ],
+    "unique": [
+      [
+        "workspace_id",
+        "repository_id",
+        "pull_request_repository",
+        "number"
+      ],
+      [
+        "id"
+      ]
+    ]
+  },
+  "pull_requests": {
+    "columns": {
+      "id": "TEXT",
+      "pull_request_repository": "TEXT",
+      "number": "INTEGER",
+      "state": "TEXT",
+      "is_draft": "INTEGER",
+      "title": "TEXT",
+      "url": "TEXT",
+      "body": "TEXT",
+      "author_login": "TEXT",
+      "author_avatar_url": "TEXT",
+      "head_ref": "TEXT",
+      "head_sha": "TEXT",
+      "base_ref": "TEXT",
+      "base_sha": "TEXT",
+      "merge_state_status": "TEXT",
+      "review_decision": "TEXT",
+      "viewer_permission": "TEXT",
+      "viewer_did_author": "INTEGER",
+      "viewer_latest_review_sha": "TEXT",
+      "auto_merge_enabled": "INTEGER",
+      "nested_lists": "TEXT",
+      "remote_updated_at": "TEXT",
+      "fetched_at": "TEXT",
+      "version": "INTEGER",
+      "created_at": "TEXT",
+      "updated_at": "TEXT",
+      "github_repository_id": "INTEGER",
+      "viewer_can_enable_auto_merge": "INTEGER"
+    },
+    "primaryKey": [
+      "id"
+    ],
+    "unique": [
+      [
+        "pull_request_repository",
+        "number"
+      ],
+      [
+        "id"
+      ]
+    ]
+  },
+  "commit_checks": {
+    "columns": {
+      "id": "TEXT",
+      "pull_request_repository": "TEXT",
+      "sha": "TEXT",
+      "source": "TEXT",
+      "check_run_id": "INTEGER",
+      "name": "TEXT",
+      "workflow_name": "TEXT",
+      "status": "TEXT",
+      "conclusion": "TEXT",
+      "details_url": "TEXT",
+      "started_at": "TEXT",
+      "completed_at": "TEXT",
+      "created_at": "TEXT",
+      "updated_at": "TEXT"
+    },
+    "primaryKey": [
+      "id"
+    ],
+    "unique": [
+      [
+        "pull_request_repository",
+        "sha",
+        "name"
+      ],
+      [
+        "pull_request_repository",
+        "check_run_id"
+      ],
+      [
+        "id"
+      ]
+    ]
+  },
+  "review_comments": {
+    "columns": {
+      "id": "TEXT",
+      "workspace_id": "TEXT",
+      "version": "INTEGER",
+      "created_at": "TEXT",
+      "updated_at": "TEXT",
+      "review_ready_at": "TEXT",
+      "remote_updated_at": "TEXT",
+      "edited_at": "TEXT",
+      "file_path": "TEXT",
+      "line_number": "INTEGER",
+      "end_line_number": "INTEGER",
+      "body": "TEXT",
+      "state": "TEXT",
+      "location": "TEXT",
+      "remote_url": "TEXT",
+      "author": "TEXT",
+      "author_avatar_url": "TEXT",
+      "thread_id": "TEXT",
+      "reply_to_comment_id": "TEXT",
+      "suggestion_base_code": "TEXT",
+      "is_outdated": "INTEGER",
+      "is_resolved": "INTEGER",
+      "provider": "TEXT",
+      "kind": "TEXT",
+      "remote_id": "TEXT"
+    },
+    "primaryKey": [
+      "id"
+    ],
+    "unique": [
+      [
+        "id"
+      ]
+    ]
+  },
+  "sessions": {
+    "columns": {
+      "id": "TEXT",
+      "status": "TEXT",
+      "claude_session_id": "TEXT",
+      "unread_count": "INTEGER",
+      "freshly_compacted": "INTEGER",
+      "context_token_count": "INTEGER",
+      "created_at": "TEXT",
+      "updated_at": "TEXT",
+      "is_compacting": "INTEGER",
+      "model": "TEXT",
+      "permission_mode": "TEXT",
+      "DEPRECATED_thinking_level": "TEXT",
+      "last_user_message_at": "TEXT",
+      "resume_session_at": "TEXT",
+      "workspace_id": "TEXT",
+      "is_hidden": "INTEGER",
+      "agent_type": "",
+      "title": "TEXT",
+      "context_used_percent": "FLOAT",
+      "DEPRECATED_thinking_enabled": "INTEGER",
+      "codex_thinking_level": "TEXT",
+      "fast_mode": "INTEGER",
+      "agent_personality": "TEXT",
+      "claude_effort_level": "TEXT",
+      "feed_offset": "INTEGER",
+      "queue_paused_at": "TEXT",
+      "remote_archived_at": "TEXT",
+      "acp_config": "TEXT",
+      "last_message_at": "TEXT",
+      "created_by_session_id": "TEXT",
+      "created_by_turn_id": "TEXT",
+      "closed_at": "TEXT",
+      "created_by_message_id": "TEXT",
+      "estimated_cost_usd": "REAL",
+      "total_tokens": "INTEGER",
+      "version": "INTEGER",
+      "creator_user_id": "TEXT",
+      "activity_phrase": "TEXT",
+      "computer_use_enabled": "INTEGER",
+      "created_by_app_client_id": "TEXT",
+      "harness_account_id": "TEXT",
+      "conductor_id": "TEXT",
+      "conductor_chat_state": "TEXT",
+      "cyber_access": "TEXT"
+    },
+    "primaryKey": [
+      "id"
+    ],
+    "unique": [
+      [
+        "id"
+      ]
+    ]
+  },
+  "session_state": {
+    "columns": {
+      "session_id": "TEXT",
+      "live_state": "TEXT",
+      "live_state_updated_at": "TEXT",
+      "config": "TEXT",
+      "config_updated_at": "TEXT",
+      "agent_launcher_user_id": "TEXT"
+    },
+    "primaryKey": [
+      "session_id"
+    ],
+    "unique": [
+      [
+        "session_id"
+      ]
+    ]
+  },
+  "session_events": {
+    "columns": {
+      "session_id": "TEXT",
+      "session_index": "INTEGER",
+      "event_id": "TEXT",
+      "event_type": "TEXT",
+      "content": "TEXT",
+      "received_at": "TEXT",
+      "reverted_at": "TEXT"
+    },
+    "primaryKey": [],
+    "unique": [
+      [
+        "session_id",
+        "event_id"
+      ],
+      [
+        "session_id",
+        "session_index"
+      ]
+    ]
+  },
+  "session_messages_inbox": {
+    "columns": {
+      "id": "TEXT",
+      "session_id": "TEXT",
+      "sender_user_id": "TEXT",
+      "delivery_attempt_id": "TEXT",
+      "delivery_payload": "TEXT",
+      "config": "TEXT",
+      "delivery_mode": "TEXT",
+      "position": "INTEGER",
+      "revision": "INTEGER",
+      "delivery_status": "TEXT",
+      "received_at": "TEXT",
+      "claimed_at": "TEXT",
+      "claim_session_event_watermark": "INTEGER",
+      "ingested_at": "TEXT",
+      "ingested_session_index": "INTEGER",
+      "edit_hold_id": "TEXT",
+      "edit_hold_sender_user_id": "TEXT",
+      "edit_hold_expires_at": "TEXT",
+      "updated_at": "TEXT",
+      "sender_app_client_id": "TEXT"
+    },
+    "primaryKey": [
+      "id"
+    ],
+    "unique": [
+      [
+        "id"
+      ]
+    ]
+  },
+  "session_message_inbox_state": {
+    "columns": {
+      "session_id": "TEXT",
+      "generation": "INTEGER",
+      "next_position": "INTEGER",
+      "paused_at": "TEXT",
+      "updated_at": "TEXT",
+      "pause_reason": "TEXT"
+    },
+    "primaryKey": [
+      "session_id"
+    ],
+    "unique": [
+      [
+        "session_id"
+      ]
+    ]
+  },
+  "session_transcript_state": {
+    "columns": {
+      "session_id": "TEXT",
+      "normalizer_version": "INTEGER",
+      "from_index": "INTEGER",
+      "through_index": "INTEGER",
+      "compaction_index": "INTEGER"
+    },
+    "primaryKey": [
+      "session_id"
+    ],
+    "unique": [
+      [
+        "session_id"
+      ]
+    ]
+  },
+  "session_transcript_messages": {
+    "columns": {
+      "session_id": "TEXT",
+      "message_id": "TEXT",
+      "role": "TEXT",
+      "turn_id": "TEXT",
+      "session_index": "INTEGER",
+      "message_index": "INTEGER",
+      "content_session_index": "INTEGER",
+      "sdk_message_id": "TEXT",
+      "sent_at": "TEXT",
+      "kind": "TEXT",
+      "tool_name": "TEXT",
+      "tool_use_id": "TEXT",
+      "parent_tool_use_id": "TEXT",
+      "is_error": "INTEGER",
+      "model": "TEXT",
+      "input_tokens": "INTEGER",
+      "output_tokens": "INTEGER",
+      "cache_read_tokens": "INTEGER",
+      "cache_creation_tokens": "INTEGER",
+      "fast_mode_state": "TEXT",
+      "label": "TEXT"
+    },
+    "primaryKey": [
+      "session_id",
+      "message_id"
+    ],
+    "unique": [
+      [
+        "session_id",
+        "message_id"
+      ]
+    ]
+  },
+  "attachments": {
+    "columns": {
+      "id": "TEXT",
+      "type": "TEXT",
+      "original_name": "TEXT",
+      "path": "TEXT",
+      "is_loading": "INTEGER",
+      "session_id": "TEXT",
+      "session_message_id": "TEXT",
+      "is_draft": "INTEGER",
+      "created_at": "TEXT",
+      "comment_id": "TEXT",
+      "width": "INTEGER",
+      "height": "INTEGER",
+      "asset_id": "TEXT"
+    },
+    "primaryKey": [
+      "id"
+    ],
+    "unique": [
+      [
+        "id"
+      ]
+    ]
+  },
+  "assets": {
+    "columns": {
+      "id": "TEXT",
+      "uploader_user_id": "TEXT",
+      "storage_key": "TEXT",
+      "content_type": "TEXT",
+      "byte_size": "INTEGER",
+      "etag": "TEXT",
+      "status": "TEXT",
+      "created_at": "TEXT",
+      "updated_at": "TEXT",
+      "deleted_at": "TEXT",
+      "original_name": "TEXT",
+      "media_kind": "TEXT",
+      "width": "INTEGER",
+      "height": "INTEGER"
+    },
+    "primaryKey": [
+      "id"
+    ],
+    "unique": [
+      [
+        "storage_key"
+      ],
+      [
+        "id"
+      ]
+    ]
+  },
+  "workspace_temporary_resources": {
+    "columns": {
+      "id": "TEXT",
+      "workspace_id": "TEXT",
+      "environment": "TEXT",
+      "kind": "TEXT",
+      "external_id": "TEXT",
+      "payload": "TEXT",
+      "created_at": "TEXT",
+      "updated_at": "TEXT"
+    },
+    "primaryKey": [
+      "id"
+    ],
+    "unique": [
+      [
+        "environment",
+        "kind",
+        "external_id"
+      ],
+      [
+        "id"
+      ]
+    ]
+  },
+  "local_conductors": {
+    "columns": {
+      "id": "TEXT",
+      "session_id": "TEXT",
+      "name": "TEXT",
+      "avatar": "TEXT",
+      "guideline": "TEXT",
+      "version": "INTEGER",
+      "created_at": "TEXT",
+      "updated_at": "TEXT",
+      "worker_loadout_id": "TEXT",
+      "is_onboarding": "INTEGER"
+    },
+    "primaryKey": [
+      "id"
+    ],
+    "unique": [
+      [
+        "id"
+      ]
+    ]
+  },
+  "local_conductor_worker_loadouts": {
+    "columns": {
+      "id": "TEXT",
+      "name": "TEXT",
+      "version": "INTEGER",
+      "created_at": "TEXT",
+      "updated_at": "TEXT"
+    },
+    "primaryKey": [
+      "id"
+    ],
+    "unique": [
+      [
+        "id"
+      ]
+    ]
+  },
+  "local_conductor_worker_loadout_models": {
+    "columns": {
+      "loadout_id": "TEXT",
+      "id": "TEXT",
+      "position": "INTEGER",
+      "configuration": "TEXT",
+      "version": "INTEGER",
+      "created_at": "TEXT",
+      "updated_at": "TEXT"
+    },
+    "primaryKey": [
+      "loadout_id",
+      "id"
+    ],
+    "unique": [
+      [
+        "loadout_id",
+        "id"
+      ]
+    ]
+  },
+  "local_conductor_message_workers": {
+    "columns": {
+      "session_id": "TEXT",
+      "message_id": "TEXT",
+      "worker_session_id": "TEXT",
+      "source": "TEXT",
+      "removed_at": "TEXT",
+      "version": "INTEGER",
+      "created_at": "TEXT",
+      "updated_at": "TEXT"
+    },
+    "primaryKey": [
+      "session_id",
+      "message_id",
+      "worker_session_id"
+    ],
+    "unique": [
+      [
+        "session_id",
+        "message_id",
+        "worker_session_id"
+      ]
+    ]
+  },
+  "local_conductor_decisions": {
+    "columns": {
+      "id": "TEXT",
+      "conductor_id": "TEXT",
+      "number": "INTEGER",
+      "key": "TEXT",
+      "state": "TEXT",
+      "question": "TEXT",
+      "context": "TEXT",
+      "priority": "TEXT",
+      "allow_text": "INTEGER",
+      "multi_select": "INTEGER",
+      "recommended_option_key": "TEXT",
+      "default_option_key": "TEXT",
+      "asset_id": "TEXT",
+      "deadline_at": "TEXT",
+      "resolved_at": "TEXT",
+      "resolved_by_user_id": "TEXT",
+      "answer_text": "TEXT",
+      "withdrawal_reason": "TEXT",
+      "version": "INTEGER",
+      "created_at": "TEXT",
+      "updated_at": "TEXT",
+      "artifact_id": "TEXT",
+      "artifact_version": "INTEGER"
+    },
+    "primaryKey": [
+      "id"
+    ],
+    "unique": [
+      [
+        "id"
+      ]
+    ]
+  },
+  "local_conductor_decision_options": {
+    "columns": {
+      "decision_id": "TEXT",
+      "option_key": "TEXT",
+      "position": "INTEGER",
+      "label": "TEXT",
+      "detail": "TEXT",
+      "asset_id": "TEXT",
+      "chosen": "INTEGER",
+      "version": "INTEGER",
+      "created_at": "TEXT",
+      "updated_at": "TEXT"
+    },
+    "primaryKey": [
+      "decision_id",
+      "option_key"
+    ],
+    "unique": [
+      [
+        "decision_id",
+        "option_key"
+      ]
+    ]
+  },
+  "local_conductor_decision_workers": {
+    "columns": {
+      "decision_id": "TEXT",
+      "worker_session_id": "TEXT",
+      "version": "INTEGER",
+      "created_at": "TEXT",
+      "updated_at": "TEXT"
+    },
+    "primaryKey": [
+      "decision_id",
+      "worker_session_id"
+    ],
+    "unique": [
+      [
+        "decision_id",
+        "worker_session_id"
+      ]
+    ]
+  },
+  "local_conductor_signals": {
+    "columns": {
+      "conductor_id": "TEXT",
+      "key": "TEXT",
+      "text": "TEXT",
+      "wakes": "INTEGER",
+      "worker_session_id": "TEXT",
+      "message_id": "TEXT",
+      "delivered_at": "TEXT",
+      "version": "INTEGER",
+      "created_at": "TEXT",
+      "updated_at": "TEXT"
+    },
+    "primaryKey": [
+      "conductor_id",
+      "key"
+    ],
+    "unique": [
+      [
+        "conductor_id",
+        "key"
+      ]
+    ]
+  }
+}

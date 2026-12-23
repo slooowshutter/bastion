@@ -7,6 +7,7 @@ struct DashboardMemoryNotes: View {
     let compact: Bool
     private enum Focus { case list, tabs, search, words }
     @FocusState private var focus: Focus?
+    @State private var compactSearch = false
     private var book: OwnerMemoryBook { reading.book }
     private var look: DashboardLook { model.look }
     private var locked: Bool { book.busy || reading.draft != nil }
@@ -39,8 +40,14 @@ struct DashboardMemoryNotes: View {
         .onChange(of: book.problem) { _, problem in if problem != nil { reading.finished() } }
         .onChange(of: book.loaded) { reading.finished() }
         .onChange(of: reading.query) { reading.cursor = nil }
-        .onChange(of: compact) { if !compact { reading.sheet = false } }
+        .onChange(of: ObjectIdentifier(reading)) { compactSearch = false }
+        .onChange(of: compact) {
+            compactSearch = compact && focus == .search
+            if !compact { reading.sheet = false }
+        }
         .onChange(of: focus) { prior, next in
+            if next == .search { compactSearch = compact }
+            else if prior == .search { compactSearch = false }
             guard prior == .words, next != .words, reading.draft?.entry != nil, !marked,
                   model.page == .memory, !book.busy, book.problem == nil, NSApp.keyWindow != nil else { return }
             reading.save()
@@ -48,7 +55,7 @@ struct DashboardMemoryNotes: View {
         .onKeyPress(keys: ["n", "/"]) { key in
             guard !locked, ready(key) else { return .ignored }
             if key.key == "n" { reading.begin() }
-            else { reading.guessed = false; focus = .search }
+            else { openSearch() }
             return .handled
         }
         .sheet(isPresented: $reading.sheet) {
@@ -93,9 +100,25 @@ struct DashboardMemoryNotes: View {
         }
     }
 
+    private func openSearch() {
+        reading.guessed = false
+        if compact { compactSearch = true }
+        focus = .search
+    }
+
     private var toolbar: some View {
-        VStack(spacing: 8) {
-            HStack(spacing: 8) {
+        HStack(spacing: 8) {
+            if compact && !reading.guessed && (compactSearch || reading.search.active) {
+                search.onAppear { if compactSearch { focus = .search } }
+                Button {
+                    guard !marked else { return }
+                    reading.query = ""
+                    compactSearch = false
+                    focus = .list
+                } label: { Image(systemName: "xmark.circle") }
+                .buttonStyle(.plain).accessibilityLabel("Close search")
+                .accessibilityIdentifier("memory.closeSearch")
+            } else {
                 Picker("Notes", selection: $reading.guessed) {
                     Text("Saved").tag(false)
                     Text("Guessed").tag(true)
@@ -109,31 +132,38 @@ struct DashboardMemoryNotes: View {
                     return .handled
                 }
                 Spacer(minLength: 0)
-                if !compact { search }
-                if book.busy { ProgressView().controlSize(.small) }
-                Button { book.reload() } label: { Image(systemName: "arrow.clockwise") }
-                    .buttonStyle(.plain).accessibilityLabel("Reload memory")
-                DashboardSmallButton(title: "Remember", look: look, primary: true) { reading.begin() }
-                    .accessibilityIdentifier("memory.remember")
+                if compact {
+                    Button("Search the memory", systemImage: "magnifyingglass", action: openSearch)
+                        .labelStyle(.iconOnly).buttonStyle(.plain).disabled(reading.guessed)
+                        .accessibilityIdentifier("memory.openSearch")
+                } else {
+                    search
+                }
             }
-            if compact && !reading.guessed { search }
+            if book.busy { ProgressView().controlSize(.small) }
+            Button { book.reload() } label: { Image(systemName: "arrow.clockwise") }
+                .buttonStyle(.plain).accessibilityLabel("Reload memory")
+            DashboardSmallButton(title: "Remember", look: look, primary: true) { reading.begin() }
+                .accessibilityIdentifier("memory.remember")
         }
         .disabled(locked)
     }
 
     private var search: some View {
         TextField("Search the memory", text: $reading.query)
+            .privacySensitive()
             .accessibilityIdentifier("memory.search")
             .focused($focus, equals: .search)
             .disabled(reading.guessed)
             .onExitCommand {
                 guard !marked else { return }
-                if reading.query.isEmpty { focus = .list } else { reading.query = "" }
+                if !reading.search.active { focus = .list }
+                reading.query = ""
             }
             .onKeyPress(keys: [.downArrow]) { key in
                 guard !marked, key.modifiers.intersection([.command, .option, .control, .shift]).isEmpty else { return .ignored }
+                guard reading.enterList() else { return .ignored }
                 focus = .list
-                reading.cursor = reading.groups.first?.entries.first.map { .note($0.memoryID) }
                 return .handled
             }
     }
@@ -149,7 +179,8 @@ struct DashboardMemoryNotes: View {
             } description: {
                 Text("Try other words, or show everything.")
             } actions: {
-                Button("Show all") { reading.query = "" }
+                Button("Show all") { if !marked { reading.query = "" } }
+                    .accessibilityIdentifier("memory.showAll")
             }
         } else {
             HStack(alignment: .top, spacing: 0) {
@@ -216,7 +247,7 @@ struct DashboardMemoryNotes: View {
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
-        .disabled(!reading.query.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+        .disabled(reading.search.active)
         .accessibilityValue(reading.collapsed(kind) ? "Collapsed" : "Expanded")
         .accessibilityIdentifier("memory.group.\(kind.rawValue)")
         .id(target)
@@ -291,8 +322,16 @@ struct DashboardMemoryNotes: View {
                     .disabled(locked)
                     .accessibilityIdentifier("memory.kind")
                     Divider()
+                    Text("Where it came from").fontWeight(.medium)
                     Label("You said it", systemImage: "person")
-                    Text("Learned \(DashboardDates.long(Int64(clamping: note.learnedMs), in: model))")
+                    if let name = reading.machineName, !name.isEmpty, book.target != nil {
+                        Text(verbatim: "Saved on \(name)").accessibilityIdentifier("memory.source")
+                    }
+                    if let ms = Int64(exactly: note.learnedMs), ms > 0 {
+                        Text(verbatim: "First saved \(DashboardDates.long(ms, in: model))")
+                            .accessibilityIdentifier("memory.learned")
+                    }
+                    Text("Edits keep the original save date. The words above are the current version.")
                         .foregroundStyle(look.soft).fixedSize(horizontal: false, vertical: true)
                 }
                 .frame(maxWidth: .infinity, alignment: .leading)

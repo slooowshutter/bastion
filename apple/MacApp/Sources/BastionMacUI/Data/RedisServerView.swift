@@ -3,6 +3,7 @@ import SwiftUI
 
 struct RedisServerView: View {
     @ObservedObject var model: RedisBrowserModel
+    @Binding var showingMemory: Bool
 
     var body: some View {
         let revision = model.revision
@@ -16,6 +17,9 @@ struct RedisServerView: View {
                 if model.busy {
                     Button("Stop waiting") { model.stop(revision: revision) }
                         .accessibilityIdentifier("data.redis.server.stop")
+                } else if model.slowLog != nil {
+                    Button("Refresh log", systemImage: "arrow.clockwise") { model.readSlowLog(revision: revision) }
+                        .accessibilityIdentifier("data.redis.slow.refresh")
                 } else {
                     Button { model.readServer(revision: revision) } label: {
                         Label("Refresh", systemImage: "arrow.clockwise")
@@ -31,9 +35,31 @@ struct RedisServerView: View {
                         .font(DataLook.mono()).fixedSize(horizontal: false, vertical: true)
                         .accessibilityIdentifier("data.redis.server.target")
                 }
+                let origin = DataSourceLabel.source(source.source)
+                Text(verbatim: origin).font(DataLook.mono())
+                    .lineLimit(1).truncationMode(.middle).help(origin)
+                    .accessibilityIdentifier("data.redis.server.origin")
+                Text("This browser only sends read commands to Redis.")
+                    .foregroundStyle(DataLook.soft).fixedSize(horizontal: false, vertical: true)
+                    .accessibilityIdentifier("data.redis.server.policy")
+                if model.slowLog != nil {
+                    Button("Server figures", systemImage: "chevron.left") {
+                        model.closeSlowLog(revision: revision)
+                    }
+                    .accessibilityIdentifier("data.redis.slow.back")
+                } else if !model.busy {
+                    Button("Slow log", systemImage: "clock") { model.readSlowLog(revision: revision) }
+                        .help("Read the most recent slow request timings across this server")
+                        .accessibilityIdentifier("data.redis.slow.read")
+                    measuredKeys(source, revision: revision)
+                }
             }
             Divider()
-            if model.busy {
+            if let log = model.slowLog {
+                RedisSlowLogView(log: log) { id in
+                    Task { await model.toggleSlowEntry(id, revision: revision) }
+                }
+            } else if model.busy {
                 Text(verbatim: model.progress ?? "Reading server figures…")
                     .accessibilityIdentifier("data.redis.server.status")
             } else if let error = model.error {
@@ -41,11 +67,14 @@ struct RedisServerView: View {
                     .accessibilityIdentifier("data.redis.server.error")
             } else if let facts = model.serverFacts, let at = model.serverReadAt,
                       let source = model.selected, facts.target.sourceID.utf8.elementsEqual(source.sourceID.utf8) {
-                Text("Snapshot from \(at.formatted(date: .abbreviated, time: .standard))")
+                Text("Whole server · Snapshot from \(at.formatted(date: .abbreviated, time: .standard))")
                     .foregroundStyle(DataLook.soft)
                     .accessibilityIdentifier("data.redis.server.status")
                 ScrollView {
-                    RedisServerSnapshot(facts: facts)
+                    let choices = Dictionary(grouping: model.serverSources) { UInt64($0.database) }
+                    RedisServerSnapshot(facts: facts, sources: choices) { choice in
+                        Task { await model.selectServerSource(choice, revision: revision) }
+                    }
                 }
                 .id(at)
             } else {
@@ -57,11 +86,51 @@ struct RedisServerView: View {
         .padding(12)
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
         .font(DataLook.ui()).foregroundStyle(DataLook.text)
+        .onDisappear { model.closeSlowLog(revision: revision) }
+    }
+
+    private func measuredKeys(_ source: BNRedisSource, revision: UUID) -> some View {
+        VStack(alignment: .leading, spacing: 6) {
+            Text("Loaded keys in db\(source.database)").font(DataLook.ui(14, .semibold))
+                .accessibilityAddTraits(.isHeader)
+            if model.measurements.isEmpty {
+                Text(verbatim: measurementHelp)
+                    .foregroundStyle(DataLook.soft).fixedSize(horizontal: false, vertical: true)
+                    .accessibilityIdentifier("data.redis.server.measureHelp")
+            } else {
+                Text(verbatim: RedisMemorySummary(model.measurements, separator: model.separator).coverage)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .accessibilityIdentifier("data.redis.server.measured")
+                Button("View measured memory") {
+                    Task {
+                        if await model.returnToMeasurements(for: source, revision: revision) {
+                            showingMemory = true
+                        }
+                    }
+                }
+                .accessibilityIdentifier("data.redis.server.viewMemory")
+            }
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .padding(10)
+        .background(DataLook.wash, in: RoundedRectangle(cornerRadius: 8))
+    }
+
+    private var measurementHelp: String {
+        if model.keys.isEmpty {
+            return "Back in Keys, choose Run to load a batch, then Measure to compare sizes."
+        }
+        if model.keys.count == model.oversizedCount {
+            return "All loaded key names are too long to measure. Try a different filter in Keys."
+        }
+        return "Back in Keys, choose Measure to compare the loaded keys. Run starts a new scan."
     }
 }
 
 struct RedisServerSnapshot: View {
     let facts: BNRedisServerFacts
+    var sources: [UInt64: [BNRedisSource]] = [:]
+    var select: (@MainActor (BNRedisSource) -> Void)?
 
     private static let unknown = "Not reported"
 
@@ -81,6 +150,10 @@ struct RedisServerSnapshot: View {
                 }
             }
             heading("Keys by database")
+            if !sources.isEmpty {
+                Text("Switching source clears the current scan. Choose Run to read keys from the new source.")
+                    .foregroundStyle(DataLook.soft).fixedSize(horizontal: false, vertical: true)
+            }
             if facts.databases.isEmpty {
                 Text("No databases reported").foregroundStyle(DataLook.soft)
                     .accessibilityIdentifier("data.redis.server.databases")
@@ -164,6 +237,27 @@ struct RedisServerSnapshot: View {
                     let ms = database.averageTtlMs
                     line("Average time left", database.hasAverageTtlMs && ms > 0
                          ? Self.duration(ms / 1000, milliseconds: ms % 1000) : nil, id + ".average")
+                }
+            }
+            if let select {
+                ForEach(sources[database.database] ?? [], id: \.sourceID) { source in
+                    let origin = DataSourceLabel.source(source.source)
+                    Button { select(source) } label: {
+                        VStack(alignment: .leading, spacing: 4) {
+                            HStack {
+                                Label("Switch source · \(id)", systemImage: "arrow.right").foregroundStyle(.tint)
+                                DataTagMark(tag: source.tag).fixedSize()
+                            }
+                            Text(verbatim: origin).font(DataLook.mono())
+                                .multilineTextAlignment(.leading).fixedSize(horizontal: false, vertical: true)
+                        }
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .padding(8).background(DataLook.wash, in: RoundedRectangle(cornerRadius: 8))
+                        .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityLabel(Text(verbatim: "Switch source to \(id), \(DataTagMark.name(source.tag)), \(origin)"))
+                    .accessibilityIdentifier("data.redis.server.switch." + source.sourceID)
                 }
             }
         }

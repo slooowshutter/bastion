@@ -247,6 +247,12 @@ impl Store {
     /// transaction. `created_ms` stays. `NotFound` for no such organization
     /// or login, `Exists` for a name that another organization has.
     pub fn update_organization(&self, organization: &pb::Organization) -> Result<()> {
+        self.update_organization_and_mode(organization, None)
+    }
+
+    /// An explicit Claude preference can change both the account order
+    /// and the mode for new chats. Commit both or neither.
+    pub fn update_organization_and_mode(&self, organization: &pb::Organization, mode: Option<(&str, &str)>) -> Result<()> {
         let tx = self.conn().unchecked_transaction()?;
         let login = if organization.git_login_id.is_empty() {
             None
@@ -287,6 +293,9 @@ impl Store {
             [&organization.organization_id],
         )?;
         self.orgs_insert_accounts(&tx, organization)?;
+        if let Some((key, value)) = mode {
+            self.set_engine_value(key, value)?;
+        }
         tx.commit()?;
         Ok(())
     }
@@ -496,5 +505,25 @@ mod tests {
         let store = store();
         store.set_engine_value("starts", "many").expect("set");
         assert!(matches!(store.count_start(), Err(StoreError::Corrupt(_))));
+    }
+
+    #[test]
+    fn e4509_a_failed_mode_reset_also_rolls_back_account_order() -> Result<()> {
+        let store = store();
+        let mut original = organization("Studio");
+        original.accounts = vec![account("First"), account("Second")];
+        store.insert_organization(&original)?;
+        let mut moved = original.clone();
+        moved.accounts.swap(0, 1);
+        store.set_engine_value("choice", "original")?;
+        store.conn().execute_batch(
+            "CREATE TEMP TRIGGER reject_mode BEFORE UPDATE ON engine WHEN NEW.key = 'choice'
+             BEGIN SELECT RAISE(ABORT, 'mode write failed'); END;",
+        )?;
+        let result = store.update_organization_and_mode(&moved, Some(("choice", "ordered")));
+        assert!(matches!(result, Err(StoreError::Sql(_))));
+        assert_eq!(store.organization(&original.organization_id)?, Some(original));
+        assert_eq!(store.engine_value("choice")?.as_deref(), Some("original"));
+        Ok(())
     }
 }

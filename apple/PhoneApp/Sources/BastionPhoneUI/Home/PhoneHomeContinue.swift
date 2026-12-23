@@ -55,7 +55,11 @@ struct PhoneHomeContinue: View {
     let cards: [PhoneHomeValues.Continuation]
     let now: Date
     let shown: Bool
+    var replies: PhoneHomeReply?
     let open: @MainActor (PhoneDrawerRow, String?) -> Bool
+    @Environment(\.scenePhase) private var phase
+    @State private var reply: PhoneDrawerReply.Visit?
+    @State private var revision = UUID()
     @Environment(\.dynamicTypeSize) private var size
     @Environment(\.phoneDrawerHold) private var holdDrawer
     @GestureState private var touching = false
@@ -64,17 +68,28 @@ struct PhoneHomeContinue: View {
     @State private var unavailable = false
 
     var body: some View {
+        let targets = previews.mapValues(\.target)
         ScrollView(.horizontal) {
             HStack(alignment: .top, spacing: H.gap) {
                 ForEach(cards) { card in
-                    Button {
-                        if !open(card.row, card.chat.id) { unavailable = true }
-                    } label: {
-                        label(card)
+                    VStack(alignment: .leading, spacing: 0) {
+                        Button {
+                            clearReply()
+                            if !open(card.row, card.chat.id) { unavailable = true }
+                        } label: {
+                            label(card)
+                        }
+                        .buttonStyle(PhonePlainStyle())
+                        .accessibilityHint("Opens this chat")
+                        .accessibilityIdentifier("home.continue.\(card.id).\(card.chat.id)")
+                        if let target = targets[card.id] {
+                            previewButton(target, card: card)
+                            if let reply, reply.target == target {
+                                PhoneDrawerReplyLine(visit: reply).padding(.horizontal, H.gap)
+                            }
+                        }
                     }
-                    .buttonStyle(PhonePlainStyle())
-                    .accessibilityHint("Opens this chat")
-                    .accessibilityIdentifier("home.continue.\(card.id).\(card.chat.id)")
+                    .frame(width: H.continueWidth, alignment: .leading)
                 }
             }
         }
@@ -86,10 +101,62 @@ struct PhoneHomeContinue: View {
             if down { holdDrawer?(true) }
             else { Task { @MainActor in holdDrawer?(false) } }
         }
-        .onDisappear { if touching { holdDrawer?(false) } }
+        .onChange(of: targets) {
+            revision = UUID()
+            if let reply, targets[reply.target.row] != reply.target { self.reply = nil }
+        }
+        .task(id: reply?.id) { [id = reply?.id] in
+            guard let id, reply?.id == id else { return }
+            await checkReply()
+        }
+        .onDisappear {
+            clearReply()
+            if touching { holdDrawer?(false) }
+        }
         .alert("This workspace or chat is no longer available.", isPresented: $unavailable) {
             Button("OK", role: .cancel) {}
         }
+    }
+
+    private var previews: [String: PhoneHomeReply.Choice] {
+        guard shown, phase == .active, !unavailable, let replies else { return [:] }
+        return replies.choices(cards)
+    }
+
+    private func clearReply() {
+        reply = nil
+        revision = UUID()
+    }
+
+    private func previewButton(_ target: PhoneDrawerReply.Target, card: PhoneHomeValues.Continuation) -> some View {
+        let active = reply?.target == target
+        let text = active ? "Hide preview" : "Preview recorded reply"
+        return Button { [version = revision] in
+            guard version == revision, previews[card.id]?.target == target else { return }
+            replies?.interacted()
+            clearReply()
+            if !active { reply = PhoneDrawerReply.Visit(target: target) }
+        } label: {
+            Text(verbatim: text).phoneFont(H.detailSize, .medium).foregroundStyle(C.accent)
+                .fixedSize(horizontal: false, vertical: true)
+                .padding(.horizontal, H.gap)
+                .frame(maxWidth: .infinity, minHeight: PhoneTheme.Metric.tap, alignment: .leading)
+                .contentShape(Rectangle())
+        }
+        .buttonStyle(PhonePlainStyle())
+        .accessibilityLabel(Text(verbatim: "\(text), \(card.chat.title), \(card.row.workspace.name)"))
+        .accessibilityIdentifier("home.continue.preview.\(card.id).\(card.chat.id)")
+    }
+
+    private func checkReply() async {
+        guard !Task.isCancelled, let visit = reply, visit.response == nil,
+              let choice = previews[visit.target.row], choice.target == visit.target else { return }
+        let response = await choice.source.read(visit.target) {
+            reply?.id == visit.id && previews[visit.target.row]?.target == visit.target
+        }
+        guard !Task.isCancelled, reply?.id == visit.id else { return }
+        guard let response, previews[visit.target.row]?.target == visit.target else { return clearReply() }
+        reply?.response = response
     }
 
     private func label(_ card: PhoneHomeValues.Continuation) -> some View {

@@ -45,6 +45,17 @@ extension PaletteController {
     func pickSetting(_ key: String, title: String, label: String, options: [ThemeChoice], saved: String,
                      previewVisible: Bool = true, current: @escaping @MainActor () -> Bool, focus: (@MainActor (String?) -> Void)?,
                      leave: @escaping @MainActor () -> Void, set: @escaping @MainActor (String) -> Void) {
+        pickVerifiedSetting(key, title: title, label: label, options: options, saved: saved, previewVisible: previewVisible,
+                            current: current, focus: focus, leave: leave) { value in
+            set(value)
+            return true
+        }
+    }
+
+    func pickVerifiedSetting(_ key: String, title: String, label: String, options: [ThemeChoice], saved: String?,
+                             previewVisible: Bool = true, current: @escaping @MainActor () -> Bool,
+                             focus: (@MainActor (String?) -> Void)? = nil, leave: @escaping @MainActor () -> Void = {},
+                             apply: @escaping @MainActor (String) -> Bool) {
         let previews = focus != nil && previewVisible
         let pick = PalettePick(
             title: title, placeholder: previews ? "\(label) · Use the arrow keys to preview. Return saves." : "Choose \(label.lowercased())",
@@ -59,8 +70,7 @@ extension PaletteController {
                     found.append(PaletteItem(
                         key: option.value, label: option.label, hits: match.hits, detail: option.note, checked: option.value == saved,
                         run: { [weak self] in
-                            guard let self, available() else { return }
-                            set(option.value)
+                            guard let self, available(), apply(option.value) else { return }
                             self.settingConfirmed(key, title, option.label)
                         },
                         focus: {

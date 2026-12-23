@@ -55,6 +55,26 @@ struct SidebarWorkspaceTarget: Equatable {
     let visit: Int?
 }
 
+/// A reused project or organization ID need not refer to the item that was displayed.
+struct SidebarProjectRecord: Equatable {
+    let created: UInt64
+    let organization: String
+    let ownerCreated: UInt64?
+    let ownerName: String?
+    let name: String
+    let kind: BNProjectKind
+
+    init?(_ project: BNProject, owners: [BNOrganization]) {
+        guard owners.count <= 1, !project.chief else { return nil }
+        created = project.createdMs
+        organization = project.organizationID
+        ownerCreated = owners.first?.createdMs
+        ownerName = owners.first?.name
+        name = project.name
+        kind = project.kind
+    }
+}
+
 /// The organization can come from an explicit filter or the workspace selected in All projects.
 struct SidebarProjectTarget: Equatable {
     let addition: HomeRepositoryTarget
@@ -168,22 +188,55 @@ public final class WorkController: ObservableObject {
     /// Counts the sheets, so that an answer for a sheet that is closed
     /// changes nothing.
     private var sheetNumber = 0
-    /// The Sidebar and an empty organization both keep the original destination through automatic reads.
-    private var firstRepositoryScope: (@MainActor () -> Bool)?
+    /// Keep the original destination through automatic reads, explicit edits and confirmation.
+    private var firstRepositoryScope: (@MainActor () -> Bool)? {
+        didSet { if firstRepositoryScope == nil { homeAddition = nil } }
+    }
+    private var homeAddition: HomeAddition?
+
+    @MainActor private final class HomeAddition {
+        weak var model: DashboardModel?
+        let appGeneration: Int
+        let source: HomeProjectChoice
+        var visit: UUID
+        let workspaceCreated: UInt64?
+        var target: HomeRepositoryTarget
+        var login: BNGitLogin?
+        var connectionGeneration: Int?
+        var assignment: BNOrganization?
+        var terminalHost: String?
+        weak var resumedOverlay: SheetOverlay?
+        var currentList = UUID()
+        var currentFolder = UUID()
+        var retired = false
+
+        init(_ source: HomeProjectChoice, target: HomeRepositoryTarget, model: DashboardModel, workspace: BNWorkspace?) {
+            self.model = model
+            appGeneration = model.appGeneration
+            self.source = source
+            visit = model.overviewVisit
+            workspaceCreated = workspace?.createdMs
+            self.target = target
+            login = target.login
+        }
+    }
     /// Card A1703. "Log in" of "Add a project": the login whose terminal the owner uses, and the sheet to show again,
     /// on its list, once the login works (CONTRACTS-17.md 4.2 rule 3).
     private var waitingLogin: WaitingLogin?
 
     private struct WaitingLogin {
         var hostID: String
-        var loginID: String
+        var login: BNGitLogin
         var organizationID: String
         var model: AddProjectModel
+        var home: HomeAddition?
+        var sheet: Int
     }
 
     private var bar: WorkspaceBarView?
     private var moveBarView: MoveBarView?
     private var panel: WorkPanelView?
+    private var warningPreference: UsageWarning?
     private var groupByOwner = false
     private var savingGroups: Set<String> = []
     @Published private(set) var creatingFromHome: AgentsProject.ID?
@@ -379,6 +432,13 @@ public final class WorkController: ObservableObject {
         shell.setBar(bar, height: WorkspaceBarView.height)
     }
 
+    func usageWarning(in defaults: UserDefaults) -> UsageWarning {
+        if let warningPreference, warningPreference.defaults === defaults { return warningPreference }
+        let warning = UsageWarning(defaults: defaults) { [weak self] in self?.panel?.refreshUsageWarning() }
+        warningPreference = warning
+        return warning
+    }
+
     private func renderPanel() {
         guard isListOpen else {
             panel = nil
@@ -415,15 +475,29 @@ public final class WorkController: ObservableObject {
                     self.send(action)
                 }
             }
+            view.sidebar.projectIsCurrent = { [weak self, weak view] id, filtering in
+                guard let self, let view, self.panel === view,
+                      view.sidebar.hostID == self.currentHostID else { return false }
+                // Needs you shares the local filter even when the workspace list isn't open.
+                if !filtering {
+                    guard self.isListOpen, !view.sidebar.isHiddenOrHasHiddenAncestor,
+                          view.sidebar.selectedWorkspaceID == self.selectedWorkspaceID else { return false }
+                }
+                guard let host = view.sidebar.hostID else { return id == nil }
+                let matches = self.hosts().filter { $0.chip.id == host }
+                let link = self.isConnected(host) ? self.connection(host).map(ObjectIdentifier.init) : nil
+                guard matches.count == 1, let state = matches.first?.work,
+                      link == view.sidebar.workspaceConnection else { return false }
+                guard let id else { return true }
+                let projects = state.projects.filter { $0.projectID == id }
+                guard projects.count == 1, let project = projects.first, state.chief.home?.projectID != id,
+                      let shown = view.sidebar.projectRecords[id] else { return false }
+                let owners = state.organizations.filter { $0.organizationID == project.organizationID }
+                return shown == SidebarProjectRecord(project, owners: owners)
+            }
             view.sidebar.onManageProjects = { [weak self, weak view] in
-                guard let self, let view, self.panel === view, self.isListOpen,
-                      view.sidebar.hostID == self.currentHostID, view.window != nil else { return }
-                let matches = self.hosts().filter { $0.chip.id == view.sidebar.hostID }
-                guard matches.count <= 1 else { return }
+                guard let self, let view, view.window != nil else { return }
                 if let id = view.sidebar.projectID {
-                    guard let host = matches.first else { return }
-                    let projects = host.work.projects.filter { $0.projectID == id }
-                    guard projects.count == 1, projects.first?.chief == false else { return }
                     self.send(.projectSettings(projectID: id))
                 } else {
                     self.openSettings(.projects)
@@ -463,7 +537,13 @@ public final class WorkController: ObservableObject {
         let uniqueHost = chips.count(where: { $0.id == view.sidebar.hostID }) == 1
         view.showPins(uniqueHost && state.supportsWorkspacePins ? state : nil)
         let records = uniqueHost ? state.projects : []
-        view.sidebar.projectFaces = Dictionary(grouping: records, by: \.projectID).compactMapValues {
+        let projects = Dictionary(grouping: records, by: \.projectID)
+        let owners = Dictionary(grouping: state.organizations, by: \.organizationID)
+        view.sidebar.projectRecords = projects.compactMapValues {
+            guard $0.count == 1, let project = $0.first else { return nil }
+            return SidebarProjectRecord(project, owners: owners[project.organizationID] ?? [])
+        }
+        view.sidebar.projectFaces = projects.compactMapValues {
             $0.count == 1 ? ProjectFace.of($0.first) : nil
         }
         view.sidebar.workspaceConnection = currentHostID.flatMap { isConnected($0) ? connection($0).map(ObjectIdentifier.init) : nil }
@@ -487,6 +567,7 @@ public final class WorkController: ObservableObject {
         let hostID = currentHostID ?? ""
         view.showArchived(archivedRows(hostID)) { [weak self] action in self?.archivedAction(action, hostID) }
         shell.setPanel(view, width: WorkMetric.panelWidth)
+        view.refreshUsageWarning()
     }
 
     private func renderSheet() {
@@ -522,6 +603,12 @@ public final class WorkController: ObservableObject {
                 beginRepos(&model)
             }
             sheet = .addProject(model)
+            if !load, let home = homeAddition, !checkAddition(home) {
+                model.repos = []
+                model.selectedRepo = nil
+                model.error = "The Mac, project or login changed. Open Add repository again."
+                sheet = .addProject(model)
+            }
         }
         // A login that the owner made in its terminal works now: the sheet comes back on its list. Not inside this draw.
         if waitingLogin != nil {
@@ -539,9 +626,19 @@ public final class WorkController: ObservableObject {
             } else {
                 let view = AddProjectSheet(model: model)
                 view.now = { [weak self] in self?.now() ?? Date() }
-                view.onAction = { [weak self] action in self?.send(action) }
                 // Card A1703: in the dialogs' look, at its own size, in the middle.
                 present(view, size: AddProjectSheet.size, dialog: true)
+            }
+            // A change of machine can reuse the same views with a new sheet number.
+            if let overlay, let view = overlay.content as? AddProjectSheet {
+                let number = sheetNumber
+                let send: @MainActor (AddProjectAction) -> Void = { [weak self, weak overlay] action in
+                    guard let self, let overlay, number == self.sheetNumber, self.overlay === overlay,
+                          !overlay.isHiddenOrHasHiddenAncestor, !PageCover.isCovered(overlay) else { return }
+                    self.send(action)
+                }
+                view.onAction = { send($0) }
+                overlay.onCancel = { send(.cancel) }
             }
         case .discard:
             if !(overlay?.content is DiscardSheet) {
@@ -572,6 +669,9 @@ public final class WorkController: ObservableObject {
 
     /// A chip at the top of the list: the list and the rail show this host.
     public func selectHost(_ hostID: String) {
+        if let home = waitingLogin?.home ?? homeAddition, let pinned = home.terminalHost, pinned != hostID {
+            home.retired = true
+        }
         pickedHostID = hostID
         // Card A3001: Chief's place is of one host; the list of another one leaves it.
         if chiefWorkspace?.hostID != hostID { replaceChief() }
@@ -764,6 +864,16 @@ public final class WorkController: ObservableObject {
                                     workspace: selectedWorkspaceID, workspaceCreated: selected?.createdMs, visit: sidebar.workspaceVisit)
     }
 
+    /// A refresh may choose the first working login exactly once, for the same displayed owner.
+    private func firstWorkingLogin(_ before: HomeRepositoryTarget, _ after: HomeRepositoryTarget, form: AddProjectModel) -> Bool {
+        guard before.login == nil, let login = after.login else { return false }
+        return before.machine == after.machine && before.generation == after.generation && before.epoch == after.epoch &&
+            before.organization == after.organization && !form.loginPicked && form.machineID == after.machine.record.id &&
+            form.organizationID == (after.organization?.organizationID ?? "") &&
+            form.loginID.utf8.elementsEqual(login.gitLoginID.utf8) &&
+            form.logins.filter { $0.gitLoginID == form.loginID } == [login]
+    }
+
     private func addSidebarProject(in sidebar: SidebarView) {
         let owner = shell.window?.windowController as? DockWindowController
         guard sheet == nil, !chatSheetIsOpen(), owner?.root.hasSheet != true, shell.window?.attachedSheet == nil,
@@ -778,16 +888,10 @@ public final class WorkController: ObservableObject {
         let current: @MainActor () -> Bool = { [weak self, weak sidebar] in
             guard let self, let sidebar, let next = self.sidebarAddition(in: sidebar) else { return false }
             if next == shown { return true }
-            // Only a form that opened signed out can acquire a login from a refresh.
-            let before = shown.addition, after = next.addition
-            guard before.login == nil, let login = after.login,
-                  before.machine == after.machine, before.generation == after.generation, before.epoch == after.epoch,
-                  before.organization == after.organization, shown.project == next.project, shown.visit == next.visit,
+            guard shown.project == next.project, shown.visit == next.visit,
                   shown.selectedHost == next.selectedHost, shown.workspace == next.workspace, shown.workspaceCreated == next.workspaceCreated,
-                  case .addProject(let form) = self.sheet, !form.loginPicked, form.machineID == after.machine.record.id,
-                  form.organizationID == (after.organization?.organizationID ?? ""),
-                  form.loginID.utf8.elementsEqual(login.gitLoginID.utf8),
-                  form.logins.filter({ $0.gitLoginID == form.loginID }) == [login] else { return false }
+                  case .addProject(let form) = self.sheet, self.firstWorkingLogin(shown.addition, next.addition, form: form)
+            else { return false }
             shown = next
             return true
         }
@@ -873,9 +977,19 @@ public final class WorkController: ObservableObject {
         }
     }
 
+    /// Reserve the same Home action as blank creation until the whole first message has settled.
+    func startHomeMessage(_ id: AgentsProject.ID, run: @escaping @MainActor () async -> Void) -> Task<Void, Never>? {
+        guard creatingFromHome == nil, creatingHomeOrganization == nil else { return nil }
+        creatingFromHome = id
+        return Task {
+            defer { self.creatingFromHome = nil }
+            await run()
+        }
+    }
+
     /// The host can publish a new row before its reply. Only IDs known before the request are ineligible.
-    private func requestWorkspace(_ command: BNCreateWorkspace, on link: Connection, generation: Int,
-                                  machine: String, project: String) async -> Result<BNWorkspace, CommandFailure> {
+    func requestWorkspace(_ command: BNCreateWorkspace, on link: Connection, generation: Int,
+                          machine: String, project: String) async -> Result<BNWorkspace, CommandFailure> {
         let known = Set(hosts().flatMap { $0.work.workspaces.map(\.workspaceID) })
         let unknown = "Creation in \(project) was not confirmed. Check the workspace list before trying again."
         let result: BNCommandResult
@@ -908,7 +1022,8 @@ public final class WorkController: ObservableObject {
               !HomeProjectSummary.unavailable(host: hostID, machines: source.machines()) else { return nil }
         if checkingSheet {
             guard case .addProject = sheet, sheetHostID == hostID, let overlay,
-                  overlay.superview === owner.root, !overlay.isHidden, overlay.content is AddProjectSheet else { return nil }
+                  overlay.superview === owner.root, !overlay.isHidden, overlay.content is AddProjectSheet,
+                  homeAddition == nil || !PageCover.isCovered(overlay) else { return nil }
         } else if owner.root.hasSheet || sheet != nil { return nil }
         return link
     }
@@ -1042,13 +1157,95 @@ public final class WorkController: ObservableObject {
         guard creatingFromHome == nil, let addition = choice.addition,
               addition.machine.connection === connection(id.hostID),
               homeProject(choice.project, in: model) == choice else { return }
-        openAddProject(onHost: id.hostID, target: addition, mode: .clone) { [weak self, weak model] in
-            guard let self, self.isConnected(id.hostID), self.connection(id.hostID) === addition.machine.connection else { return false }
-            let matches = self.hosts().filter { $0.chip.id == id.hostID }
-            guard matches.count == 1, let host = matches.first,
-                  host.work.projects.filter({ $0.projectID == id.projectID }) == [choice.repository] else { return false }
-            return HomeRepositoryTarget(choice.repository, on: host, in: model?.registeredApp()) == addition
+        let home = HomeAddition(choice, target: addition, model: model, workspace: selected?.workspace)
+        let current: @MainActor () -> Bool = { [weak self] in
+            guard let self, let model = home.model else { return false }
+            if self.sheet == nil { return self.homeProject(choice.project, in: model) == choice }
+            return self.checkAddition(home)
         }
+        openAddProject(onHost: id.hostID, target: addition, mode: .clone, home: home, current: current)
+    }
+
+    private func pinAddition(_ home: HomeAddition) {
+        homeAddition = home
+        firstRepositoryScope = { [weak self] in self?.checkAddition(home) == true }
+    }
+
+    private func additionTarget(_ form: AddProjectModel, home: HomeAddition) -> HomeRepositoryTarget? {
+        let id = form.machineID
+        let matches = hosts().filter { $0.chip.id == id }
+        guard let model = home.model, model.appGeneration == home.appGeneration,
+              let app = model.registeredApp(), app.work === self, !home.retired,
+              matches.count == 1, let host = matches.first, isConnected(id),
+              let next = HomeRepositoryTarget(organizationID: form.organizationID, on: host, in: app),
+              next.machine.connection === connection(id) else { return nil }
+        let source = home.source
+        if source.project.id.hostID == id {
+            guard host.work.projects.filter({ $0.projectID == source.repository.projectID }) == [source.repository] else { return nil }
+        }
+        // A terminal deliberately replaces Home and clears the workspace selection.
+        if let pinned = home.terminalHost {
+            guard pickedHostID == pinned, currentHostID == pinned, selectedWorkspaceID == nil,
+                  let owner = model.owner, owner.work === self, !owner.chief.isOn, !owner.palette.isOpen,
+                  owner.window?.attachedSheet == nil, !chatSheetIsOpen() else { return nil }
+            if sheet == nil {
+                guard !owner.root.hasSheet, home.resumedOverlay == nil else { return nil }
+            } else {
+                guard home.visit == model.overviewVisit, let overlay, overlay === home.resumedOverlay,
+                      overlay.superview === owner.root, !overlay.isHiddenOrHasHiddenAncestor,
+                      overlay.content is AddProjectSheet, !PageCover.isCovered(overlay) else { return nil }
+            }
+        } else {
+            guard homeConnection(sheetHostID, in: model, checkingSheet: true) != nil, home.visit == model.overviewVisit,
+                  model.forward == source.visit, model.owner?.home.isOn == source.inHome,
+                  currentHostID == source.host, panel?.sidebar.projectID == source.filter,
+                  selectedHostID == source.selectedHost, selectedWorkspaceID == source.selectedWorkspace,
+                  selected?.workspace.createdMs == home.workspaceCreated else { return nil }
+        }
+        return next
+    }
+
+    private func checkAddition(_ home: HomeAddition) -> Bool {
+        guard homeAddition === home, case .addProject(let form) = sheet, form.machineID == sheetHostID else { return false }
+        let current = matchesAddition(form, home: home)
+        if !current { home.retired = true }
+        return current
+    }
+
+    private func matchesAddition(_ form: AddProjectModel, home: HomeAddition) -> Bool {
+        guard let next = additionTarget(form, home: home) else { return false }
+        let old = home.target
+        guard old.machine == next.machine, old.generation == next.generation, old.epoch == next.epoch else { return false }
+        if old.organization != next.organization {
+            guard let assignment = home.assignment, assignment == next.organization else { return false }
+            home.target = next
+            home.assignment = nil
+        }
+        if !form.loginPicked && home.terminalHost == nil && old.login != next.login {
+            guard firstWorkingLogin(old, next, form: form) else { return false }
+            home.target = next
+            home.login = next.login
+        }
+        if form.loginID.isEmpty { return home.login == nil }
+        guard let login = home.login, login.gitLoginID.utf8.elementsEqual(form.loginID.utf8),
+              let state = work(of: form.machineID) else { return false }
+        return state.gitLogins.filter { $0.gitLoginID == form.loginID } == [login]
+    }
+
+    /// A deliberate edit replaces the target only after the old scope has passed its checks.
+    private func bindAddition(_ form: AddProjectModel) -> Bool {
+        guard let home = homeAddition else { return true }
+        let logins = form.logins.filter { $0.gitLoginID == form.loginID }
+        guard let target = additionTarget(form, home: home),
+              form.organizations.filter({ $0.organizationID == form.organizationID }) == [target.organization].compactMap({ $0 }),
+              form.loginID.isEmpty || (logins.count == 1 && logins.first?.state == .loggedIn &&
+                  work(of: form.machineID)?.gitLogins.filter({ $0.gitLoginID == form.loginID }) == logins)
+        else { return false }
+        if target.machine != home.target.machine { home.connectionGeneration = nil }
+        home.target = target
+        home.login = form.loginID.isEmpty ? nil : logins.first
+        home.assignment = nil
+        return true
     }
 
     /// The confirmation belongs to one connection. A lost reply must never submit a new creation.
@@ -1149,7 +1346,7 @@ public final class WorkController: ObservableObject {
     // MARK: - Add a project
 
     private func openAddProject(onHost hostID: String, target: HomeRepositoryTarget? = nil, mode: AddProjectMode = .open,
-                                sample: SidebarView? = nil, current: (@MainActor () -> Bool)? = nil) {
+                                sample: SidebarView? = nil, home: HomeAddition? = nil, current: (@MainActor () -> Bool)? = nil) {
         let state = work(of: hostID) ?? WorkState()
         var model = AddProjectModel()
         model.organizations = state.organizations
@@ -1169,6 +1366,7 @@ public final class WorkController: ObservableObject {
         model.loginID = AddProjectModel.chosenLogin(organizationID: model.organizationID, organizations: model.organizations, logins: model.logins)
         open(.addProject(model), onHost: hostID)
         guard sample == nil else { return }
+        if let home { pinAddition(home) }
         // An empty token is the home folder of the host user.
         listFolder("", initial: current)
         // The repositories load at once, so "Clone from GitHub" shows them with no wait.
@@ -1183,10 +1381,19 @@ public final class WorkController: ObservableObject {
                 return
             }
             guard initialRead(scope, sheet: sheetNumber) else { return }
-            if case .confirm(let request) = action, adding.request != request { return }
+            if homeAddition != nil && (adding.busy || adding.loggingIn) { return }
+            if homeAddition != nil, case .confirm(.open) = action, adding.picker.loading { return }
+            if case .confirm(let request) = action, adding.request != request {
+                guard case .clone = request, let failed = adding.clone, failed.ended,
+                      failed.failure != nil, failed.request == request, !adding.loggingIn else { return }
+                // Try again keeps the failed steps visible. Revalidate the form underneath them.
+                var reviewed = adding
+                reviewed.clone = nil
+                guard reviewed.request == request else { return }
+            }
             if case .setOrganization(let id) = action, id != adding.organizationID {
                 guard adding.organizations.count(where: { $0.organizationID == id }) == 1 else { return }
-                firstRepositoryScope = nil
+                if homeAddition == nil { firstRepositoryScope = nil }
             }
         }
         switch action {
@@ -1198,32 +1405,29 @@ public final class WorkController: ObservableObject {
             }
             if case .addProject(let model) = sheet, mode == .clone, model.repos.isEmpty, !model.reposLoading { loadRepos() }
         case .setOrganization(let id):
-            var load = false
-            changeAdd {
-                $0.organizationID = id
-                if $0.clone?.ended == true { $0.clone = nil }
-                // The organization's own login, unless the owner picked one.
-                guard !$0.loginPicked else { return }
-                let chosen = AddProjectModel.chosenLogin(organizationID: id, organizations: $0.organizations, logins: $0.logins)
-                if chosen != $0.loginID {
-                    $0.loginID = chosen
-                    $0.repos = []
-                    $0.selectedRepo = nil
-                    load = true
-                }
+            var updated = adding
+            updated.organizationID = id
+            if updated.clone?.ended == true { updated.clone = nil }
+            if !updated.loginPicked {
+                updated.loginID = AddProjectModel.chosenLogin(organizationID: id, organizations: updated.organizations, logins: updated.logins)
             }
+            let load = adding.loginID != updated.loginID
+            if load { updated.repos = []; updated.selectedRepo = nil }
+            guard bindAddition(updated) else { return }
+            changeAdd { $0 = updated }
             if load { loadRepos() }
         case .listFolder(let token):
             listFolder(token)
         case .selectFolder(let token):
             changeAdd { $0.picker.selectedToken = token }
         case .setLogin(let id):
-            changeAdd {
-                $0.loginID = id
-                $0.loginPicked = true
-                $0.repos = []
-                $0.selectedRepo = nil
-            }
+            var updated = adding
+            updated.loginID = id
+            updated.loginPicked = true
+            updated.repos = []
+            updated.selectedRepo = nil
+            guard bindAddition(updated) else { return }
+            changeAdd { $0 = updated }
             loadRepos()
         case .setRepoOwner(let owner):
             changeAdd {
@@ -1276,9 +1480,6 @@ public final class WorkController: ObservableObject {
         guard case .addProject(var model) = sheet, hostID != sheetHostID, !model.busy, model.clone?.isRunning != true, model.added == nil,
             model.machines.contains(where: { $0.id == hostID }), let state = work(of: hostID)
         else { return }
-        firstRepositoryScope = nil
-        sheetHostID = hostID
-        sheetNumber += 1
         model.machineID = hostID
         model.machines = machineChoices(keeping: hostID)
         model.organizations = state.organizations
@@ -1296,6 +1497,10 @@ public final class WorkController: ObservableObject {
         model.picker = FolderPickerState()
         model.clone = nil
         model.error = nil
+        guard bindAddition(model) else { return }
+        if homeAddition == nil { firstRepositoryScope = nil }
+        sheetHostID = hostID
+        sheetNumber += 1
         sheet = .addProject(model)
         changed()
         listFolder("")
@@ -1317,6 +1522,8 @@ public final class WorkController: ObservableObject {
     private func listFolder(_ token: String, initial: (@MainActor () -> Bool)? = nil) {
         let number = sheetNumber
         let hostID = sheetHostID
+        let folderID = UUID()
+        homeAddition?.currentFolder = folderID
         let initial = initial ?? firstRepositoryScope
         changeAdd {
             $0.picker.loading = true
@@ -1326,8 +1533,9 @@ public final class WorkController: ObservableObject {
             guard self.initialRead(initial, sheet: number) else { return }
             var list = BNListFolder()
             list.folderToken = token
-            let result = await self.run(.listFolder(list), onHost: hostID)
+            let result = await self.runAddition(.listFolder(list), onHost: hostID, sheet: number, folder: folderID)
             self.changeAdd(sheet: number) { model in
+                guard self.homeAddition == nil || self.homeAddition?.currentFolder == folderID else { return }
                 switch result {
                 case .success(.folder(var folder)):
                     guard initial?() != false else {
@@ -1367,6 +1575,8 @@ public final class WorkController: ObservableObject {
         let number = sheetNumber
         let hostID = sheetHostID
         let scope = initial ?? firstRepositoryScope
+        let listID = UUID()
+        homeAddition?.currentList = listID
         var list = BNListRepos()
         list.gitLoginID = model.loginID
         list.owner = model.repoOwner
@@ -1378,10 +1588,11 @@ public final class WorkController: ObservableObject {
                 guard case .addProject(let adding) = self.sheet, adding.loginID == list.gitLoginID,
                       adding.repoOwner == list.owner, !adding.loginPicked else { return }
             }
-            let result = await self.run(.listRepos(list), onHost: hostID)
+            let result = await self.runAddition(.listRepos(list), onHost: hostID, sheet: number, list: listID)
             self.changeAdd(sheet: number) { model in
                 // The owner picked another login or owner in between.
                 guard model.loginID == list.gitLoginID, model.repoOwner == list.owner,
+                      self.homeAddition == nil || self.homeAddition?.currentList == listID,
                       initial == nil || !model.loginPicked else { return }
                 model.reposLoading = false
                 switch result {
@@ -1398,6 +1609,42 @@ public final class WorkController: ObservableObject {
                     model.reposError = "\(self.name(of: hostID)) did not list the repositories: \(failure.message)"
                 }
             }
+        }
+    }
+
+    private func runAddition(
+        _ command: BNCommand.OneOf_Body, onHost hostID: String, sheet number: Int,
+        id: String = BastionID.make(), list: UUID? = nil, folder: UUID? = nil
+    ) async -> Result<BNCommandResult.OneOf_Result, CommandFailure> {
+        guard let home = homeAddition else {
+            return await runWithID(command, onHost: hostID, id: id).result
+        }
+        let machine = home.target.machine
+        let stale = CommandFailure(message: "The Mac, project or login changed. Check the current state and open Add repository again.")
+        @MainActor func current() -> Bool {
+            number == sheetNumber && hostID == machine.record.id && (list == nil || list == home.currentList)
+                && (folder == nil || folder == home.currentFolder) && checkAddition(home)
+        }
+        guard current() else { return .failure(stale) }
+        let generation = await machine.connection.chatActionGeneration
+        guard current() else { return .failure(stale) }
+        guard let generation, home.connectionGeneration == nil || home.connectionGeneration == generation else {
+            home.retired = true
+            return .failure(stale)
+        }
+        home.connectionGeneration = generation
+        do {
+            let result = try await machine.connection.runRepositoryCommand(
+                command, id: id, generation: generation, expectedHostID: machine.welcome)
+            guard current() else { return .failure(stale) }
+            switch result.result {
+            case .error(let error)?: return .failure(CommandFailure(message: error.message))
+            case let answer?: return .success(answer)
+            case nil: return .failure(CommandFailure(message: "The Mac sent no result. Check its current state."))
+            }
+        } catch {
+            if current() { home.retired = true }
+            return .failure(CommandFailure(message: "The result was not confirmed. Check the Mac before trying again. \(error)"))
         }
     }
 
@@ -1439,7 +1686,13 @@ public final class WorkController: ObservableObject {
         }
         Task {
             guard self.initialRead(scope, sheet: number) else { return }
-            let (_, result) = await self.runWithID(body, onHost: hostID, id: commandID)
+            let result = await self.runAddition(body, onHost: hostID, sheet: number, id: commandID)
+            if number == self.sheetNumber, self.homeAddition?.retired == true {
+                self.closeSheet()
+                if case .failure(let failure) = result { self.notice(failure.message) }
+                else { self.notice("The project change could not be confirmed. Check the project list before trying again.") }
+                return
+            }
             switch result {
             case .success(.project(let project)):
                 guard number == self.sheetNumber else { return }
@@ -1532,10 +1785,11 @@ public final class WorkController: ObservableObject {
         Task {
             guard self.initialRead(scope, sheet: number) else { return }
             let failure: String
-            switch await self.run(.createGitLogin(create), onHost: hostID) {
+            switch await self.runAddition(.createGitLogin(create), onHost: hostID, sheet: number) {
             case .success(.gitLogin(let login)):
                 guard number == self.sheetNumber, case .addProject(var model) = self.sheet else { return }
                 model.loggingIn = false
+                guard self.initialRead(scope, sheet: number) else { return }
                 self.waitForLogin(login, model: model, onHost: hostID)
                 return
             case .success:
@@ -1562,10 +1816,25 @@ public final class WorkController: ObservableObject {
     /// The sheet steps aside and the login's terminal comes in front, as "New login" of the Account page shows it
     /// (card A949): among the terminals of no workspace.
     private func waitForLogin(_ login: BNGitLogin, model: AddProjectModel, onHost hostID: String) {
+        let home = homeAddition
+        if let home {
+            guard checkAddition(home), !login.gitLoginID.isEmpty, !login.terminalID.isEmpty,
+                  let state = work(of: hostID),
+                  state.gitLogins.filter({ $0.gitLoginID == login.gitLoginID }).allSatisfy({ $0 == login }),
+                  state.gitLogins.count(where: { $0.gitLoginID == login.gitLoginID }) <= 1 else {
+                closeSheet()
+                notice("The GitHub login changed. Open Add repository again.")
+                return
+            }
+            home.terminalHost = hostID
+            pickedHostID = hostID
+            selectedHostID = nil
+        }
         firstRepositoryScope = nil
-        waitingLogin = WaitingLogin(hostID: hostID, loginID: login.gitLoginID, organizationID: model.organizationID, model: model)
         sheet = nil
         sheetNumber += 1
+        waitingLogin = WaitingLogin(hostID: hostID, login: login, organizationID: model.organizationID,
+                                    model: model, home: home, sheet: sheetNumber)
         selectedWorkspaceID = nil
         isListOpen = false
         showTerminal(login.terminalID)
@@ -1576,10 +1845,71 @@ public final class WorkController: ObservableObject {
     /// back on "Clone from GitHub" with its repositories loading. With another sheet open, only the organization
     /// changes: that sheet chooses the login by itself.
     private func finishLogin() {
-        guard let waiting = waitingLogin, let state = work(of: waiting.hostID),
-            let login = state.gitLogins.first(where: { $0.gitLoginID == waiting.loginID }), login.state == .loggedIn
-        else { return }
+        guard let waiting = waitingLogin else { return }
+        if let home = waiting.home {
+            guard waiting.sheet == sheetNumber, !chatSheetIsOpen(), selectedWorkspaceID == nil,
+                  let next = additionTarget(waiting.model, home: home), next.machine == home.target.machine,
+                  next.epoch == home.target.epoch, next.generation == home.target.generation,
+                  next.organization == home.target.organization else {
+                waitingLogin = nil
+                notice("The project or Mac changed during login. Open Add repository again.")
+                return
+            }
+        }
+        guard let state = work(of: waiting.hostID) else { return }
+        let matches = state.gitLogins.filter { $0.gitLoginID == waiting.login.gitLoginID }
+        guard matches.count <= 1, matches.allSatisfy({ $0.name == waiting.login.name &&
+            ($0.terminalID.isEmpty || $0.terminalID == waiting.login.terminalID) }) else {
+            waitingLogin = nil
+            notice("The GitHub login changed. Open Add repository again.")
+            return
+        }
+        guard let login = matches.first, login.state == .loggedIn else { return }
         waitingLogin = nil
+        var model = waiting.model
+        model.mode = .clone
+        model.logins = state.gitLogins
+        model.loginID = login.gitLoginID
+        model.loginPicked = false
+        model.repos = []
+        model.selectedRepo = nil
+        model.error = nil
+        if let home = waiting.home {
+            home.login = login
+            guard matchesAddition(model, home: home) else {
+                notice("The destination changed during login. Open Add repository again.")
+                return
+            }
+            var assignment = home.target.organization
+            assignment?.gitLoginID = login.gitLoginID
+            model.loggingIn = assignment != home.target.organization
+            open(.addProject(model), onHost: waiting.hostID)
+            home.resumedOverlay = overlay
+            if let dashboard = home.model { home.visit = dashboard.overviewVisit }
+            pinAddition(home)
+            guard model.loggingIn, let assignment else {
+                loadRepos()
+                return
+            }
+            home.assignment = assignment
+            let number = sheetNumber
+            Task {
+                guard number == self.sheetNumber, self.homeAddition === home else { return }
+                let update = BNUpdateOrganization.with { $0.organization = assignment }
+                let result = await self.runAddition(.updateOrganization(update), onHost: waiting.hostID, sheet: number)
+                guard number == self.sheetNumber, self.homeAddition === home else { return }
+                guard case .success(.organization(let confirmed)) = result, confirmed == assignment,
+                      self.checkAddition(home) else {
+                    self.closeSheet()
+                    if case .failure(let problem) = result { self.notice(problem.message) }
+                    else { self.notice("Login assignment was not confirmed. Check the organization before trying again.") }
+                    return
+                }
+                self.changeAdd { $0.loggingIn = false }
+                self.loadRepos()
+            }
+            return
+        }
         if var organization = state.organizations.first(where: { $0.organizationID == waiting.organizationID }),
             organization.gitLoginID != login.gitLoginID
         {
@@ -1594,13 +1924,6 @@ public final class WorkController: ObservableObject {
             }
         }
         guard sheet == nil, !chatSheetIsOpen() else { return }
-        var model = waiting.model
-        model.mode = .clone
-        model.loginID = login.gitLoginID
-        model.loginPicked = false
-        model.repos = []
-        model.selectedRepo = nil
-        model.error = nil
         open(.addProject(model), onHost: waiting.hostID)
         loadRepos()
     }
@@ -2234,6 +2557,7 @@ public final class WorkController: ObservableObject {
 final class WorkPanelView: FlippedView {
     let list = WorkspaceListView(sections: [], selectedWorkspaceID: nil)
     let sidebar = SidebarView()
+    let usageNote = shellLabel("", font: Theme.Font.ui(Theme.List.footerNameSize), color: Theme.Color.soft)
     var pinSource: WorkState?
     /// The layout the panel draws now.
     private(set) var layoutShown = AppearanceSettings.current.layout
@@ -2280,6 +2604,9 @@ final class WorkPanelView: FlippedView {
         footer.isHidden = true
         addSubview(footer)
         addSubview(sidebar)
+        usageNote.isHidden = true
+        usageNote.identifier = NSUserInterfaceItemIdentifier("work.usageWarning")
+        addSubview(usageNote)
         showLayout()
         NotificationCenter.default.addObserver(self, selector: #selector(layoutChanged(_:)), name: AppearanceSettings.layoutDidChange, object: nil)
     }
@@ -2305,6 +2632,7 @@ final class WorkPanelView: FlippedView {
         let notion = layoutShown == .notion
         sidebar.isHidden = !notion
         sidebar.needsLayout = true
+        refreshUsageWarning()
         needsLayout = true
     }
 
@@ -2392,6 +2720,8 @@ final class WorkPanelView: FlippedView {
         makeChips()
         footer.applyColors()
         sidebar.applyColors()
+        usageNote.textColor = Theme.Color.soft
+        usageNote.font = Theme.Font.ui(Theme.List.footerNameSize)
         needsLayout = true
     }
 
@@ -2411,6 +2741,11 @@ final class WorkPanelView: FlippedView {
                 x += chipWidth + Theme.List.machineGap
             }
             top = Theme.List.machineTop + Theme.List.machineHeight
+        }
+        if !usageNote.isHidden {
+            let left = inset + Theme.List.rowPaddingX
+            usageNote.frame = NSRect(x: left, y: top, width: max(0, width - 2 * left), height: fittedSize(usageNote).height)
+            top = usageNote.frame.maxY
         }
         chipLine.isHidden = true
         edgeLine.frame = NSRect(x: bounds.width - 1, y: 0, width: 1, height: bounds.height)

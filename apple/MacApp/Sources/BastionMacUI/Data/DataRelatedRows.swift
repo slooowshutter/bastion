@@ -75,6 +75,7 @@ extension DataModel {
 
 struct DataRelatedRows: View {
     @ObservedObject var model: DataModel
+    var inspectorIsCurrent: (@MainActor () -> Bool)?
 
     private func identifier(_ name: String) -> String {
         name.wholeMatch(of: /[a-z_][a-z0-9_]*/) == nil ? Connection.quotedDataName(name) : name
@@ -82,7 +83,7 @@ struct DataRelatedRows: View {
 
     var body: some View {
         if let selection = model.keySelection {
-            if model.currentStructure == nil {
+            if model.currentStructure == nil, inspectorIsCurrent == nil {
                 Button {
                     model.loadForeignKeys(selection)
                 } label: {
@@ -95,33 +96,45 @@ struct DataRelatedRows: View {
                 .padding(.horizontal, 12).frame(maxWidth: .infinity, minHeight: DataLook.row, alignment: .leading)
             } else {
                 let keys = model.outgoingKeys(from: selection)
-                if !keys.isEmpty {
+                if !keys.isEmpty, inspectorIsCurrent != nil {
+                    VStack(alignment: .leading, spacing: 12) {
+                        links(keys, from: selection)
+                    }
+                } else if !keys.isEmpty {
                     ScrollView(.horizontal, showsIndicators: false) {
                         HStack(spacing: 12) {
-                            ForEach(keys.indices, id: \.self) { i in
-                                let key = keys[i]
-                                let title = "Follow \(identifier(key.toNamespace)).\(identifier(key.toName))"
-                                let from = key.fromColumns.map { identifier($0) }.joined(separator: ", ")
-                                let to = key.toColumns.map { identifier($0) }.joined(separator: ", ")
-                                Button {
-                                    model.followForeignKey(key, from: selection)
-                                } label: {
-                                    HStack(spacing: 6) {
-                                        Image(systemName: "arrow.up.right")
-                                        Text(verbatim: title)
-                                        Text(verbatim: "\(from) → \(to)")
-                                            .foregroundStyle(DataLook.mute)
-                                    }
-                                }
-                                .accessibilityLabel(Text(verbatim: "\(title), \(from) to \(to)"))
-                                .accessibilityIdentifier("data.related.open")
-                            }
+                            links(keys, from: selection)
                         }
                         .padding(.horizontal, 12)
                     }
                     .frame(height: DataLook.row)
                 }
             }
+        }
+    }
+
+    private func links(_ keys: [BNDataForeignKey], from selection: DataKeySelection) -> some View {
+        let inspector = inspectorIsCurrent != nil
+        let layout = inspector ? AnyLayout(VStackLayout(alignment: .leading, spacing: 2)) : AnyLayout(HStackLayout(spacing: 6))
+        return ForEach(keys.indices, id: \.self) { i in
+            let key = keys[i]
+            let title = "\(inspector ? "Open in" : "Follow") \(identifier(key.toNamespace)).\(identifier(key.toName))"
+            let from = key.fromColumns.map { identifier($0) }.joined(separator: ", ")
+            let to = key.toColumns.map { identifier($0) }.joined(separator: ", ")
+            Button {
+                if let inspectorIsCurrent, !inspectorIsCurrent() { return }
+                model.followForeignKey(key, from: selection)
+            } label: {
+                HStack(spacing: 6) {
+                    Image(systemName: "arrow.up.right")
+                    layout {
+                        Text(verbatim: title)
+                        Text(verbatim: "\(from) → \(to)").foregroundStyle(DataLook.mute)
+                    }
+                }
+            }
+            .accessibilityLabel(Text(verbatim: "\(title), \(from) to \(to)"))
+            .accessibilityIdentifier(inspector ? "data.cell.related.open" : "data.related.open")
         }
     }
 }

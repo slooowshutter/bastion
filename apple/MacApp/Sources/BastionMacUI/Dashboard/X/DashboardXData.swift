@@ -10,7 +10,7 @@ import BastionKit
 // posts. A sync can run for two minutes: a visit while one runs asks nothing
 // more. A folder chosen reads the lists of that folder. Older posts are read
 // a page at a time when the end of the list comes in sight, all of them
-// while a search runs. Each post is read from its JSON once (`XPostContent`).
+// while a search runs. A row is parsed from the JSON of its own list reply.
 // Card A1804 (CONTRACTS-18.md 11): the owner marks a post read or not, and
 // files it in a category of his own. A mark shows at once, then goes to the
 // post's host (`mark_x_post`); its answer replaces the post, the host's
@@ -27,6 +27,8 @@ struct DashboardXRow: Equatable, Identifiable {
     let content: XPostContent
     /// Older pages can remain in the list after reconnecting to a machine.
     var loadedConnection: ObjectIdentifier?
+    var loadedSession: DashboardXSourceChoice.Session?
+    var loadedUser: Data?
     /// When it came: as the host saved it, made no later than the post above it by `DashboardX.rows`.
     var savedMs: Int64
 
@@ -101,6 +103,9 @@ struct DashboardXHost: Equatable {
     /// Where the next page of older posts starts: the `seq` of the last post of the last page X gave, read as a post
     /// or not.
     var cursor: Int64?
+    /// IDs seen on this read, including invalid envelopes. Retained rows from
+    /// the prior visit can overlap a gap page without being duplicates.
+    var seen: Set<String> = []
 }
 
 /// The sync of one host in the last Refresh.
@@ -165,14 +170,12 @@ final class DashboardX: ObservableObject {
     private(set) var names: [String: String] = [:]
     /// The number of each host's last read of its list from the top, and of the last Refresh: an answer of an older
     /// one is dropped, and so is a page of older posts asked before it.
-    private var hostReads: [String: Int] = [:]
+    private(set) var hostReads: [String: Int] = [:]
     private(set) var syncRead = 0
     /// While a search runs, every older page is read.
     var readsAll = false {
         didSet { if readsAll && !oldValue { readOlder() } }
     }
-    /// Each post read from its JSON once, by host and ID: a post never changes (CONTRACTS-18.md 4.1).
-    private var contents: [DashboardRowKey: XPostContent] = [:]
     /// Card A1804. In-flight marks of a post, tracked per mark kind so overlapping marks never overwrite a newer mark
     /// or roll back to an unconfirmed optimistic value.
     private struct MarkFlight {
@@ -283,12 +286,13 @@ final class DashboardX: ObservableObject {
         let sync = syncRead
         let filter = filter
         let connection = commands.connectionID(hostID)
+        let session = DashboardXSourceChoice.Session(hostID, in: dashboard)
         commands.send(hostID, .listXPosts(Self.request(filter))) { [weak self] answer in
             guard let self, number == self.hostReads[hostID] else { return }
             self.listing.remove(hostID)
             switch answer {
             case .success(.xPosts(let page)):
-                self.take(page, on: hostID, filter: filter, connection: connection)
+                self.take(page, on: hostID, filter: filter, connection: connection, session: session)
                 self.errors[hostID] = nil
                 if thenSync, sync == self.syncRead, page.account.signedIn { self.sync(hostID, commands) }
                 if self.readsAll { self.readOlder() }
@@ -315,13 +319,16 @@ final class DashboardX: ObservableObject {
     /// The first page of a host's list: it takes the place of the newest posts; the older pages read before stay under
     /// it (their JSON never changes, 4.1, and one of them may be in front), unless the filter changed; of those, the
     /// ones a mark took out of the filter go (card A1804).
-    private func take(_ page: BNXPosts, on hostID: String, filter: DashboardXFilter, connection: ObjectIdentifier?) {
+    private func take(
+        _ page: BNXPosts, on hostID: String, filter: DashboardXFilter,
+        connection: ObjectIdentifier?, session: DashboardXSourceChoice.Session?
+    ) {
         let last = page.posts.last?.seq
         var host = DashboardXHost(
-            rows: rows(page.posts, on: hostID, connection: connection), folders: page.folders, categories: page.categories, unread: Int(page.unread),
-            more: page.more && last != nil, account: page.account, filter: filter, cursor: last)
+            rows: rows(page, on: hostID, connection: connection, session: session), folders: page.folders, categories: page.categories, unread: Int(page.unread),
+            more: page.more && last != nil, account: page.account, filter: filter, cursor: last, seen: Set(page.posts.map(\.postID)))
         if let before = hosts[hostID], before.filter == filter, host.more, let last {
-            let kept = before.rows.filter { $0.post.seq < last && filter.keeps($0.post) }
+            let kept = before.rows.filter { $0.post.seq < last && filter.keeps($0.post) && !host.seen.contains($0.id.id) }
             if !kept.isEmpty {
                 host.rows += kept
                 // Keep the new cursor when the fresh page has no overlap with the saved pages.
@@ -362,14 +369,19 @@ final class DashboardX: ObservableObject {
             hosts[hostID]?.olderError = nil
             let number = hostReads[hostID] ?? 0
             let connection = commands.connectionID(hostID)
+            let session = DashboardXSourceChoice.Session(hostID, in: dashboard)
             commands.send(hostID, .listXPosts(Self.request(host.filter, beforeSeq: cursor))) { [weak self] answer in
                 guard let self, number == self.hostReads[hostID], self.hosts[hostID] != nil else { return }
                 self.hosts[hostID]?.readingOlder = false
                 switch answer {
                 case .success(.xPosts(let page)):
-                    var known = Set(self.hosts[hostID]?.rows.map(\.id.id) ?? [])
+                    let ids = Set(page.posts.map(\.postID))
+                    let duplicates = self.hosts[hostID]?.seen.intersection(ids) ?? []
                     let fillingGap = self.hosts[hostID]?.rows.last.map { $0.post.seq < cursor } ?? false
-                    self.hosts[hostID]?.rows += self.rows(page.posts.filter { known.insert($0.postID).inserted }, on: hostID, connection: connection)
+                    let rows = self.rows(page, on: hostID, connection: connection, session: session)
+                    self.hosts[hostID]?.seen.formUnion(ids)
+                    self.hosts[hostID]?.rows.removeAll { ids.contains($0.id.id) }
+                    self.hosts[hostID]?.rows += rows.filter { !duplicates.contains($0.id.id) }
                     if fillingGap { self.hosts[hostID]?.rows.sort { $0.post.seq > $1.post.seq } }
                     // The next page starts under the last post X gave, read or not: a page of posts that do not
                     // read is never asked again.
@@ -390,14 +402,22 @@ final class DashboardX: ObservableObject {
         }
     }
 
-    /// The posts of a page as rows, each read from its JSON once; a JSON that is not a post is left out.
-    private func rows(_ posts: [BNXPost], on hostID: String, connection: ObjectIdentifier?) -> [DashboardXRow] {
-        posts.compactMap { post in
+    /// The ID used to mark or build a post must identify the JSON we show.
+    /// A new list can arrive on a replacement connection with the same record ID.
+    private func rows(
+        _ page: BNXPosts, on hostID: String, connection: ObjectIdentifier?, session: DashboardXSourceChoice.Session?
+    ) -> [DashboardXRow] {
+        let grouped = Dictionary(grouping: page.posts, by: \.postID)
+        let account = page.account
+        let user = account.signedIn && account.clientIDSet && account.problem.isEmpty ? Data(account.userID.utf8) : nil
+        return page.posts.compactMap { post in
+            guard grouped[post.postID]?.count == 1, let content = XPostContent(json: post.json),
+                  content.id.utf8.elementsEqual(post.postID.utf8) else { return nil }
             let key = DashboardRowKey(hostID: hostID, id: post.postID)
-            guard let content = contents[key] ?? XPostContent(json: post.json) else { return nil }
-            contents[key] = content
             var row = DashboardXRow(id: key, post: post, content: content)
             row.loadedConnection = connection
+            row.loadedSession = session
+            row.loadedUser = user
             return row
         }
     }
@@ -631,6 +651,11 @@ final class DashboardX: ObservableObject {
             switch answer {
             case .success(.xPosts(let page)):
                 if let post = page.posts.first(where: { $0.postID == key.id }) {
+                    guard post.postID.utf8.elementsEqual(key.id.utf8), post.json.utf8.elementsEqual(current.json.utf8),
+                          page.posts.count(where: { $0.postID == key.id }) == 1 else {
+                        self.undo(isRead: isRead, of: key, flight: &flight, isLatest: isLatest, because: DashboardCommandFailure.unexpected.text)
+                        break
+                    }
                     if isRead {
                         flight.confirmedReadMs = flight.readInFlight > 0 ? post.readMs : nil
                     } else {
@@ -691,12 +716,17 @@ final class DashboardX: ObservableObject {
         return names.first { $0.caseInsensitiveCompare(name) == .orderedSame } ?? name
     }
 
-    /// The post `key` changed in its list, its JSON read once still (`contents`).
+    /// Updating a mark must preserve the original page's connection and login.
     private func change(_ key: DashboardRowKey, _ edit: (inout BNXPost) -> Void) {
         guard let index = hosts[key.hostID]?.rows.firstIndex(where: { $0.id == key }), let row = hosts[key.hostID]?.rows[index] else { return }
         var post = row.post
         edit(&post)
-        hosts[key.hostID]?.rows[index] = DashboardXRow(id: key, post: post, content: row.content)
+        guard post.json.utf8.elementsEqual(row.post.json.utf8), post.postID.utf8.elementsEqual(key.id.utf8) else { return }
+        var updated = DashboardXRow(id: key, post: post, content: row.content)
+        updated.loadedConnection = row.loadedConnection
+        updated.loadedSession = row.loadedSession
+        updated.loadedUser = row.loadedUser
+        hosts[key.hostID]?.rows[index] = updated
     }
 
     /// A mark that did not take: if it is still the latest of its kind, its field goes back to the last host-confirmed

@@ -14,13 +14,15 @@ final class RedisBrowserModel: ObservableObject {
     private let current: @MainActor () -> Bool
     private var generation: Int?
     private var closed = false
-    private enum Read { case sources, first, more, metadata, key, entries, stream, server }
+    private enum Read { case sources, first, more, metadata, key, entries, stream, server, slowLog }
     private var reading: Read?
     private var pending: Task<Void, Never>?
 
     @Published private(set) var revision = UUID()
     @Published private(set) var pattern = ""
     private(set) var kind = ""
+    private(set) var separator = RedisKeySeparator()
+    private(set) var groupingID = UUID()
     private(set) var discovered = false
     private(set) var sources: [BNRedisSource] = []
     private(set) var cut = false
@@ -28,6 +30,12 @@ final class RedisBrowserModel: ObservableObject {
     private(set) var showingServer = false
     private(set) var serverFacts: BNRedisServerFacts?
     private(set) var serverReadAt: Date?
+    enum SlowLog {
+        case reading
+        case failed(String)
+        case snapshot(BNRedisSlowLog, Date, expanded: UInt64?)
+    }
+    private(set) var slowLog: SlowLog?
     private(set) var keys: [Data] = []
     private(set) var firstSeen: [Data: Date] = [:]
     private(set) var missingKeys = Set<Data>()
@@ -39,6 +47,7 @@ final class RedisBrowserModel: ObservableObject {
     private var bytes = 0
     private var cursors = Set<UInt64>()
     private var cursor: UInt64?
+    private var noNewKeys = false
     private var halted: String?
     private(set) var databaseSize: UInt64?
     private(set) var detail: BNRedisKey?
@@ -72,6 +81,7 @@ final class RedisBrowserModel: ObservableObject {
     var busy: Bool { reading != nil }
     var canRun: Bool { !closed && !showingServer && !busy && selected != nil && errorForFilter == nil }
     var canNext: Bool { canRun && halted == nil && (cursor ?? 0) != 0 }
+    var oversizedCount: Int { keys.count { $0.count > Limits.dataCellMaxBytes } }
     var measureCount: Int {
         // Resolving the current window here can re-enter SwiftUI layout.
         // measure(revision:) verifies the active visit again before starting any read.
@@ -104,6 +114,7 @@ final class RedisBrowserModel: ObservableObject {
         switch reading {
         case .sources: return "Finding Redis sources…"
         case .server: return "Reading server figures…"
+        case .slowLog: return "Reading slow log timings…"
         case .first: return "Reading the first batch…"
         case .more: return "Reading the next batch…"
         case .metadata: return "Measuring loaded keys…"
@@ -116,10 +127,19 @@ final class RedisBrowserModel: ObservableObject {
         guard selected != nil else {
             return sources.isEmpty ? "No Redis sources found." : "Choose a Redis source."
         }
-        guard cursor != nil else { return "No keys read yet." }
-        let count = keys.count == 1 ? "1 unique key" : "\(keys.count.formatted()) unique keys"
-        let size = databaseSize.map { " · About \($0.formatted()) in the database" } ?? ""
-        let status = halted ?? (cursor == 0 ? "Scan complete." : "More batches available.")
+        guard let cursor else { return halted ?? "No keys read yet." }
+        let filtered = !kind.isEmpty || match != "*"
+        let count: String
+        if keys.isEmpty && cursor == 0 {
+            count = filtered ? "No matching keys" : "No keys returned"
+        } else if filtered {
+            count = keys.count == 1 ? "1 unique match" : "\(keys.count.formatted()) unique matches"
+        } else {
+            count = keys.count == 1 ? "1 unique key" : "\(keys.count.formatted()) unique keys"
+        }
+        let size = databaseSize.map { " · Database estimate \($0.formatted())" } ?? ""
+        let more = noNewKeys ? "No new keys in this batch. More batches available." : "More batches available."
+        let status = halted ?? (cursor == 0 ? "Scan complete." : more)
         return count + size + " · " + status + (measurementHalt.map { " " + $0 } ?? "")
     }
 
@@ -165,8 +185,10 @@ final class RedisBrowserModel: ObservableObject {
         showingServer = false
         serverFacts = nil
         serverReadAt = nil
+        slowLog = nil
         clearDetail()
         cursor = nil
+        noNewKeys = false
         cursors.removeAll()
         firstSeen.removeAll()
         missingKeys.removeAll()
@@ -184,6 +206,8 @@ final class RedisBrowserModel: ObservableObject {
 
     private func clearSources() {
         clearScan()
+        separator = RedisKeySeparator()
+        groupingID = UUID()
         selected = nil
         kind = ""
         pattern = ""
@@ -222,11 +246,29 @@ final class RedisBrowserModel: ObservableObject {
     func select(_ id: String, revision: UUID) {
         guard accepts(revision), discovered, selected?.sourceID != id else { return }
         clearScan()
+        separator = RedisKeySeparator()
+        groupingID = UUID()
         kind = ""
         pattern = ""
         let choices = sources.filter { $0.sourceID.utf8.elementsEqual(id.utf8) }
         selected = choices.count == 1 ? choices.first : nil
         if selected == nil, !id.isEmpty { error = "Choose a source from the current list." }
+        self.revision = UUID()
+    }
+
+    func setSeparator(_ value: String, revision: UUID) {
+        guard accepts(revision), selected != nil, !showingServer else { return }
+        let next = RedisKeySeparator(value)
+        guard next != separator else { return }
+        // Keep the walk and completed measurements. A pending read may belong
+        // to a folder or key that no longer exists in the new grouping.
+        if busy {
+            cancelRead()
+            error = "Stopped waiting. The server may finish the read."
+        }
+        if detail != nil { clearDetail() }
+        separator = next
+        groupingID = UUID()
         self.revision = UUID()
     }
 
@@ -306,6 +348,7 @@ final class RedisBrowserModel: ObservableObject {
         let received = Date()
         for key in fresh { firstSeen[key] = received }
         keys.append(contentsOf: fresh)
+        noNewKeys = fresh.isEmpty
         bytes = total
         cursors.insert(start)
         cursor = batch.nextCursor
@@ -316,30 +359,50 @@ final class RedisBrowserModel: ObservableObject {
         prepareMeasurement()
     }
 
-    // The target and each repeated key contribute independently to the
-    // wire size. Prepare the next selection once, without contacting Redis.
     private func prepareMeasurement() {
-        measureRequest = nil
-        guard measurementHalt == nil, let selected else { return }
-        var request = BNReadRedisMetadata.with { $0.target = target(selected) }
         do {
-            var remaining = Limits.dataResultBytes - (try request.serializedData().count)
-            for key in keys where measurements[key] == nil && canOpen(key) {
-                let size = try BNReadRedisMetadata.with { $0.keys = [key] }.serializedData().count
-                guard size <= remaining else { break }
-                request.keys.append(key)
-                remaining -= size
-                if request.keys.count == Limits.dataPageRows { break }
-            }
-            if !request.keys.isEmpty { measureRequest = request }
+            measureRequest = try measurementBatch(prefix: Data())
         } catch {
+            measureRequest = nil
             measurementHalt = "Couldn’t prepare this selection for measurement. Start a new scan."
         }
     }
 
+    // Each repeated key contributes independently to the wire size. A folder
+    // narrows the walk before applying the budget, regardless of grid sort.
+    private func measurementBatch(prefix: Data) throws -> BNReadRedisMetadata? {
+        guard measurementHalt == nil, let selected else { return nil }
+        var request = BNReadRedisMetadata.with { $0.target = target(selected) }
+        var remaining = Limits.dataResultBytes - (try request.serializedData().count)
+        for key in keys where key.starts(with: prefix) && measurements[key] == nil && canOpen(key) {
+            let size = try BNReadRedisMetadata.with { $0.keys = [key] }.serializedData().count
+            guard size <= remaining else { break }
+            request.keys.append(key)
+            remaining -= size
+            if request.keys.count == Limits.dataPageRows { break }
+        }
+        return request.keys.isEmpty ? nil : request
+    }
+
     func measure(revision: UUID) {
         guard accepts(revision), measureCount > 0, let request = measureRequest else { return }
-        start(.metadata) { connection, generation, host in
+        measure(request)
+    }
+
+    func measureFolder(prefix: Data, revision: UUID, inScope: @escaping @MainActor () -> Bool) {
+        guard accepts(revision), measureCount > 0, separator.isFolder(prefix), inScope() else { return }
+        do {
+            if let request = try measurementBatch(prefix: prefix) {
+                measure(request, inScope: inScope)
+            }
+        } catch {
+            self.error = "Couldn’t prepare this folder for measurement. Start a new scan."
+            self.revision = UUID()
+        }
+    }
+
+    private func measure(_ request: BNReadRedisMetadata, inScope: @escaping @MainActor () -> Bool = { true }) {
+        start(.metadata, inScope: inScope) { connection, generation, host in
             let reply = try await connection.readRedisMetadata(request, generation: generation, expectedHostID: host)
             // Count the repeated row framing too. Individual sizes let a newer
             // key read release its old row without serializing the walk again.
@@ -369,6 +432,7 @@ final class RedisBrowserModel: ObservableObject {
     func readServer(revision: UUID) {
         guard accepts(revision), !busy, detail == nil, let selected else { return }
         showingServer = true
+        slowLog = nil
         serverFacts = nil
         serverReadAt = nil
         let request = target(selected)
@@ -386,8 +450,73 @@ final class RedisBrowserModel: ObservableObject {
         showingServer = false
         serverFacts = nil
         serverReadAt = nil
+        slowLog = nil
         error = errorForFilter
         self.revision = UUID()
+    }
+
+    func readSlowLog(revision: UUID) {
+        guard accepts(revision), showingServer, !busy, let selected else { return }
+        let request = target(selected)
+        slowLog = .reading
+        start(.slowLog) { connection, generation, host in
+            try await connection.readRedisSlowLog(request, generation: generation, expectedHostID: host)
+        } receive: { model, report in
+            model.slowLog = .snapshot(report, Date(), expanded: nil)
+        }
+    }
+
+    func toggleSlowEntry(_ id: UInt64, revision: UUID) async {
+        guard await acceptsServerAction(revision), let selected,
+              case .snapshot(let report, let date, let expanded) = slowLog,
+              report.target == target(selected), report.entries.contains(where: { $0.id == id }) else { return }
+        slowLog = .snapshot(report, date, expanded: expanded == id ? nil : id)
+        self.revision = UUID()
+    }
+
+    func closeSlowLog(revision: UUID) {
+        guard slowLog != nil, accepts(revision), showingServer else { return }
+        cancelRead()
+        slowLog = nil
+        self.revision = UUID()
+    }
+
+    var serverSources: [BNRedisSource] {
+        guard showingServer, slowLog == nil, !busy, error == nil, let selected, let facts = serverFacts,
+              serverReadAt != nil, facts.target == target(selected) else { return [] }
+        let reported = Set(facts.databases.map(\.database))
+        let matches = sources.filter {
+            reported.contains(UInt64($0.database)) && $0.host.utf8.elementsEqual(selected.host.utf8)
+                && $0.port == selected.port && $0.tls == selected.tls
+        }
+        // Different files can have canonically equivalent names. Never offer
+        // two indistinguishable origins as an implicit credential choice.
+        let origins = Dictionary(grouping: matches) { [$0.source.path, $0.source.key] }
+        return matches.filter {
+            $0.sourceID != selected.sourceID && origins[[$0.source.path, $0.source.key]]?.count == 1
+        }
+    }
+
+    func selectServerSource(_ source: BNRedisSource, revision: UUID) async {
+        // Refresh and discovery each replace the revision, even for identical facts.
+        guard await acceptsServerAction(revision), serverSources.contains(where: {
+            $0 == source && $0.source.path.utf8.elementsEqual(source.source.path.utf8)
+        }) else { return }
+        select(source.sourceID, revision: revision)
+    }
+
+    private func acceptsServerAction(_ revision: UUID) async -> Bool {
+        guard accepts(revision), showingServer, !busy, let generation else { return false }
+        let ready = await connection.chatActionGeneration
+        guard accepts(revision), showingServer, !Task.isCancelled else { return false }
+        guard ready == generation else { retire(); return false }
+        return true
+    }
+
+    func returnToMeasurements(for source: BNRedisSource, revision: UUID) async -> Bool {
+        guard await acceptsServerAction(revision), slowLog == nil, selected == source, !measurements.isEmpty else { return false }
+        closeServer(revision: revision)
+        return true
     }
 
     func open(_ key: Data, revision: UUID) {
@@ -423,6 +552,12 @@ final class RedisBrowserModel: ObservableObject {
 
     func stop(revision: UUID) {
         guard accepts(revision), busy else { return }
+        if reading == .slowLog {
+            cancelRead()
+            slowLog = .failed("Stopped waiting. The server may finish the read.")
+            self.revision = UUID()
+            return
+        }
         if reading == .server || reading == .metadata {
             cancelRead()
         } else if reading == .entries || reading == .stream {
@@ -711,11 +846,13 @@ final class RedisBrowserModel: ObservableObject {
 
     private func start<Value: Sendable>(
         _ operation: Read,
+        inScope: @escaping @MainActor () -> Bool = { true },
         read: @escaping @Sendable (Connection, Int, String) async throws -> Value,
         receive: @escaping @MainActor (RedisBrowserModel, Value) -> Void
     ) {
         let attempt = UUID()
-        error = nil
+        // Closing the slow log restores the previous INFO snapshot or its own refusal.
+        if operation != .slowLog { error = nil }
         reading = operation
         revision = attempt
         pending = Task { [weak self, connection, expectedHostID] in
@@ -726,12 +863,14 @@ final class RedisBrowserModel: ObservableObject {
                 return
             }
             self?.generation = ready
+            guard inScope() else { self?.stop(revision: attempt); return }
             if operation == .stream, self?.checkStreamTime() != true { return }
             do {
                 let value = try await read(connection, ready, expectedHostID)
                 let stillReady = await connection.chatActionGeneration
                 guard let self, accepts(attempt), !Task.isCancelled else { return }
                 guard stillReady == ready else { retire(); return }
+                guard inScope() else { stop(revision: attempt); return }
                 if operation == .stream, !checkStreamTime() { return }
                 pending = nil
                 reading = nil
@@ -741,6 +880,7 @@ final class RedisBrowserModel: ObservableObject {
                 let stillReady = await connection.chatActionGeneration
                 guard let self, accepts(attempt), !Task.isCancelled else { return }
                 guard stillReady == ready else { retire(); return }
+                guard inScope() else { stop(revision: attempt); return }
                 if operation == .stream, !checkStreamTime() { return }
                 pending = nil
                 if operation == .metadata, let code = (error as? CommandError)?.code,
@@ -752,6 +892,15 @@ final class RedisBrowserModel: ObservableObject {
                     } else {
                         self.error = "Couldn’t measure these keys. Try again."
                     }
+                    revision = UUID()
+                    return
+                }
+                if operation == .slowLog, let code = (error as? CommandError)?.code,
+                   code == .toolFailed || code == .limitExceeded {
+                    reading = nil
+                    slowLog = .failed(code == .toolFailed
+                        ? "Couldn’t read the slow log. Check the server’s permissions."
+                        : "The slow log exceeded the data limit.")
                     revision = UUID()
                     return
                 }

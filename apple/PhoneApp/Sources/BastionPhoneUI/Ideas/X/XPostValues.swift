@@ -1,4 +1,5 @@
 import Foundation
+import CryptoKit
 import BastionKit
 
 // Card A1803 (CONTRACTS-18.md 7). What the Ideas tab draws of the posts
@@ -22,10 +23,15 @@ struct PhoneXPost: Identifiable, Equatable, Sendable {
 
     var id: String { content.id }
 
+    // A mark may refresh the metadata without replacing the text on screen.
+    // Never approve a different document under the same ID.
+    private(set) var document: SHA256.Digest?
+
     /// Nil when the JSON of the host does not read as a post.
     init?(_ post: BNXPost) {
         guard let content = XPostContent(json: post.json) else { return nil }
         self.content = content
+        document = SHA256.hash(data: Data(post.json.utf8))
         seq = post.seq
         savedMs = post.savedMs
         folderIDs = post.folderIds
@@ -56,6 +62,10 @@ struct PhoneXPost: Identifiable, Equatable, Sendable {
     /// beside it.
     func taking(_ post: BNXPost) -> PhoneXPost {
         var next = self
+        if !post.postID.utf8.elementsEqual(id.utf8) || post.savedMs != savedMs || post.seq != seq
+            || document != SHA256.hash(data: Data(post.json.utf8)) {
+            next.document = nil
+        }
         next.folderIDs = post.folderIds
         next.onHost = Self.stored(post)
         next.readMs = post.readMs
@@ -325,6 +335,24 @@ struct BuildItChoices: Equatable, Sendable {
     var rememberedProject = false
     var sourceProjects: [BNProject] = []
     var sourcePosts: [PhoneXPost] = []
+    var postList: UUID?
+
+    func bookmark(_ source: BuildItSource) -> BuildBookmark? {
+        guard case .post(let id, let name, let username, let verified, let line, _) = source,
+              let post = sourcePosts.first(where: { $0.id == id }),
+              post.content.authorName.utf8.elementsEqual(name.utf8),
+              post.content.username.utf8.elementsEqual(username.utf8), post.content.verified == verified,
+              (post.content.shown.split(whereSeparator: \.isNewline).first ?? "").utf8.elementsEqual(line.utf8)
+        else { return nil }
+        return bookmark(id: id)
+    }
+
+    func bookmark(id: String) -> BuildBookmark? {
+        guard let postList, !id.isEmpty, sourcePosts.count(where: { $0.id == id }) == 1,
+              let post = sourcePosts.first(where: { $0.id.utf8.elementsEqual(id.utf8) }),
+              let document = post.document else { return nil }
+        return BuildBookmark(list: postList, id: Data(id.utf8), document: document)
+    }
 
     static let none = BuildItChoices()
 
@@ -404,6 +432,13 @@ struct BuildItChoices: Equatable, Sendable {
     }
 }
 
+/// Local to the reviewed list. The request on the wire carries only the post ID.
+struct BuildBookmark: Equatable, Sendable {
+    let list: UUID
+    let id: Data
+    let document: SHA256.Digest
+}
+
 /// What Start sends (`start_build`), and what the sheet says after it.
 struct BuildRequest: Equatable, Sendable {
     var source: BuildSource
@@ -413,6 +448,7 @@ struct BuildRequest: Equatable, Sendable {
     var version: Int?
     var projectName: String?
     var destination: BuildReview.Destination?
+    var bookmark: BuildBookmark?
 }
 
 /// The state of an ask, as a row says it (5.4).

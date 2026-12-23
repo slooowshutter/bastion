@@ -26,10 +26,22 @@ public struct ComposerAttachment: Equatable, Sendable, Identifiable {
     public var isImage: Bool
     public var state: State
     private(set) var dataDisclosure: String?
+    private(set) var dataSymbol: String?
+    private(set) var dataMediaType: String?
+
+    var dataDescription: String? {
+        dataDisclosure.map { "Database · \(name). \($0)" }
+    }
 
     init(id: String, database file: DataAgentFile) {
         self.init(id: id, name: file.label, bytes: UInt64(file.text.utf8.count), isImage: false, state: .uploading(0))
         dataDisclosure = file.disclosure
+        dataMediaType = file.mediaType
+        dataSymbol = switch file.label {
+        case "Redis key": "key"
+        case "JSON shape": "curlybraces"
+        default: "tablecells"
+        }
     }
 
     public init(id: String, name: String, bytes: UInt64, isImage: Bool, state: State) {
@@ -210,6 +222,7 @@ public enum ComposerID {
     /// Card A39. The `representedObject` of "Try again" in that menu.
     public static let retryModels = "composer.retryModels"
     public static let attach = "composer.attach"
+    static let tools = "composer.tools"
     public static let dictate = "composer.dictate"
     /// Part 28. The dictation bar: ✕, the level of the mic, the time since
     /// the tap, ✓; after ✓ the spinner and "Transcribing…"; and the line
@@ -305,6 +318,8 @@ public enum ComposerID {
 ///    - The attach button (`ComposerID.attach`): round, `attachButton`
 ///      wide, the SF Symbol `paperclip` of `attachIcon` in `mute`. It sends
 ///      `.attach`.
+///    - When the active chat has a verified Tools destination, its button
+///      follows Attach with the same size and spacing.
 ///
 ///    From the right: the send button or the stop button; `controlGap`; the
 ///    dictation button (`ComposerID.dictate`: round, `micButton` wide, the
@@ -321,7 +336,7 @@ public enum ComposerID {
 ///    `modelPillMaxWidth` wide; a longer text is cut at its end with "…",
 ///    and the whole text is the tooltip of the pill. When the two sides of
 ///    the row still do not fit with `controlGap` between them, the controls
-///    go in this order: "Runs on <hostName>", the account, dictate,
+///    go in this order: "Runs on <hostName>", the account, Tools, dictate,
 ///    attach, the effort; then the model pill gets narrower, down to "…".
 ///    Send always stays, no other control is cut, and no two controls of
 ///    the row overlap.
@@ -532,6 +547,14 @@ public final class ComposerView: NSView {
         }
     }
 
+    // A button AppKit still tracks must not send or attach in the next chat.
+    func retireAttachmentControls() {
+        storedModel.attachments = []
+        builtRow = nil
+        buildChips()
+        buildControls()
+    }
+
     var slashChoices: (@MainActor (String) -> ComposerSlash.Target?)?
     var onSlash: (@MainActor (ComposerSlash, ComposerSlash.Target, String) -> Void)?
     private(set) var slashMenu: ComposerMenuView?
@@ -698,6 +721,9 @@ public final class ComposerView: NSView {
     private var effortPill: PickerPill?
     private var accountPill: PickerPill?
     private var attachButton: RoundButton?
+    private var toolsButton: RoundButton?
+    private var toolsTarget: ChatController.ComposerTools?
+    private var openTools: (@MainActor (ChatController.ComposerTools) -> Void)?
     private var dictateButton: RoundButton?
     private var hostLabel: NSTextField?
     private var sendOrStop: RoundButton?
@@ -1321,6 +1347,15 @@ public final class ComposerView: NSView {
         return row
     }
 
+    func setTools(_ target: ChatController.ComposerTools?, open: (@MainActor (ChatController.ComposerTools) -> Void)? = nil) {
+        guard toolsTarget != target else { return }
+        toolsTarget = target
+        openTools = target == nil ? nil : open
+        builtRow = nil
+        buildControls()
+        needsLayout = true
+    }
+
     private func buildControls() {
         buildRow()
         buildSendOrStop()
@@ -1353,12 +1388,14 @@ public final class ComposerView: NSView {
         builtRow = input
         // Send sits after attach: it is made again with the row.
         builtSend = nil
+        attachButton?.action = nil
         for view in controlViews { view.removeFromSuperview() }
         controlViews.removeAll()
         modelPill = nil
         effortPill = nil
         accountPill = nil
         attachButton = nil
+        toolsButton = nil
         dictateButton = nil
         hostLabel = nil
         dictateCancelButton = nil
@@ -1386,6 +1423,17 @@ public final class ComposerView: NSView {
         attachButton = attach
         addControl(attach)
 
+        if toolsTarget != nil {
+            let tools = makeRoundButton(
+                id: ComposerID.tools, symbol: "wrench.and.screwdriver", icon: Look.attachIcon, diameter: Look.attachButton,
+                color: Theme.Color.mute, background: nil, selector: #selector(toolsPressed(_:)))
+            tools.setAccessibilityLabel("Chat tools")
+            tools.toolTip = "Show tools for this chat"
+            tools.isEnabled = enabled
+            toolsButton = tools
+            addControl(tools)
+        }
+
         let dictate = makeRoundButton(
             id: ComposerID.dictate, symbol: "mic", icon: Look.micIcon, diameter: Look.micButton,
             color: Theme.Color.mute, background: nil, selector: #selector(dictatePressed))
@@ -1409,6 +1457,7 @@ public final class ComposerView: NSView {
         if let dictation = storedModel.dictation { input = .done(enabled: !dictation.isFinishing) }
         guard input != builtSend else { return }
         builtSend = input
+        sendOrStop?.action = nil
         sendOrStop?.removeFromSuperview()
         let button: RoundButton
         switch input {
@@ -1681,7 +1730,7 @@ public final class ComposerView: NSView {
     /// account, which the web does not have) and attach at the left; "Runs
     /// on", dictate and send at the right. When the box is too narrow for
     /// all of them, they go in this order, so no two ever overlap: "Runs
-    /// on" (the web cuts it first), the account, dictate, attach, the
+    /// on" (the web cuts it first), the account, Tools, dictate, attach, the
     /// effort; then the model gets narrower, down to "…". Send always stays.
     private func layoutControls(boxWidth: CGFloat) {
         if storedModel.dictation != nil { return layoutDictationBar(boxWidth: boxWidth) }
@@ -1692,6 +1741,7 @@ public final class ComposerView: NSView {
         var droppable: [(view: NSView, room: CGFloat)] = []
         if let label = hostLabel { droppable.append((label, hostWidth + Look.micLeft - gap)) }
         if let pill = accountPill { droppable.append((pill, pill.preferredWidth + gap)) }
+        if let button = toolsButton { droppable.append((button, Look.attachButton + gap)) }
         if let button = dictateButton { droppable.append((button, Look.micButton + gap)) }
         if let button = attachButton { droppable.append((button, Look.attachButton + gap)) }
         if let pill = effortPill { droppable.append((pill, pill.preferredWidth + gap)) }
@@ -1726,6 +1776,7 @@ public final class ComposerView: NSView {
         place(effortPill, width: effortPill?.preferredWidth ?? 0, height: Look.pillHeight)
         place(accountPill, width: accountPill?.preferredWidth ?? 0, height: Look.pillHeight)
         place(attachButton, width: Look.attachButton, height: Look.attachButton)
+        place(toolsButton, width: Look.attachButton, height: Look.attachButton)
 
         var right = boxWidth - Look.controlRowPaddingX
         if let button = sendOrStop {
@@ -1763,6 +1814,12 @@ public final class ComposerView: NSView {
 
     @objc private func attachPressed() {
         onAction?(.attach)
+    }
+
+    @objc private func toolsPressed(_ sender: NSButton) {
+        guard sender === toolsButton, sender.isEnabled, !sender.isHiddenOrHasHiddenAncestor,
+              !sender.visibleRect.isEmpty, let toolsTarget else { return }
+        openTools?(toolsTarget)
     }
 
     @objc private func dictatePressed() {
@@ -1848,7 +1905,8 @@ public final class ComposerView: NSView {
     }
 
     @objc private func removeAttachmentPressed(_ sender: NSButton) {
-        guard let id = sender.identifier?.rawValue, id.hasPrefix("composer.removeAttachment.") else { return }
+        guard sender.isDescendant(of: self), let id = sender.identifier?.rawValue,
+              id.hasPrefix("composer.removeAttachment.") else { return }
         onAction?(.removeAttachment(String(id.dropFirst("composer.removeAttachment.".count))))
     }
 
@@ -2750,9 +2808,8 @@ private final class ChipView: NSView {
         layer?.cornerRadius = Look.chipRadius
         identifier = NSUserInterfaceItemIdentifier(ComposerID.attachment(attachment.id))
 
-        let symbol = attachment.dataDisclosure == nil ? (attachment.isImage ? "photo" : "doc") : "cylinder"
-        if let disclosure = attachment.dataDisclosure {
-            let description = "Database · \(attachment.name). \(disclosure)"
+        let symbol = attachment.dataSymbol ?? (attachment.isImage ? "photo" : "doc")
+        if let description = attachment.dataDescription {
             toolTip = description
             setAccessibilityLabel(description)
             closeButton.setAccessibilityLabel("Remove \(attachment.name) from the message")

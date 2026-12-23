@@ -37,6 +37,7 @@ struct DockTabArt {
     /// mark of its chat's state.
     func width(of panel: DockPanel, front: Bool) -> CGFloat {
         if panel.isProjectTab { return DockMetrics.tabPadding * 2 + DockMetrics.plusGlyph }
+        if Quiet.on { return quietWidth(of: panel) }
         var width = DockMetrics.tabPadding * 2 + ceil(title(panel, lit: true).size().width)
         if panel.glyph != nil { width += DockMetrics.fileGlyph + DockMetrics.tabSpacing }
         if let aside = aside(panel) { width += DockMetrics.tabSpacing - DockMetrics.asideTuck + ceil(aside.size().width) }
@@ -51,8 +52,58 @@ struct DockTabArt {
         switch panel.mark {
         case nil, .idle?: nil
         case .working?: Theme.List.arc
-        case .needsYou?, .error?, .unread?: Theme.List.dot
+        case .needsYou?, .error?, .unread?: Quiet.on ? Quiet.dot : Theme.List.dot
         }
+    }
+
+    // MARK: The quiet design
+
+    /// A tab is never wider than this: a longer title dissolves at its end.
+    private static let quietMaxWidth: CGFloat = 220
+
+    /// The quiet design. The state's mark comes first, then the glyph, the title and its count. No room is
+    /// kept for the close button: it shows over the end of the title, under the pointer only.
+    private func quietWidth(of panel: DockPanel) -> CGFloat {
+        var width = DockMetrics.tabPadding * 2 + ceil(title(panel, lit: true).size().width)
+        if let side = markSide(panel) { width += side + DockMetrics.tabSpacing }
+        if panel.glyph != nil { width += DockMetrics.fileGlyph + DockMetrics.branchSpacing }
+        if let aside = aside(panel) { width += DockMetrics.branchSpacing + ceil(aside.size().width) }
+        return min(width, Self.quietMaxWidth)
+    }
+
+    private func drawQuiet(_ panel: DockPanel, in rect: CGRect, front: Bool, hover: Bool, close: Bool, closeHover: Bool, surface: NSColor, turning: Bool) {
+        let alpha: Double? = front ? QuietWash.selected : hover ? QuietWash.hover : nil
+        if let alpha { QuietPaint.wash(rect, alpha: alpha) }
+        let ground = alpha.map { QuietPaint.ground(surface, wash: $0) } ?? surface
+        var x = rect.minX + DockMetrics.tabPadding
+        if let mark = panel.mark, let box = markRect(of: panel, in: rect) {
+            if mark == .working {
+                if !turning { DockTabSpinner.drawStill(in: box, color: Quiet.run) }
+            } else if let color = Quiet.color(of: mark) {
+                QuietPaint.dot(color, in: box)
+            }
+            x = box.maxX + DockMetrics.tabSpacing
+        }
+        if let glyph = panel.glyph {
+            let box = CGRect(x: x, y: (rect.midY - DockMetrics.fileGlyph / 2).rounded(), width: DockMetrics.fileGlyph, height: DockMetrics.fileGlyph)
+            if let path = panel.filePath {
+                ReviewGlyph.file(path).draw(in: box, size: DockMetrics.fileGlyph, stroke: DockMetrics.fileGlyphStroke, color: tokens.soft.color())
+            } else {
+                glyph.draw(in: box, size: DockMetrics.fileGlyph, color: tokens.soft.color())
+            }
+            x = box.maxX + DockMetrics.branchSpacing
+        }
+        let button = closeRect(in: rect)
+        let end = close ? button.minX - 2 : rect.maxX - DockMetrics.tabPadding
+        let line = NSMutableAttributedString(attributedString: title(panel, lit: front || hover))
+        if let aside = aside(panel) {
+            line.append(NSAttributedString(string: " ", attributes: [.font: tokens.font(DockMetrics.asideFont), .kern: DockMetrics.branchSpacing - 3]))
+            line.append(aside)
+        }
+        QuietPaint.line(line, in: CGRect(x: x, y: rect.minY, width: max(0, end - x), height: rect.height), ground: ground)
+        guard close else { return }
+        if closeHover { QuietPaint.wash(button, alpha: QuietWash.pressed, radius: 5) }
+        DockGlyph.close.draw(in: button, size: DockMetrics.closeGlyph, color: (closeHover ? tokens.text : tokens.soft).color())
     }
 
     /// Card A925. Where the mark of a chat's state goes in the tab `rect`:
@@ -60,6 +111,7 @@ struct DockTabArt {
     /// tab's height. `nil`: the tab has no mark.
     func markRect(of panel: DockPanel, in rect: CGRect) -> CGRect? {
         guard let side = markSide(panel) else { return nil }
+        if Quiet.on { return CGRect(x: rect.minX + DockMetrics.tabPadding, y: rect.midY - side / 2, width: side, height: side) }
         var x = rect.minX + DockMetrics.tabPadding + ceil(title(panel, lit: true).size().width)
         if panel.glyph != nil { x += DockMetrics.fileGlyph + DockMetrics.tabSpacing }
         if let aside = aside(panel) { x += DockMetrics.tabSpacing - DockMetrics.asideTuck + ceil(aside.size().width) }
@@ -70,7 +122,6 @@ struct DockTabArt {
         let size = DockMetrics.closeButton
         return CGRect(x: tab.maxX - DockMetrics.tabPadding + DockMetrics.closeOverlap - size, y: (tab.midY - size / 2).rounded(), width: size, height: size)
     }
-
     /// `surface` is the color of the group's content, which a tab in front
     /// takes when its shape fills it so. `close` says if the close button
     /// shows, and `closeHover` if the pointer is on it. `turning`: the arc
@@ -81,6 +132,10 @@ struct DockTabArt {
         _ panel: DockPanel, in rect: CGRect, front: Bool, hover: Bool, close: Bool, closeHover: Bool, surface: NSColor, turning: Bool = false,
         groupInFront: Bool = true
     ) {
+        if Quiet.on, !panel.isProjectTab {
+            drawQuiet(panel, in: rect, front: front, hover: hover, close: close, closeHover: closeHover, surface: surface, turning: turning)
+            return
+        }
         let spec = tokens.spec
         let radius = tokens.corner(spec.tabRadius, height: rect.height)
         let shape = NSBezierPath(roundedRect: rect, xRadius: radius, yRadius: radius)
@@ -145,6 +200,7 @@ struct DockTabArt {
         }
         DockGlyph.close.draw(in: button, size: DockMetrics.closeGlyph, color: (closeHover ? tokens.text : tokens.soft).color())
     }
+
 
     /// Card A925. The web's `StateMark`: a dot of `Theme.List.dot`, apricot
     /// with its soft ring for a chat that needs the owner, red for an error,

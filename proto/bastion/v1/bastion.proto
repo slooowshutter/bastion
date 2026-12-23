@@ -328,6 +328,12 @@ message HostSnapshot {
   bool supports_workspace_pins = 31;
   // CONTRACTS-idea-deletion.md. The host checks a saved revision before deleting it.
   bool supports_idea_deletion = 32;
+  // CONTRACTS-current-chief.md. Accepts checked owner answers.
+  bool supports_checked_chief_answers = 33;
+  // CONTRACTS-agent-copy.md. Review a home-folder HTTP server on this connection.
+  bool supports_checked_server_copy = 34;
+  // CONTRACTS-vault-review.md. Validates the complete list on a named-key edit.
+  bool supports_reviewed_vault_edits = 35;
   // Part 30 (CONTRACTS-30.md 2.3): Chief's home once made, the held actions
   // and the drafts, the open items, the proposed and the running plans.
   ChiefHome chief = 26;
@@ -771,6 +777,22 @@ message Command {
     ReadHabitActivity read_habit_activity = 386;
     McpHeaderKeys mcp_header_keys = 387;
     ReadRecentTurns read_recent_turns = 388;
+    ReadProjectMerges read_project_merges = 389;
+    RunWorkspaceCommand run_workspace_command = 390;
+    ReadProjectPrompt read_project_prompt = 391;
+    SetProjectPrompt set_project_prompt = 392;
+    ReadClaudeNewChatMode read_claude_new_chat_mode = 393;
+    SetClaudeNewChatMode set_claude_new_chat_mode = 394;
+    CheckWorkspaceCommand check_workspace_command = 395;
+    // E4533. Only a recent confirmed answer can return to Open.
+    AnswerCurrentTest reopen_current_test = 396;
+    ReadChiefAnswers read_chief_answers = 397;
+    ReadResetWindow read_reset_window = 398;
+    SetResetWindow set_reset_window = 399;
+    AnswerCurrentChiefItem answer_current_chief_item = 400;
+    ReadWorkspaceActivity read_workspace_activity = 401;
+    CheckAgentServerCopy check_agent_server_copy = 402;
+    RedisTarget read_redis_slow_log = 403;
   }
 }
 
@@ -971,6 +993,14 @@ message CommandResult {
     McpHeaderList mcp_header_list = 240;
     PullMergeTarget pull_merge_target = 241;
     RecentTurns recent_turns = 242;
+    ProjectMerges project_merges = 243;
+    ProjectPrompt project_prompt = 244;
+    ClaudeNewChatMode claude_new_chat_mode = 245;
+    ChiefAnswers chief_answers = 246;
+    ResetWindow reset_window = 247;
+    WorkspaceActivity workspace_activity = 248;
+    AgentServerCopy agent_server_copy = 249;
+    RedisSlowLog redis_slow_log = 250;
   }
 }
 
@@ -1104,6 +1134,18 @@ message RedisStreamPage {
   ReadRedisStream request = 1;
   repeated RedisStreamGroup groups = 2;
   repeated RedisStreamEntry entries = 3;
+}
+
+// Timings only. Arguments and client details never leave the host.
+message RedisSlowEntry {
+  uint64 id = 1;
+  uint64 unix_seconds = 2;
+  uint64 duration_us = 3;
+}
+
+message RedisSlowLog {
+  RedisTarget target = 1;
+  repeated RedisSlowEntry entries = 2;
 }
 
 // A single owner-initiated read. No raw INFO text is returned.
@@ -1290,6 +1332,29 @@ message SetResetDefault {
   uint64 created_ms = 3;
   string expected_continue_at_reset = 4;
   string continue_at_reset = 5;
+}
+
+// E4592. Ordered, for a paired protocol 2 app.
+message ReadResetWindow {
+  string organization_id = 1;
+  string organization_name = 2;
+  uint64 created_ms = 3;
+  string expected_continue_at_reset = 4;
+}
+
+message ResetWindow {
+  ReadResetWindow target = 1;
+  // 5h, 24h or any.
+  string window = 2;
+  // The initially absent preference is any with an empty revision.
+  string revision = 3;
+}
+
+// A checked write returns Done. Read the same window again to confirm.
+message SetResetWindow {
+  ReadResetWindow target = 1;
+  string expected_revision = 2;
+  string window = 3;
 }
 
 // ------------------------------------------------------------ GitHub logins
@@ -1831,6 +1896,8 @@ message Chat {
   ChatTurnOutcome last_turn = 23;
   // Protocol 2. Present for failures that can be set aside or have been.
   optional bool failure_set_aside = 24;
+  // Protocol 2. Only present for a wait held by its organization's window.
+  optional bool reset_too_far = 25;
 }
 
 // The latest completed turn on this chat. No message or error text.
@@ -5163,6 +5230,26 @@ message ListAgentInventory {
   bool refresh = 5;
 }
 
+// CONTRACTS-agent-copy.md. An empty revision requests a review without a write.
+message CheckAgentServerCopy {
+  string agent = 1;
+  string account = 2;
+  string organization_id = 3;
+  string name = 4;
+  string url_host = 5;
+  string expected_revision = 6;
+  uint64 organization_created_ms = 7;
+  string status = 8;
+}
+
+message AgentServerCopy {
+  CheckAgentServerCopy target = 1;
+  string revision = 2;
+  string hub_name = 3;
+  // Empty in a review. Only a confirmed copy has a new server ID.
+  string server_id = 4;
+}
+
 message AgentServer {
   // As the agent names it.
   string name = 1;
@@ -5565,6 +5652,16 @@ message ReplaceVaultOriginal {
   SetVaultKey replacement = 2;
 }
 
+// Add, rename, replace or delete in the exact displayed order and resource.
+message ReviewedVaultEdit {
+  VaultPool expected = 1;
+  oneof action {
+    SetVaultKey save = 2;
+    string remove_id = 3;
+    string remove_inactive_id = 4;
+  }
+}
+
 message CheckedVaultOrder {
   VaultPool expected = 1;
   VaultKeyOrder order = 2;
@@ -5619,6 +5716,7 @@ message ChangeVaultPool {
     ConfigureVoiceProvider configure_provider = 12;
     CheckedVaultOrder checked_order = 13;
     ReplaceVaultOriginal replace_original = 14;
+    ReviewedVaultEdit reviewed_edit = 15;
   }
 }
 
@@ -6330,11 +6428,44 @@ message ChiefItem {
   string lane_id = 16;
 }
 
+// CONTRACTS-chief-answers.md. Private, bounded read without question text or notes.
+message ReadChiefAnswers {
+  uint64 from_ms = 1;
+  uint64 to_ms = 2;
+}
+
+enum ChiefReceiptOutcome {
+  CHIEF_RECEIPT_OUTCOME_UNSPECIFIED = 0;
+  CHIEF_RECEIPT_OUTCOME_QUESTION_ANSWERED = 1;
+  CHIEF_RECEIPT_OUTCOME_LOOKS_RIGHT = 2;
+  CHIEF_RECEIPT_OUTCOME_SOMETHING_WRONG = 3;
+  CHIEF_RECEIPT_OUTCOME_WORKS = 4;
+  CHIEF_RECEIPT_OUTCOME_DOES_NOT_WORK = 5;
+}
+
+message ChiefReceipt {
+  string item_id = 1;
+  uint64 answered_ms = 2;
+  ChiefReceiptOutcome outcome = 3;
+}
+
+message ChiefAnswers {
+  ReadChiefAnswers target = 1;
+  repeated ChiefReceipt receipts = 2;
+  bool cut = 3;
+}
+
 // App only. Answers `chief_item`.
 message AnswerChiefItem {
   string item_id = 1;
   string choice_id = 2;
   string note = 3;
+}
+
+// A revised report may keep its ID and creation time.
+message AnswerCurrentChiefItem {
+  AnswerChiefItem answer = 1;
+  ChiefItem expected_item = 2;
 }
 
 enum PlanState {
@@ -6738,6 +6869,38 @@ message BranchCommits {
   bool cut = 6;
 }
 
+// CONTRACTS-feed-activity.md. Recent observations for one running host.
+message ReadWorkspaceActivity {
+  ReadBranchCommits target = 1;
+  uint64 project_created_ms = 2;
+  string organization_id = 3;
+  bytes origin_sha256 = 4;
+}
+
+enum WorkspaceActivityKind {
+  WORKSPACE_ACTIVITY_KIND_UNSPECIFIED = 0;
+  WORKSPACE_ACTIVITY_KIND_STAGE_CHANGED = 1;
+  WORKSPACE_ACTIVITY_KIND_PUSHED = 2;
+  WORKSPACE_ACTIVITY_KIND_OPENED_REQUEST = 3;
+  WORKSPACE_ACTIVITY_KIND_CHECK_PASSED = 4;
+}
+
+message WorkspaceActivityEntry {
+  string event_id = 1;
+  uint64 at_ms = 2;
+  WorkspaceActivityKind kind = 3;
+  WorkspaceStage previous = 4;
+  WorkspaceStage current = 5;
+  uint32 request_number = 6;
+  string head = 7;
+}
+
+message WorkspaceActivity {
+  ReadWorkspaceActivity target = 1;
+  repeated WorkspaceActivityEntry entries = 2;
+  bool cut = 3;
+}
+
 // CONTRACTS-turn-preview.md. Explicit, read-only view of one recorded turn.
 message ReadTurnPreview {
   string workspace_id = 1;
@@ -6805,4 +6968,87 @@ message RecentTurns {
   ReadRecentTurns target = 1;
   uint64 first_seq = 2;
   repeated RecordedTurn turns = 3;
+}
+
+// CONTRACTS-project-merges.md. One explicit read, independent of watched branches.
+message ReadProjectMerges {
+  string project_id = 1;
+  uint64 project_created_ms = 2;
+  string organization_id = 3;
+  uint64 organization_created_ms = 4;
+  string git_login_id = 5;
+  string repo = 6;
+  uint64 from_ms = 7;
+}
+
+message ProjectMerge {
+  uint64 number = 1;
+  string merged_at = 2;
+}
+
+message ProjectMerges {
+  ReadProjectMerges target = 1;
+  repeated ProjectMerge merges = 2;
+  bool cut = 3;
+}
+
+// Protocol 2. A reviewed line in a fresh terminal of the selected workspace.
+// The command stays out of logs and stored command results.
+message RunWorkspaceCommand {
+  ReadBranchCommits target = 1;
+  uint64 project_created_ms = 2;
+  string organization_id = 3;
+  uint64 organization_created_ms = 4;
+  bytes origin_sha256 = 5;
+  uint32 port = 6;
+  string command = 7;
+  string git_login_id = 8;
+}
+
+// CONTRACTS-project-prompt.md. Private owner instructions at agent start.
+message ReadProjectPrompt {
+  string project_id = 1;
+  uint64 project_created_ms = 2;
+  string organization_id = 3;
+  uint64 organization_created_ms = 4;
+  bytes origin_sha256 = 5;
+}
+
+message ProjectPrompt {
+  ReadProjectPrompt target = 1;
+  string revision = 2;
+  string text = 3;
+}
+
+message SetProjectPrompt {
+  ReadProjectPrompt target = 1;
+  string expected_revision = 2;
+  string text = 3;
+}
+
+// CONTRACTS-new-chat-mode.md. Independent of switching at a limit.
+message ReadClaudeNewChatMode {
+  string organization_id = 1;
+  string organization_name = 2;
+  uint64 created_ms = 3;
+  repeated AgentAccount expected_accounts = 4;
+}
+
+message ClaudeNewChatMode {
+  ReadClaudeNewChatMode target = 1;
+  string mode = 2; // ordered or most-room
+  string revision = 3;
+}
+
+message SetClaudeNewChatMode {
+  ReadClaudeNewChatMode target = 1;
+  string expected_revision = 2;
+  string mode = 3;
+}
+
+// CONTRACTS-workspace-check.md. Require this exact reviewed branch revision.
+message CheckWorkspaceCommand {
+  RunWorkspaceCommand run = 1;
+  string head = 2;
+  string base = 3;
 }

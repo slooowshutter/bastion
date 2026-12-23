@@ -116,15 +116,60 @@ public final class DockView: NSView {
     /// The room of the groups: apart, they keep the gap from the window's
     /// edges too; flush, they meet the title bar on a line (as the web does).
     public var rootRect: CGRect {
-        tokens.flush
+        // The bars of the top groups are the window's top row: no line above them.
+        if Quiet.on { return bounds }
+        return tokens.flush
             ? CGRect(x: 0, y: DockMetrics.line, width: bounds.width, height: max(0, bounds.height - DockMetrics.line))
             : CGRect(x: tokens.gap, y: 0, width: max(0, bounds.width - tokens.gap * 2), height: max(0, bounds.height - tokens.gap))
+    }
+
+    // MARK: The quiet design
+    /// The room that the window keeps at the start of the bar of the group at its top left: its three
+    /// lights and the buttons beside them.
+    var topLead: CGFloat = 0
+    /// The room that the window keeps at the end of the bar of one group of the top row, for the state of
+    /// the workspace and the buttons of the window's right side.
+    var topTrail: (group: String, width: CGFloat)?
+    /// What the bar of the overview says: the workspace and its project.
+    var overviewTitle: (name: String, detail: String) = ("", "")
+    /// The overview of the workspace, which covers what the tools' group shows until the owner opens one
+    /// of its tabs. The window gives it; nil: the group shows its tabs as before.
+    var overviewView: NSView?
+    private(set) var showsOverview = true
+
+    /// The group whose place the overview takes: the one of the review's tabs.
+    var overviewGroup: DockGroup? {
+        guard Quiet.on, overviewView != nil else { return nil }
+        return model.group(holding: DockReviewHost.panelID(.changes))
+    }
+
+    /// True while the overview covers the group `id`.
+    func coversWithOverview(_ id: String) -> Bool {
+        showsOverview && overviewGroup?.id == id
+    }
+
+    /// What the window keeps of the top row, and the overview's title: the groups lay their bars out again
+    /// only when one of them changed.
+    func setTopRow(lead: CGFloat, trail: (group: String, width: CGFloat)?, title: (name: String, detail: String)) {
+        let same = lead == topLead && trail?.group == topTrail?.group && trail?.width == topTrail?.width && title == overviewTitle
+        guard !same else { return }
+        topLead = lead
+        topTrail = trail
+        overviewTitle = title
+        place()
+    }
+
+    func setOverview(_ shown: Bool) {
+        guard showsOverview != shown else { return }
+        showsOverview = shown
+        if overviewGroup != nil { place() }
     }
 
     /// The panel being dragged, if a drag is on.
     public var draggedPanel: String? { drag?.panel }
     /// Where the dragged tab would land now.
     public var dropTarget: DockDropTarget? { drag?.target }
+
 
     private func visiblePlacement() -> DockPlacement {
         var layout = model
@@ -245,6 +290,8 @@ public final class DockView: NSView {
     /// Applies a change by which the person used the tab of `panel`, then
     /// tells `onUse`.
     func change(using panel: String, _ body: (inout DockLayout) -> Void) {
+        // A tab of the tools' group that the person asked for shows under the overview's place.
+        if overviewGroup?.tabs.contains(panel) == true { showsOverview = false }
         change(body)
         for use in onUse { use(panel) }
     }

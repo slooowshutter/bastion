@@ -975,8 +975,10 @@ public enum ChatRows {
         } else {
             title = "Thought"
         }
+        let text = redacted ? "" : item.text
         return ReasoningRow(
-            id: item.itemID, gapAbove: .none, text: redacted ? "" : item.text, redacted: redacted, isStreaming: entry.isStreaming, title: title, preview: preview(item.text))
+            id: item.itemID, gapAbove: .none, text: text, redacted: redacted, isStreaming: entry.isStreaming,
+            title: title, preview: preview(text))
     }
 
     private static func preview(_ text: String) -> String {

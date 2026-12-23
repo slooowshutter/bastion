@@ -24,6 +24,7 @@ struct VaultContent: View {
         if let feed {
             VaultSections(model: model, feed: feed, found: found)
                 .onAppear { feed.appeared() }
+                .onChange(of: found) { feed.clearSaveReceipt() }
                 .onDisappear { feed.disappeared() }
                 // The window's close clears what was typed, also once the owner has left the page.
                 .background(VaultWindowWatcher { [weak feed] in feed?.watch($0) })
@@ -132,12 +133,19 @@ private struct VaultShown: View {
                 VaultRowView(tokens: tokens, row: row, feed: feed, open: false, hasMore: false) { EmptyView() }
                     .settingsRow(VaultPageRows.key(row.id), model: model)
             }
+            if found == nil, !facts.adding {
+                VaultAvailableServices(tokens: tokens, facts: facts, feed: feed)
+            }
             if found?.contains(VaultPageRows.add) ?? true {
                 Group {
                     if facts.adding {
                         VaultAddRow(tokens: tokens, facts: facts, feed: feed)
                     } else {
                         VaultAddButton(tokens: tokens) { feed.during(facts.visit) { feed.add() } }
+                            .disabled(facts.addBusy != nil)
+                            .overlay(alignment: .trailing) {
+                                if facts.savedKeyRow == VaultPageRows.add { VaultSavedKey(tokens: tokens) }
+                            }
                     }
                 }
                 .settingsRow(VaultPageRows.add, model: model)
@@ -166,6 +174,20 @@ private struct VaultShown: View {
 
 // MARK: - A row
 
+private struct VaultSavedKey: View {
+    let tokens: StyleTokens
+    private let message = "Key saved"
+
+    var body: some View {
+        Label(message, systemImage: "checkmark.circle.fill")
+            .font(tokens.ui(SettingsMetrics.descriptionFont))
+            .foregroundStyle(Color(tokens.text), Color(tokens.accent))
+            .allowsHitTesting(false)
+            .accessibilityLabel(message)
+            .onAppear { AccessibilityNotification.Announcement(message).post() }
+    }
+}
+
 /// One key: its mark, name and use, its controls at the right; under it, the question of Remove, the host's refusal,
 /// `more` (X's account), and the steps of its How when `open`.
 private struct VaultRowView<More: View>: View {
@@ -184,7 +206,11 @@ private struct VaultRowView<More: View>: View {
                 VaultTile(mark: row.mark, tokens: tokens)
                 VStack(alignment: .leading, spacing: 0) {
                     Text(row.name).foregroundStyle(Color(tokens.text)).lineLimit(1).text(tokens, SettingsMetrics.labelFont, leading: SettingsMetrics.labelLeading)
-                    Text(row.use).foregroundStyle(mute).lineLimit(1).text(tokens, VaultMetrics.useFont, leading: VaultMetrics.useLeading)
+                    if feed.facts.savedKeyRow == VaultPageRows.key(row.id) {
+                        VaultSavedKey(tokens: tokens)
+                    } else {
+                        Text(row.use).foregroundStyle(mute).lineLimit(1).text(tokens, VaultMetrics.useFont, leading: VaultMetrics.useLeading)
+                    }
                 }
                 .frame(maxWidth: .infinity, alignment: .leading)
                 .accessibilityElement(children: .combine)
@@ -192,6 +218,10 @@ private struct VaultRowView<More: View>: View {
                     .disabled(feed.facts.poolBusy != nil)
             }
             .frame(minHeight: VaultMetrics.rowHeight)
+            if row.id == VaultX.elevenLabsID {
+                VaultPrioritySummary(feed: feed, row: .elevenLabs(row), tokens: tokens)
+                    .padding(.leading, VaultMetrics.textColumn)
+            }
             if row.question != nil || row.error != nil || hasMore || open {
                 VStack(alignment: .leading, spacing: VaultMetrics.underSpacing) {
                     if let question = row.question {
@@ -634,6 +664,7 @@ private struct VaultAddRow: View {
                 } cancel: {
                     feed.during(facts.visit) { feed.cancelAdd() }
                 }
+                .disabled(facts.addBusy != nil)
             }
             .frame(minHeight: VaultMetrics.rowHeight)
             HStack(spacing: VaultMetrics.controlSpacing) {

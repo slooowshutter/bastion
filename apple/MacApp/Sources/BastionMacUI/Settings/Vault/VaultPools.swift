@@ -68,7 +68,7 @@ extension BNVaultPool {
 }
 
 enum KeyPriorityMove {
-    case up, down, first
+    case up, down, first, last
 
     func order(_ ids: [String], moving id: String) -> [String]? {
         guard let from = ids.firstIndex(of: id) else { return nil }
@@ -76,6 +76,7 @@ enum KeyPriorityMove {
         case .up: from - 1
         case .down: from + 1
         case .first: 0
+        case .last: ids.count - 1
         }
         guard from != to, ids.indices.contains(to) else { return nil }
         var ordered = ids
@@ -101,6 +102,20 @@ struct KeyPriorityFirstButton: View {
     }
 }
 
+struct KeyPriorityLastButton: View {
+    let name: String
+    let index: Int
+    let count: Int
+    let action: () -> Void
+
+    var body: some View {
+        if index < count - 1 {
+            Button("Move to last", action: action)
+                .accessibilityLabel(Text(verbatim: "Move \(name) to last"))
+        }
+    }
+}
+
 struct VaultPools: View {
     @ObservedObject var feed: VaultFeed
     @ObservedObject private var providers: VoiceProvidersFeed
@@ -120,6 +135,8 @@ struct VaultPools: View {
             note("Use the arrows to set priority. Supported services can try the next key if the provider refuses a request before work starts. Replace or remove the original in its provider or Vault row above.")
             if feed.facts.host?.isReady != true {
                 note("Connect to this machine to change its keys.")
+            } else if feed.facts.poolEditExpired {
+                note("Your unsaved edit closed. Review the current key list and open the edit again.")
             }
             ForEach(feed.facts.pools, id: \.providerID) { pool in
                 group(pool)
@@ -154,9 +171,8 @@ struct VaultPools: View {
                         VaultBusy(text: "Saving…", tokens: tokens)
                     }
                 } else if !pool.isInactiveBackupList {
-                    AgentsButton(title: "Add alternative", small: true, isEnabled: facts.poolEnabled && facts.poolEdit == nil, tokens: tokens) {
-                        feed.during(facts.visit) { feed.editPool(.add, in: pool, hostID: hostID) }
-                    }
+                    AgentsButton(title: "Add alternative", small: true, isEnabled: facts.poolEnabled && facts.poolEdit == nil, tokens: tokens,
+                                 action: feed.poolEditAction(.add, in: pool, hostID: hostID, shown: facts))
                 }
             }
             note(pool.scope)
@@ -208,10 +224,9 @@ struct VaultPools: View {
                 }.frame(maxWidth: .infinity, alignment: .leading)
             }
             if pool.isInactiveBackupList {
-                Button("Remove…", role: .destructive) {
-                    feed.during(visit) { feed.editPool(.removeInactive, keyID: key.keyID, in: pool, hostID: hostID) }
-                }
-                .accessibilityLabel(pool.removalLabel(for: key.name))
+                Button("Remove…", role: .destructive,
+                       action: feed.poolEditAction(.removeInactive, keyID: key.keyID, in: pool, hostID: hostID, shown: facts))
+                    .accessibilityLabel(pool.removalLabel(for: key.name))
             } else {
                 if facts.checkable.contains(pool.providerID) {
                     let check = VaultKeyCheck(providerID: pool.providerID, keyID: key.keyID)
@@ -233,10 +248,18 @@ struct VaultPools: View {
                 moveButton(key, in: pool, up: true, enabled: index > 0)
                 moveButton(key, in: pool, up: false, enabled: index < pool.keys.count - 1)
                 Menu {
-                    Button("Rename…") { feed.during(visit) { feed.editPool(.rename, keyID: key.keyID, in: pool, hostID: hostID) } }
+                    if let listing = facts.checkedOrderListing {
+                        KeyPriorityLastButton(name: key.name, index: index, count: pool.keys.count) {
+                            feed.during(visit) {
+                                feed.movePoolKey(key.keyID, move: .last, in: pool, hostID: hostID, listing: listing)
+                            }
+                        }
+                    }
+                    Button("Rename…", action: feed.poolEditAction(.rename, keyID: key.keyID, in: pool, hostID: hostID, shown: facts))
                     if key.keyID != "primary" {
-                        Button("Replace…") { feed.during(visit) { feed.editPool(.replace, keyID: key.keyID, in: pool, hostID: hostID) } }
-                        Button("Remove…", role: .destructive) { feed.during(visit) { feed.editPool(.remove, keyID: key.keyID, in: pool, hostID: hostID) } }
+                        Button("Replace…", action: feed.poolEditAction(.replace, keyID: key.keyID, in: pool, hostID: hostID, shown: facts))
+                        Button("Remove…", role: .destructive,
+                               action: feed.poolEditAction(.remove, keyID: key.keyID, in: pool, hostID: hostID, shown: facts))
                     }
                 } label: {
                     Image(systemName: "ellipsis.circle")
@@ -254,9 +277,12 @@ struct VaultPools: View {
 
     private func moveButton(_ key: BNVaultKey, in pool: BNVaultPool, up: Bool, enabled: Bool) -> some View {
         let visit = feed.facts.visit
+        let listing = feed.facts.listing
         let label = "Move \(key.name) \(up ? "up" : "down")"
         return Button {
-            feed.during(visit) { feed.movePoolKey(key.keyID, up: up, in: pool, hostID: hostID) }
+            feed.during(visit) {
+                feed.movePoolKey(key.keyID, move: up ? .up : .down, in: pool, hostID: hostID, listing: listing)
+            }
         } label: {
             Image(systemName: up ? "arrow.up" : "arrow.down")
                 .frame(width: AgentsMetrics.smallButtonHeight, height: AgentsMetrics.smallButtonHeight)
@@ -295,7 +321,8 @@ struct VaultPools: View {
         let field = secure ? VaultFeed.poolValue : VaultFeed.poolName
         let target = edit.mode == .add ? edit.pool.name : edit.name
         return VaultField(
-            text: Binding(get: { feed.draft(field) }, set: { feed.typePool($0, secure: secure, edit: edit) }),
+            text: Binding(get: { feed.facts.poolEdit == edit ? feed.draft(field) : "" },
+                          set: { feed.typePool($0, secure: secure, edit: edit) }),
             placeholder: secure ? "Paste the key for \(target)" : "Key name", label: secure ? "Key for \(target)" : "Name for \(target)",
             secure: secure, width: nil, focusesAtOnce: !secure || !edit.needsName, tokens: tokens
         ) {

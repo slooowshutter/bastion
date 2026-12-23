@@ -411,17 +411,17 @@ mod tests {
     /// read the rest of the run at each `eyJ`: 1 MiB took minutes.
     #[test]
     fn fix_agents_engine_a_long_run_of_jwt_starts_is_read_in_linear_time() {
+        // The time that the thread runs, not the time that passes: on a busy
+        // Mac it waits for a processor most of the time.
+        let ran = || rustix::time::clock_gettime(rustix::time::ClockId::ThreadCPUTime);
         for piece in ["eyJ", "eyJ-", "eyJ_x"] {
             let text = piece.repeat((1 << 20) / piece.len());
-            let started = std::time::Instant::now();
+            let started = ran();
             let mut bytes = text.clone().into_bytes();
             mask(&mut bytes);
             assert_eq!(line(text.as_bytes()).len(), text.len(), "{piece}: no token, no word: as it is");
-            assert!(
-                started.elapsed() < std::time::Duration::from_secs(1),
-                "{piece}: {:?}",
-                started.elapsed()
-            );
+            let took = std::time::Duration::try_from(ran() - started).expect("a clock that goes on");
+            assert!(took < std::time::Duration::from_secs(1), "{piece}: {took:?}");
         }
         // A JWT after a run of `eyJ` that is none is still found.
         let mut bytes = format!("{}eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIxMjM0NTY3ODkwIn0.sig", "eyJ".repeat(100)).into_bytes();

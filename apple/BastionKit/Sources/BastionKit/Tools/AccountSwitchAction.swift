@@ -22,7 +22,7 @@ extension AccountSwitch: UsageLimitPolicy {
 
 extension UsageWait: UsageLimitPolicy {
     public func apply(on connection: Connection, generation: Int) async throws {
-        guard canChange else { throw CommandError(code: .failedPrecondition, message: "Check the latest wait.") }
+        guard canChangeRestart else { throw CommandError(code: .failedPrecondition, message: "Check the latest wait.") }
         try await connection.checkedChatAction(request, generation: generation)
     }
 }
@@ -52,7 +52,7 @@ public final class UsageChange<Policy: UsageLimitPolicy> {
         }
 
         fileprivate func sameHost(as other: Target) -> Bool {
-            hostID == other.hostID && machine == other.machine && connection === other.connection
+            hostID == other.hostID && machine.utf8.elementsEqual(other.machine.utf8) && connection === other.connection
                 && revision == other.revision && epoch == other.epoch
         }
 
@@ -61,7 +61,7 @@ public final class UsageChange<Policy: UsageLimitPolicy> {
         }
     }
 
-    private var target: Target?
+    public private(set) var target: Target?
     private var generation: Int?
     private var attempt: UUID?
     private var sentOn: Int?
@@ -69,6 +69,7 @@ public final class UsageChange<Policy: UsageLimitPolicy> {
     private var accepted = false
     public private(set) var confirmed: Target?
     public private(set) var message: String?
+    public private(set) var failureCode: BNErrorCode?
     public private(set) var busy = false
     public var prepared: Bool { generation != nil }
 
@@ -131,6 +132,7 @@ public final class UsageChange<Policy: UsageLimitPolicy> {
         accepted = false
         confirmed = nil
         message = nil
+        failureCode = nil
         busy = false
     }
 
@@ -155,6 +157,7 @@ public final class UsageChange<Policy: UsageLimitPolicy> {
             guard !Task.isCancelled, current() == choice, observed == nil else { clear(); return }
             sentOn = nil
             busy = false
+            failureCode = (error as? CommandError)?.code
             message = "Couldn’t confirm the change on \(choice.machine). Check the connection and the current setting before trying again."
         }
     }

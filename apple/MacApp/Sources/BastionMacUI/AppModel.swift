@@ -128,6 +128,8 @@ public final class AppModel {
         var tokenRenewed = false
         /// The outside servers, sub-agents and devices of the host (part 4).
         let tools: ToolsStore
+        /// The old workspace list survives reconnect until the first snapshot.
+        var toolSnapshotGeneration: Int?
         /// Reads the `device` stream of this connection (card A408).
         var deviceListener: Task<Void, Never>?
         /// `Welcome.features` of the last connection (card A806, CONTRACTS-8.md 3.4).
@@ -206,6 +208,8 @@ public final class AppModel {
     private var selectedTabID: String?
     /// A terminal that this app just opened, until its tab exists.
     private var openedTabID: String?
+    let projectRun = ProjectRun()
+    let projectCheck = ProjectCheck()
     private var drawer: DrawerKind?
     /// True from the start of `stop`: nothing starts the engine again.
     var stopping = false
@@ -288,6 +292,10 @@ public final class AppModel {
         review.forwardTarget = { [weak self] hostID, workspaceID, port in self?.forwardTarget(hostID, workspaceID, port) }
         review.reviewChat = chat
         review.openReviewChat = { [weak self] chatID, workspaceID in self?.showChat(chatID, inWorkspace: workspaceID) }
+        review.prepareCheck = { [weak self] selection, prompt in
+            guard let self else { return {} }
+            return self.projectCheck.prepare(in: self, selection: selection, prompt: prompt)
+        }
         review.sendPrompt = { [weak self] text, selection in
             _ = await self?.chat.sendPrompt(text, inWorkspace: selection.workspace.workspaceID, onHost: selection.hostID)
         }
@@ -309,10 +317,7 @@ public final class AppModel {
         }
         review.tools = { [weak self] in self?.toolsDrawerModel() }
         review.toolsAction = { [weak self] action in self?.changeTool(action) }
-        review.toolsOpened = { [weak self] in
-            self?.toolsChanged = ChangedToolKeys()
-            self?.readChatTools()
-        }
+        review.followTools = { [weak self] in self?.followChatTools() }
         // The usage of the host whose work the window shows.
         usage.host = { [weak self] in
             guard let self, let id = self.work.currentHostID, let connection = self.hosts[id]?.connection else { return nil }
@@ -327,8 +332,9 @@ public final class AppModel {
             return names
         }
         usage.openChat = { [weak self] chatID in
-            guard let self, let chat = self.hosts.values.flatMap(\.work.chats).first(where: { $0.chatID == chatID }) else { return }
-            self.showChat(chatID, inWorkspace: chat.workspaceID)
+            guard let self, let target = self.chat.destination(forChat: chatID),
+                  self.usage.host()?.id == target.hostID else { return }
+            self.showChat(target)
         }
         usage.changed = { [weak self] in self?.render() }
         // Card A42: the limit lines follow the capability `limits` (CONTRACTS-5.md 18.2).
@@ -436,13 +442,17 @@ public final class AppModel {
 
     /// Shows a chat: its workspace is selected, and the chat in it.
     public func showChat(_ chatID: String, inWorkspace workspaceID: String) {
-        guard let hostID = chat.hostID(ofWorkspace: workspaceID) else { return }
-        chat.show(chatID, inWorkspace: workspaceID)
-        work.show(workspaceID: workspaceID, onHost: hostID)
-        if work.selected?.hostID == hostID, work.selected?.workspace.workspaceID == workspaceID,
-            chat.shown?.chatID == chatID {
-            dock.controller.dock.setGroup(holding: DockChatHost.panelID(chatID), visible: true)
-        }
+        guard let target = chat.destination(forChat: chatID),
+              target.workspaceID.utf8.elementsEqual(workspaceID.utf8) else { return }
+        showChat(target)
+    }
+
+    private func showChat(_ target: ShownChat) {
+        chat.show(target.chatID, inWorkspace: target.workspaceID)
+        work.show(workspaceID: target.workspaceID, onHost: target.hostID)
+        guard work.selected?.hostID == target.hostID, work.selected?.workspace.workspaceID == target.workspaceID,
+              chat.shown == target else { return }
+        dock.controller.dock.setGroup(holding: DockChatHost.panelID(target.chatID), visible: true)
         chat.focusComposer()
     }
 
@@ -474,18 +484,17 @@ public final class AppModel {
 
     /// True when "Next Unread" has a chat to show (the menu item is on).
     public var hasNextUnread: Bool {
-        NextUnread.next(rail: chat.railDots(), currentChatID: chat.shown?.chatID) != nil
+        chat.nextUnread() != nil
     }
 
     /// "Next Unread" (shift-cmd-J): the next chat that needs the owner, then
     /// the unread ones, then the failed ones (CONTRACTS-6.md section 8).
     public func showNextUnread() {
-        let rail = chat.railDots()
-        guard let next = NextUnread.next(rail: rail, currentChatID: chat.shown?.chatID), let info = rail.first(where: { $0.id == next }) else {
+        guard let next = chat.nextUnread() else {
             NSSound.beep()
             return
         }
-        showChat(info.id, inWorkspace: info.workspaceID)
+        showChat(next)
     }
 
     /// The menu of the host chip of the header: "Screen Sharing" for a
@@ -832,21 +841,25 @@ public final class AppModel {
         let id = record.id
         let listener = Task { [weak self] in
             for await event in connection.events {
+                guard !Task.isCancelled, self?.hosts[id]?.connection === connection else { return }
                 self?.handle(event, from: id)
             }
         }
         let chatListener = Task { [weak self] in
             for await event in connection.chatEvents {
+                guard !Task.isCancelled, self?.hosts[id]?.connection === connection else { return }
                 self?.newer(event, from: id)
                 self?.chat.receive(event, from: id)
                 // A new session of the chat on the screen can have other tools (11.3).
-                if case .event(let chatID, let agentEvent) = event, case .sessionStarted? = agentEvent.body {
+                if case .event(let chatID, let agentEvent) = event, case .sessionStarted? = agentEvent.body,
+                   self?.hosts[id]?.connection === connection, self?.chat.shown?.hostID == id {
                     self?.sessionStarted(chatID)
                 }
             }
         }
         let gitListener = Task { [weak self] in
             for await event in connection.gitEvents {
+                guard !Task.isCancelled, self?.hosts[id]?.connection === connection else { return }
                 self?.review.receive(event, from: id)
             }
         }
@@ -861,6 +874,7 @@ public final class AppModel {
             if let devices { perform(devices.setSwitches(switches, hostRecord: id), host: id) }
             host.deviceListener = Task { [weak self] in
                 for await event in connection.deviceEvents {
+                    guard !Task.isCancelled, self?.hosts[id]?.connection === connection else { return }
                     self?.handle(event, from: id)
                 }
             }
@@ -1059,34 +1073,28 @@ public final class AppModel {
         guard var host = hosts[hostID] else { return }
         switch event {
         case .state(let state):
+            // Kit sends welcome next. Publishing ready now would expose the previous Mac's identity.
+            guard state != .ready else { return }
             host.connectionState = state
-            if state != .ready { host.state.clearTerminalActivity() }
-            if state == .ready {
-                host.failure = nil
-                host.updateRetry?.cancel()
-                host.updateRetry = nil
-            } else {
-                host.ports.clearTreeLabels()
-            }
+            host.state.clearTerminalActivity()
+            host.toolSnapshotGeneration = nil
+            organizationTools = organizationTools.filter { $0.key.hostID != hostID }
+            if accountTools?.source.shown.hostID == hostID { accountTools = nil }
+            host.ports.clearTreeLabels()
             hosts[hostID] = host
-            if state == .ready {
-                review.reconnected(hostID)
-                chat.reconnected(hostID)
-            }
-            if state != .ready {
-                notifier.reviewDisconnected(hostID)
-                presence.hostGone(hostID)
-                // The reason of the last failure, for the "+" menu.
-                let (connection, name) = (host.connection, host.record.name)
-                Task { [weak self] in
-                    var failure = await connection.lastFailure
-                    // The "+" menu says which side to update (CONTRACTS-7.md 2.2).
-                    if state == .rejected(.updateRequired) { failure = Self.updateText(await connection.lastReject, hostName: name) }
-                    guard let self, var current = self.hosts[hostID], current.failure != failure else { return }
-                    current.failure = failure
-                    self.hosts[hostID] = current
-                    self.render()
-                }
+            notifier.reviewDisconnected(hostID)
+            presence.hostGone(hostID)
+            let (connection, name, generation) = (host.connection, host.record.name, connections[hostID])
+            Task { [weak self] in
+                var failure = await connection.lastFailure
+                // The "+" menu says which side to update (CONTRACTS-7.md 2.2).
+                if state == .rejected(.updateRequired) { failure = Self.updateText(await connection.lastReject, hostName: name) }
+                guard let self, var current = self.hosts[hostID], current.connection === connection,
+                      self.connections[hostID] == generation, current.connectionState == state,
+                      current.failure != failure else { return }
+                current.failure = failure
+                self.hosts[hostID] = current
+                self.render()
             }
             if case .rejected(let code) = state {
                 rejected(hostID, code)
@@ -1103,20 +1111,29 @@ public final class AppModel {
             host.welcomeBuild = welcome.build
             host.welcomeOS = welcome.os
             host.verifiedClockOffset = Connection.verifiedHostClockOffset(hostTimeMs: welcome.hostTimeMs, now: Date())
+            host.connectionState = .ready
+            host.failure = nil
+            host.updateRetry?.cancel()
+            host.updateRetry = nil
             hosts[hostID] = host
             connections[hostID, default: 0] += 1
-            presence.hostReady(hostID, version: welcome.protocol)
+            pairing.receive(.state(.ready), fromHost: hostID)
         case .host(let message):
             // Card A725. Drawn by the `render` at the end.
             newerHosts.received(message, from: hostID)
             let previous = host.state.seq
             let (effect, change) = HostStore.reduce(&host.state, message, tools: host.tools)
+            if case .resumeReset(let reset) = message.body, case .host = reset.state {
+                host.toolSnapshotGeneration = connections[hostID]
+            }
             if host.state.seq != previous, case .hostEvent(let event) = message.body,
                case .terminalRemoved(let gone) = event.event {
                 work.machineTerminal.removed(gone.terminalID, hostID: hostID, connection: host.connection)
+                projectRun.removed(gone.terminalID, on: host.connection)
             }
             if effect == .subscribeAgain {
                 host.state.clearTerminalActivity()
+                host.toolSnapshotGeneration = nil
                 // The connection follows the `host` stream by itself: a gap
                 // there ends with a new snapshot at the next connection.
                 log("\(host.record.name): an event of the terminal list is missing")
@@ -1188,6 +1205,11 @@ public final class AppModel {
             notice(text)
         }
         pairing.receive(event, fromHost: hostID)
+        if case .welcome(let welcome) = event {
+            presence.hostReady(hostID, version: welcome.protocol)
+            review.reconnected(hostID)
+            chat.reconnected(hostID)
+        }
         render()
     }
 
@@ -1291,19 +1313,30 @@ public final class AppModel {
         dock.showWorkspaces()
     }
 
-    /// Toggle Terminal (cmd-J, Conductor's key). With the keyboard in the
-    /// terminal, it goes back to the chat's composer. Else the terminal of
-    /// the workspace comes forward with the keyboard, and a workspace with
-    /// none opens one, as cmd-T.
+    /// Toggle Terminal (cmd-J). From the terminal, return to the composer.
+    /// From a Notion chat, hide a terminal already visible beside it.
+    /// Otherwise bring the terminal forward or open one, as cmd-T.
     public func toggleTerminal() {
         let owner = dock.controller
         guard !owner.root.hasSheet, owner.window?.attachedSheet == nil, !owner.palette.isOpen,
             owner.dock.draggedPanel == nil, owner.dock.renaming == nil
         else { return }
         guard let id = selectedTabID else { return addTab() }
+        let panel = DockAppHost.terminalPanelID(id)
+        if AppearanceSettings.current.layout == .notion, !owner.root.isHome, owner.root.chiefHost == nil,
+            let shown = chat.shown, chat.paneHasKeyboard(shown),
+            let window = owner.window, chat.pane.window === window, surface(of: id)?.window === window,
+            let group = owner.dock.model.group(holding: panel), group.active == panel,
+            owner.dock.placement.rect(of: group.id) != nil,
+            let conversation = owner.dock.model.group(holding: DockChatHost.panelID(shown.chatID)),
+            conversation.id != group.id
+        {
+            guard !window.isMiniaturized, !window.isVisible || window.isKeyWindow, NSApp.modalWindow == nil else { return }
+            owner.dock.setGroup(holding: panel, visible: false)
+            return
+        }
         owner.home.leave()
         owner.chief.leave()
-        let panel = DockAppHost.terminalPanelID(id)
         if let view = surface(of: id), view.window != nil,
             (host.window?.firstResponder as? NSView)?.isDescendant(of: view) == true
         {
@@ -1932,6 +1965,7 @@ public final class AppModel {
         // terminals are in the Terminal drawer then.
         chat.follow()
         review.follow()
+        projectRun.refresh(in: self)
         artifactSheet?.checkPresentation()
         // A terminal of `open_agent_login` belongs to no workspace: it shows
         // in every one while it is open (card A42).
@@ -1978,6 +2012,7 @@ public final class AppModel {
             // action decides whether to focus it once both have arrived.
             selectedTabID = tabs.first { $0.id == lastTabs[workspaceID] }?.id ?? tabs.last {
                 !work.machineTerminal.awaiting($0, on: hosts[$0.hostID])
+                    && !projectRun.awaiting($0, on: hosts[$0.hostID])
             }?.id
         }
         lastTabs[workspaceID] = selectedTabID
@@ -2019,9 +2054,6 @@ public final class AppModel {
         // Card A1704b: the notice of a machine that does not answer, above a chat or at the top of the list.
         showUnanswered()
         chat.render()
-        if host.shownDrawers.contains(.tools), let shown = chat.shown, toolsAsked != shown.chatID {
-            readChatTools()
-        }
         review.render()
         usage.render()
         archive.render()
@@ -2107,19 +2139,11 @@ public final class AppModel {
     /// Card A952. Puts a card of the device tool on the screen, above the
     /// other windows. A test sets its own: no window comes on its screen.
     var presentDeviceCard: @MainActor (DeviceCardPanel) -> Void = { $0.orderFrontRegardless() }
-    /// The list of the chat on the screen, as its host gave it last.
-    var chatTools: (chatID: String, tools: BNChatTools)?
-    /// The chat whose list was asked last for the Tools drawer.
-    var toolsAsked: String?
-    /// The chats whose list is being read, and those to read once more.
-    var toolsReading: Set<String> = []
-    var toolsReadAgain: Set<String> = []
-    /// The rows that the owner changed since the Tools drawer opened, and
-    /// the chat they were changed in: another chat never shows them.
-    var toolsChanged = ChangedToolKeys()
-    /// The last list read for each organization ("<host>/<organization>"),
-    /// for the tools of the Account page (11.2, card A949).
-    var organizationTools: [String: (chatID: String, tools: BNChatTools)] = [:]
+    /// Reopening a drawer starts a new visit even if the same chat is back.
+    var drawerTools: ToolVisit?
+    var accountTools: ToolVisit?
+    /// The last verified list for each organization (11.2, card A949).
+    var organizationTools: [OrganizationRef: (source: ToolSource, tools: BNChatTools)] = [:]
     /// Card A949b. The organization whose tools the Account page shows now;
     /// nil while it shows none. A change of the host's tools reads them again
     /// only then.

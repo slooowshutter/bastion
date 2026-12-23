@@ -21,7 +21,8 @@ public struct MachineFacts: Equatable, Sendable {
         let model = report.modelIdentifier
         let cpu = report.processor
         let version = report.osVersion
-        guard report.measuredMs > 0, report.measuredMs <= UInt64(Date.distantFuture.timeIntervalSince1970 * 1_000),
+        guard report.unknownFields.data.isEmpty,
+              report.measuredMs > 0, report.measuredMs <= UInt64(Date.distantFuture.timeIntervalSince1970 * 1_000),
               !report.hasBatteryPercent || report.batteryPercent <= 100,
               [model, cpu, version].allSatisfy({ $0.utf8.count <= Limits.deviceNameMax }),
               model.isEmpty || model.wholeMatch(of: /i?Mac[A-Za-z]*[0-9]+,[0-9]+/) != nil,

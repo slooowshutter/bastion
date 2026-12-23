@@ -1,10 +1,17 @@
 import BastionKit
 import SwiftUI
 
-private func shortSHA(_ sha: String) -> String { String(sha.prefix(7)) }
-
 private func commitCount(_ count: Int) -> String {
     "\(count) \(count == 1 ? "commit" : "commits")"
+}
+
+extension BNBranchCommit {
+    static func feedShortSHA(_ sha: String) -> String { String(sha.prefix(7)) }
+    var feedShortSHA: String { Self.feedShortSHA(sha) }
+
+    var feedFiles: String {
+        "\(files) \(files == 1 ? "file" : "files")  +\(linesAdded) −\(linesRemoved)"
+    }
 }
 
 extension WorkspaceFeed {
@@ -12,15 +19,23 @@ extension WorkspaceFeed {
         guard let report, report.request == branch, !history.contains(where: \.commit) else { return self }
         var result = self
         for (index, record) in report.commits.enumerated() {
-            let files = "\(record.files) \(record.files == 1 ? "file" : "files")"
-            let detail = "\(shortSHA(record.sha)) · \(files)  +\(record.linesAdded) −\(record.linesRemoved)"
+            let detail = "\(record.feedShortSHA) · \(record.feedFiles)"
             result.history.append(Event(id: "commit/\(index)", ms: record.committedMs, filter: .code,
                                         symbol: "diamond.fill", title: record.subject + (record.subjectCut ? "…" : ""),
-                                        detail: detail, commit: true))
+                                        detail: detail, commit: true, fact: .commit(index: index, sha: record.sha)))
         }
         // Git's order breaks timestamp ties. No association with an agent or workspace update.
         result.history.sort { $0.ms > $1.ms }
         return result
+    }
+}
+
+extension WorkspaceFeed.Event {
+    func checkedCommit(in history: BranchHistory?) -> BNBranchCommit? {
+        guard commit, filter == .code, !pending, turn == nil, request == nil, agent == nil, chatID == nil,
+              case .commit(let index, let sha) = fact, let history, history.commits.indices.contains(index) else { return nil }
+        let record = history.commits[index]
+        return record.sha == sha && record.committedMs == ms ? record : nil
     }
 }
 
@@ -36,7 +51,7 @@ struct FeedCommitHeader: View {
     private static func source(_ report: BranchHistory) -> String {
         let base = report.remoteBase ? "origin tracking base" : "local base"
         let name = ToolCallText.safe(report.request.target.baseBranch)
-        return "Checked head \(shortSHA(report.head)) · \(base) \(shortSHA(report.base)) (\(name))"
+        return "Checked head \(BNBranchCommit.feedShortSHA(report.head)) · \(base) \(BNBranchCommit.feedShortSHA(report.base)) (\(name))"
     }
 
     var body: some View {

@@ -43,6 +43,59 @@ struct PhoneAskTarget {
         return (row, shown.chat.chatID)
     }
 
+    /// The command reply and host stream can arrive in either order. A later
+    /// tap can fill gaps, but cannot replace anything we have already seen.
+    struct Arrival: Equatable, Sendable {
+        fileprivate struct Space: Equatable, Sendable {
+            let created: UInt64
+            let branch: Data
+            let label: Data
+        }
+
+        fileprivate struct Chat: Equatable, Sendable {
+            let created: UInt64
+            let session: Data
+        }
+
+        let workspaceID: String
+        let chatID: String
+        fileprivate var space: Space?
+        fileprivate var chat: Chat?
+
+        var complete: Bool { space != nil && chat != nil }
+    }
+
+    func arrival(_ ask: BNAsk, after previous: Arrival?) -> Arrival? {
+        let workspaceID = previous?.workspaceID ?? ask.workspaceID
+        let chatID = previous?.chatID ?? ask.chatID
+        // The cached Start receipt may still be "starting" with no IDs.
+        guard BastionID.isValid(workspaceID), BastionID.isValid(chatID),
+              ask.workspaceID == workspaceID || (ask.state == "starting" && ask.workspaceID.isEmpty),
+              ask.chatID == chatID || (ask.state == "starting" && ask.chatID.isEmpty),
+              let created = UInt64(exactly: ask.createdMs), created > 0 else { return nil }
+        var result = Arrival(workspaceID: workspaceID, chatID: chatID)
+        let spaces = work.workspaces.filter { $0.workspaceID == workspaceID }
+        let chats = work.chats.filter { $0.chatID == chatID }
+        if let space = spaces.first {
+            guard spaces.count == 1, space.projectID == ask.projectID, space.state == .ready,
+                  space.createdMs >= created, space.archivedMs == 0, space.movedMs == 0,
+                  space.moveID.isEmpty, space.movedToHostID.isEmpty else { return nil }
+            result.space = .init(created: space.createdMs, branch: Data(space.branch.utf8), label: Data(space.label.utf8))
+        }
+        if let chat = chats.first {
+            guard chats.count == 1, chat.workspaceID == workspaceID, chat.parentChatID.isEmpty,
+                  chat.createdMs >= (result.space?.created ?? created), chat.agent.utf8.elementsEqual(ask.agent.utf8) else { return nil }
+            switch chat.state {
+            case .idle, .running, .starting, .requiresAction, .compacting, .limitWait: break
+            default: return nil
+            }
+            result.chat = .init(created: chat.createdMs, session: Data(chat.nativeSessionID.utf8))
+        }
+        if let space = previous?.space, space != result.space { return nil }
+        if let chat = previous?.chat, chat != result.chat { return nil }
+        return result
+    }
+
     private func destination(_ id: String, _ reported: [BNAsk]?) -> (ask: BNAsk, project: BNProject, space: BNWorkspace, chat: BNChat)? {
         let asks = reported ?? self.asks
         guard BastionID.isValid(id), asks.count(where: { $0.askID == id }) == 1,
@@ -64,14 +117,7 @@ struct PhoneAskTarget {
               work.chats.count(where: { $0.chatID == chat.chatID }) == 1 else { return nil }
         if reported != nil {
             // A receipt never falls back to another tab, even on a legacy Mac.
-            guard BastionID.isValid(ask.workspaceID), BastionID.isValid(ask.chatID),
-                  let created = UInt64(exactly: ask.createdMs), created > 0, space.createdMs >= created,
-                  space.archivedMs == 0, space.movedMs == 0, space.moveID.isEmpty, space.movedToHostID.isEmpty,
-                  chat.createdMs >= space.createdMs, chat.agent.utf8.elementsEqual(ask.agent.utf8) else { return nil }
-            switch chat.state {
-            case .idle, .running, .starting, .requiresAction, .compacting, .limitWait: break
-            default: return nil
-            }
+            guard arrival(ask, after: nil)?.complete == true else { return nil }
         }
         return (ask, project, space, chat)
     }

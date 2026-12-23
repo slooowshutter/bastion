@@ -113,6 +113,12 @@ struct PhoneShipSheet: View {
     private var git: BNGitState? { values.git }
     private var busy: Bool { merge.busy || pushing || reviewSend.busy }
 
+    private var planReview: PhoneShipPlanReview? {
+        guard let source = reviewSource else { return nil }
+        return PhoneShipPlanReview(source, values: values, details: shown, readOn: readOn,
+                                   visible: canLeave && choosingChat == nil && reviewRoute?.showing(source.key) == true)
+    }
+
     private var writeTarget: PhoneShipWriteTarget? {
         guard visible, scenePhase == .active, let source = reviewSource, reviewRoute?.showing(source.key) == true else { return nil }
         return PhoneShipWriteTarget(source, values: values)
@@ -316,6 +322,9 @@ struct PhoneShipSheet: View {
             if step == .merged, let pullRequest { mergedBanner(pullRequest) }
             statusCard(changes: track?.changes, number: chat?.number)
             if let track, step != .merged { stageCard(track) }
+            if let planReview {
+                PhoneShipPlanReviewCard(review: planReview, current: { self.planReview })
+            }
             if let chat, !chat.chats.isEmpty, let source = reviewSource, let route = reviewRoute,
                route.showing(source.key) {
                 openChat(chat, source: source, route: route)

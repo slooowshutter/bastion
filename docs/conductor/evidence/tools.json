@@ -1,0 +1,985 @@
+{
+  "renderer": "renderApp-nY1kYv4b.js",
+  "sha256": "02297e64bc62ac229bcb29e96e618f47157860f05c350683f8769230e1437eba",
+  "samples": [
+    "ordinary",
+    "manager",
+    "worker"
+  ],
+  "tools": {
+    "WhoAmI": {
+      "method": "whoami",
+      "keys": [],
+      "rendererCharacter": 2619435,
+      "description": "Returns the Conductor session you are running in, its workspace and repository, the Conductor it reports to (`conductor`, null when it reports to none), and a summary of what Conductor's control tools let you do. The session and workspace each have a `deepLink` that opens them in Conductor. The other control tools see local workspaces and sessions in every repository on this Mac.",
+      "observed": [
+        "ordinary",
+        "manager",
+        "worker"
+      ]
+    },
+    "ListWorkspaces": {
+      "method": "workspaces.list",
+      "keys": [
+        "filter?",
+        "sort?",
+        "limit?",
+        "cursor?"
+      ],
+      "rendererCharacter": 2619907,
+      "description": "Lists local Conductor workspaces. `filter.repositoryIds` defaults to your own repository; pass ids from ListRepositories to list other repositories' workspaces. `filter.states` defaults to every state except `archived`; pass it to include archived workspaces. Sorted by `lastActivityAt` descending by default. Items can move between pages while you page by `lastActivityAt` (the default), since it changes as work happens; sort by `createdAt` to enumerate everything exactly once. Follow `nextCursor` until it is null to read every page; pass the same filter and sort with the cursor.",
+      "observed": [
+        "ordinary",
+        "manager",
+        "worker"
+      ]
+    },
+    "GetWorkspaces": {
+      "method": "workspaces.get",
+      "keys": [
+        "ids"
+      ],
+      "rendererCharacter": 2620246,
+      "description": "Gets local Conductor workspaces by id (1-100 ids), in input order. Ids you can't read (not found, or cloud) are listed in `missingIds`, not returned as errors. A workspace that was `initializing` or `failed` and then shows up in `missingIds` has failed to be created and was cleaned up. `failureReason` says why a `failed` workspace failed.",
+      "observed": [
+        "ordinary",
+        "manager",
+        "worker"
+      ]
+    },
+    "ListSessions": {
+      "method": "sessions.list",
+      "keys": [
+        "filter?",
+        "sort?",
+        "limit?",
+        "cursor?"
+      ],
+      "rendererCharacter": 2620482,
+      "description": "Lists Conductor sessions (chats) in local workspaces. `filter.workspaceIds` defaults to your own workspace unless `filter.repositoryIds` is set, and `filter.archived` to false. `filter.query` keeps chats whose messages contain it (user and assistant text, tool calls and errors, not tool output; case is ignored for ASCII letters only), and gives each item up to 3 `matches`, newest first, cut to an excerpt around the match; read a whole chat with ListSessionMessages. A search that runs out of time returns what it found so far with a `nextCursor` to continue from. Sorted by `lastMessageAt` descending by default. Items can move between pages while you page by `lastMessageAt` (the default), since it changes as work happens; sort by `createdAt` to enumerate everything exactly once. Follow `nextCursor` until it is null to read every page; pass the same filter and sort with the cursor.",
+      "observed": [
+        "ordinary",
+        "manager",
+        "worker"
+      ]
+    },
+    "GetSessions": {
+      "method": "sessions.get",
+      "keys": [
+        "ids"
+      ],
+      "rendererCharacter": 2620782,
+      "description": "Gets Conductor sessions (chats) in local workspaces by id (1-100 ids), in input order. `state` is `idle`, `running` (including when messages are queued), `waiting_for_user` or `error`. Ids you can't read (not found, or cloud) are listed in `missingIds`, not returned as errors.",
+      "observed": [
+        "ordinary",
+        "manager",
+        "worker"
+      ]
+    },
+    "GetSessionHealth": {
+      "method": "sessions.getHealth",
+      "keys": [
+        "ids"
+      ],
+      "rendererCharacter": 2602209,
+      "description": "Diagnoses local sessions (chats) by id (1-100 ids), in input order: whether each is `healthy`, `waiting` on something that will move by itself or on the user, or `stuck`, and why. `suggestedAction` says what ResumeSession would do for it, and which of its flags that needs. Ids you can't read (not found, or cloud) are listed in `missingIds`, not returned as errors. Your own session isn't diagnosed, and is listed there too.",
+      "observed": [
+        "ordinary",
+        "manager",
+        "worker"
+      ]
+    },
+    "WaitForSessions": {
+      "method": "sessions.wait",
+      "keys": [
+        "ids",
+        "until",
+        "timeoutMs?"
+      ],
+      "rendererCharacter": 2621123,
+      "description": "Waits until the given sessions (1-50 ids) settle, then returns them like GetSessions. A session is settled when its state is `idle`, `waiting_for_user` or `error`. With `until: \"anySettled\"` it returns as soon as one is settled, including immediately if one already is; drop settled ids before waiting again. Ids in `missingIds` count as settled. `timeoutMs` defaults to 45000 (max 50000); `timedOut` is true when the condition wasn't met in time, so call it again to keep waiting.",
+      "observed": [
+        "ordinary",
+        "worker"
+      ]
+    },
+    "ListSessionMessages": {
+      "method": "sessions.listMessages",
+      "keys": [
+        "sessionId",
+        "filter?",
+        "sort?",
+        "limit?",
+        "cursor?"
+      ],
+      "rendererCharacter": 2621710,
+      "description": "Lists a Conductor session's messages: user and assistant text, summarized tool calls and errors. Long text is truncated. Pages by event `index` (`limit` counts events, and one event can produce several messages sharing an index), newest first by default. To read only what's new, pass `filter: { afterIndex: <the lastIndex you saw> }` with `sort: { field: \"index\", direction: \"asc\" }`; for older history pass `filter: { beforeIndex }`. `lastIndex` is the session's highest index on every page (null when it has none). A page can be empty while `nextCursor` is set. Follow `nextCursor` until it is null to read every page; pass the same filter and sort with the cursor.",
+      "observed": [
+        "ordinary",
+        "manager",
+        "worker"
+      ]
+    },
+    "ListModels": {
+      "method": "models.list",
+      "keys": [
+        "filter?",
+        "sort?",
+        "limit?",
+        "cursor?"
+      ],
+      "rendererCharacter": 2622442,
+      "description": "Lists the agents and models Conductor can run locally, with each model's effort levels. A `viaConductor` model runs on Conductor's own access, not on the user's sign-in or API key, and a `free` one costs the user nothing: the app lists them under \"Via Conductor\" with a \"Free\" badge, apart from the user's own model of the same name. OpenCode's and Antigravity's models are listed only when `filter.agents` names the agent, since listing them starts it and can take a minute: OpenCode's come from the providers the user added an API key for, and Antigravity's from agy's live list when agy is installed. Sorted by agent, then model id. Follow `nextCursor` until it is null to read every page; pass the same filter and sort with the cursor.",
+      "observed": [
+        "ordinary",
+        "manager",
+        "worker"
+      ]
+    },
+    "ListRepositories": {
+      "method": "repositories.list",
+      "keys": [
+        "filter?",
+        "sort?",
+        "limit?",
+        "cursor?"
+      ],
+      "rendererCharacter": 2623241,
+      "description": "Lists the repositories added to Conductor on this Mac, in the sidebar's order. Pass one's `id` as `repositoryId` to CreateWorkspace to start a workspace in it, or to ListWorkspaces' `filter.repositoryIds`. `filter.name` fuzzy-matches repository names. Follow `nextCursor` until it is null to read every page; pass the same filter and sort with the cursor.",
+      "observed": [
+        "ordinary",
+        "manager",
+        "worker"
+      ]
+    },
+    "AddRepository": {
+      "method": "repositories.add",
+      "keys": [
+        "repositoryId",
+        "path"
+      ],
+      "rendererCharacter": 2599774,
+      "description": "Adds a git repository folder on this Mac to Conductor, as the user does when they open a folder in the app, and returns it like ListRepositories. You can then create workspaces in it. `path` must be absolute. A folder that doesn't exist is `not_found`. A folder that isn't a git repository, or has no remote while Conductor requires one, is `invalid_input`: Conductor doesn't run `git init` or create a GitHub repository for it, so ask the user whether you should do that first. A folder that's already a repository is a `conflict` naming it. Only call this when the user asks to add a repository or project. Before calling it, confirm the folder with the user. Use your AskUserQuestion tool if you have one; otherwise ask in a message and wait for their reply. Generate new UUIDs for the ids, and reuse the same ids when you retry: a retry returns what the first call created instead of creating it twice.",
+      "observed": [
+        "ordinary",
+        "manager",
+        "worker"
+      ]
+    },
+    "CloneRepository": {
+      "method": "repositories.clone",
+      "keys": [
+        "repositoryId",
+        "url",
+        "parentDirectory?"
+      ],
+      "rendererCharacter": 2599974,
+      "description": "Clones the git repository at `url` into a new folder in `parentDirectory` and adds it to Conductor, as the user does when they clone one in the app, and returns it like ListRepositories, with `path` where it was cloned. `parentDirectory` defaults to Conductor's repos folder (usually `~/conductor/repos`). A clone that takes long returns `timeout` while it keeps going: call again with the same `repositoryId` to wait for it. A failed clone this call started is cleaned up; retry a failed clone with a new `repositoryId`. A `repositoryId` of a repository with another URL is a `conflict`. Only call this when the user asks to add a repository or project. Before calling it, confirm the URL and where to clone it (Conductor's default folder, usually `~/conductor/repos`, or another they choose) with the user. Use your AskUserQuestion tool if you have one; otherwise ask in a message and wait for their reply. Generate a new UUID for `repositoryId`.",
+      "observed": [
+        "ordinary",
+        "manager",
+        "worker"
+      ]
+    },
+    "CreateRepository": {
+      "method": "repositories.create",
+      "keys": [
+        "repositoryId",
+        "name",
+        "parentDirectory?"
+      ],
+      "rendererCharacter": 2600215,
+      "description": "Creates a new git repository with one empty commit in a new folder `name` in `parentDirectory` and adds it to Conductor, as the user does when they start a project from scratch in the app, and returns it like ListRepositories, with `path` where it was created. `parentDirectory` defaults to Conductor's repos folder (usually `~/conductor/repos`). A folder that already exists is a `conflict`. It doesn't create a GitHub repository. Only call this when the user asks to start a new repository or project. Before calling it, confirm the name and where to create it (Conductor's default folder, usually `~/conductor/repos`, or another they choose) with the user. Use your AskUserQuestion tool if you have one; otherwise ask in a message and wait for their reply. Generate new UUIDs for the ids, and reuse the same ids when you retry: a retry returns what the first call created instead of creating it twice.",
+      "observed": [
+        "ordinary",
+        "manager",
+        "worker"
+      ]
+    },
+    "FindLocalRepositories": {
+      "method": "localRepositories.find",
+      "keys": [],
+      "rendererCharacter": 2600542,
+      "description": "Lists git repositories on this Mac that aren't added to Conductor yet, most recently used first. AddRepository adds one.",
+      "observed": [
+        "ordinary",
+        "manager",
+        "worker"
+      ]
+    },
+    "CreateProject": {
+      "method": "projects.create",
+      "keys": [
+        "projectId",
+        "name",
+        "repositoryIds"
+      ],
+      "rendererCharacter": 2600766,
+      "description": "Creates a project of repositories from ListRepositories, named `name`, as the user does in Conductor's settings. A workspace the user creates in it gets every repository. It fails while Conductor's local control plane or projects of several repositories are off. Only call this when the user asks to add a repository or project. Before calling it, confirm the project's name and repositories with the user. Use your AskUserQuestion tool if you have one; otherwise ask in a message and wait for their reply. Generate new UUIDs for the ids, and reuse the same ids when you retry: a retry returns what the first call created instead of creating it twice.",
+      "observed": [
+        "ordinary",
+        "manager",
+        "worker"
+      ]
+    },
+    "AddRepositoriesToProject": {
+      "method": "projects.addRepositories",
+      "keys": [
+        "newProjectId",
+        "projectId",
+        "repositoryIds",
+        "name?"
+      ],
+      "rendererCharacter": 2600936,
+      "description": "Adds repositories from ListRepositories to a project, as the user does with Add repos in its settings. `projectId` is a project's id from CreateProject, or a repository's id: every repository has its own project with its id. A project of several repositories gets the ones it doesn't have yet. A repository's own project can't hold others, so a new project is created with its repository and the added ones, named `name` or else their names joined with \" + \". `project` is where the repositories ended up, and `created` says whether it is new. It fails while Conductor's local control plane or projects of several repositories are off. Only call this when the user asks to add a repository or project. Before calling it, confirm the project's name and repositories (and, when `projectId` is a repository's, that a new project will be created) with the user. Use your AskUserQuestion tool if you have one; otherwise ask in a message and wait for their reply. Generate new UUIDs for the ids, and reuse the same ids when you retry: a retry returns what the first call created instead of creating it twice.",
+      "observed": [
+        "ordinary",
+        "manager",
+        "worker"
+      ]
+    },
+    "ListWorkspaceArtifacts": {
+      "method": "workspaces.listArtifacts",
+      "keys": [
+        "workspaceId",
+        "filter?",
+        "sort?",
+        "limit?",
+        "cursor?"
+      ],
+      "rendererCharacter": 2623674,
+      "description": "Lists the artifacts in a local workspace: the files in its `.context` directory that Conductor shows in the workspace's Artifacts tab, such as screenshots, plans and reports. Each item's `path` is absolute, so you can read the file directly. Sorted by `updatedAt` descending by default. Follow `nextCursor` until it is null to read every page; pass the same filter and sort with the cursor.",
+      "observed": [
+        "ordinary",
+        "manager",
+        "worker"
+      ]
+    },
+    "ListArtifactTemplates": {
+      "method": "artifactTemplates.list",
+      "keys": [
+        "filter?",
+        "sort?",
+        "limit?",
+        "cursor?"
+      ],
+      "rendererCharacter": 2624141,
+      "description": "Lists the user's artifact templates. A template is instructions plus example HTML for making an artifact, an HTML page Conductor shows in the chat. Templates belong to the user, not to a repository. `builtin` ones ship with Conductor and haven't been changed by the user. `version` is the template's latest saved version (null if it has none). Sorted by `name` ascending by default. It is `forbidden` while artifacts are turned off in Conductor, and a `conflict` while the templates folder holds files Conductor doesn't allow there. Follow `nextCursor` until it is null to read every page; pass the same filter and sort with the cursor.",
+      "observed": [
+        "ordinary",
+        "manager",
+        "worker"
+      ]
+    },
+    "GetArtifactTemplates": {
+      "method": "artifactTemplates.get",
+      "keys": [
+        "ids",
+        "versions?"
+      ],
+      "rendererCharacter": 2624701,
+      "description": "Gets artifact templates by id (1-100 ids from ListArtifactTemplates), in input order, each with its `instructions` and the absolute path of its example HTML (`htmlPath`), which you can read directly. Each template is its latest version unless `versions` maps its id to an older version number to read instead; use older versions only when the user asks about one. Ids without a template, or without the version asked for, are listed in `missingIds`, not returned as errors. It is `forbidden` while artifacts are turned off in Conductor, and a `conflict` while the templates folder holds files Conductor doesn't allow there.",
+      "observed": [
+        "ordinary",
+        "manager",
+        "worker"
+      ]
+    },
+    "CreateWorkspace": {
+      "method": "workspaces.create",
+      "keys": [
+        "workspaceId",
+        "repositoryId?",
+        "baseBranch?",
+        "name?",
+        "sectionId?",
+        "firstSession",
+        "userMessageIndex?"
+      ],
+      "rendererCharacter": 2625299,
+      "description": "Creates a local workspace, which gives the work its own files: a new git worktree and branch in a repository from ListRepositories, your own by default, with a first session that gets `firstSession.message`. It returns as soon as the workspace exists, `initializing`; Conductor then creates the worktree and runs the setup script, and sends the message once the workspace is ready. Wait for the session with WaitForSessions. If creation fails, the workspace becomes `failed` with a `failureReason`, or goes missing (GetWorkspaces lists it in `missingIds`) once Conductor cleans it up. Then create it again with a new `workspaceId`. Pass `sectionId` to put it in a custom section from ListSections; a section that doesn't exist is `not_found`, and Pinned is `forbidden`. Only call this when it's clear the user wants a new Conductor workspace rather than your built-in subagents or a session in an existing workspace. `agent`, `model` and `effort` come from ListModels; without `agent` and `model` the session starts on the user's default model. Muse Code, OpenCode and Antigravity need a `model`; OpenCode and Antigravity take no `effort`. Generate new UUIDs for the ids, and reuse the same ids when you retry: a retry returns what the first call created instead of creating it twice.",
+      "conductorDescription": "Creates a local workspace, which gives the work its own files: a new git worktree and branch in a repository from ListRepositories, your own by default, with a first session that gets `firstSession.message`. It returns as soon as the workspace exists, `initializing`; Conductor then creates the worktree and runs the setup script, and sends the message once the workspace is ready. If creation fails, the workspace becomes `failed` with a `failureReason`, or goes missing (GetWorkspaces lists it in `missingIds`) once Conductor cleans it up. Then create it again with a new `workspaceId`. Pass `sectionId` to put it in a custom section from ListSections; a section that doesn't exist is `not_found`, and Pinned is `forbidden`. Starting the worker files the turn's only unfiled user message under it, and none when the turn has none. `agent`, `model` and `effort` come from ListModels; without `agent` and `model` the session starts on the user's default model. Muse Code, OpenCode and Antigravity need a `model`; OpenCode and Antigravity take no `effort`. Generate new UUIDs for the ids, and reuse the same ids when you retry: a retry returns what the first call created instead of creating it twice.",
+      "observed": [
+        "ordinary",
+        "manager",
+        "worker"
+      ]
+    },
+    "ArchiveWorkspaces": {
+      "method": "workspaces.archive",
+      "keys": [
+        "ids"
+      ],
+      "rendererCharacter": 2625427,
+      "description": "Archives local workspaces and stops the sessions agents started in them, as the user does from the sidebar. A workspace where a session the user started is running reports `conflict`. Archiving an archived workspace is ok. Your own workspace can't be archived. Any local session or workspace can be changed, in any repository and including ones the user started, except your own session. Takes 1-20 ids and returns one result per id; a `timeout` result may still complete, so retry it with the same id.",
+      "observed": [
+        "ordinary",
+        "manager",
+        "worker"
+      ]
+    },
+    "CreateSession": {
+      "method": "sessions.create",
+      "keys": [
+        "sessionId",
+        "messageId",
+        "agent?",
+        "model?",
+        "effort?",
+        "title?",
+        "message",
+        "workspaceId?",
+        "userMessageIndex?"
+      ],
+      "rendererCharacter": 2625682,
+      "description": "Starts a new Conductor session (chat), a new agent with its own context window, and sends it `message`. It works in an existing workspace's files, your own by default. Only call this when it's clear the user wants a Conductor session rather than your built-in subagents: they ask for a new chat or session, or for work by another harness or model (such as Codex when you're Claude Code), which your subagents can't run. When the user asks for a subagent, use your built-in subagent tool, not this. If the session is created but the message isn't sent, `messageError` says why: retry with SendSessionMessage. Wait for it with WaitForSessions and read its reply with ListSessionMessages. `agent`, `model` and `effort` come from ListModels; without `agent` and `model` the session starts on the user's default model. Muse Code, OpenCode and Antigravity need a `model`; OpenCode and Antigravity take no `effort`. Generate new UUIDs for the ids, and reuse the same ids when you retry: a retry returns what the first call created instead of creating it twice.",
+      "conductorDescription": "Starts a new Conductor session (chat), a new agent with its own context window, and sends it `message`. It works in an existing workspace's files, your own by default. If the session is created but the message isn't sent, `messageError` says why: retry with SendSessionMessage. Starting the worker files the turn's only unfiled user message under it, and none when the turn has none. `agent`, `model` and `effort` come from ListModels; without `agent` and `model` the session starts on the user's default model. Muse Code, OpenCode and Antigravity need a `model`; OpenCode and Antigravity take no `effort`. Generate new UUIDs for the ids, and reuse the same ids when you retry: a retry returns what the first call created instead of creating it twice.",
+      "observed": [
+        "ordinary",
+        "manager",
+        "worker"
+      ]
+    },
+    "SendSessionMessage": {
+      "method": "sessions.sendMessage",
+      "keys": [
+        "sessionId",
+        "messageId",
+        "message",
+        "mode?"
+      ],
+      "rendererCharacter": 2625810,
+      "description": "Sends a message to a session in any local workspace, like a user message; the transcript shows it came from your session. By default it steers: a running session gets it during its current turn. Pass `mode: \"queue\"` to have it wait until the turn ends. Any local session or workspace can be changed, in any repository and including ones the user started, except your own session. Generate new UUIDs for the ids, and reuse the same ids when you retry: a retry returns what the first call created instead of creating it twice.",
+      "observed": [
+        "ordinary",
+        "manager",
+        "worker"
+      ]
+    },
+    "CancelSessions": {
+      "method": "sessions.cancel",
+      "keys": [
+        "ids"
+      ],
+      "rendererCharacter": 2626055,
+      "description": "Stops the running turn of sessions, like the stop button. Cancelling an idle session is ok. Any local session or workspace can be changed, in any repository and including ones the user started, except your own session. Takes 1-20 ids and returns one result per id; a `timeout` result may still complete, so retry it with the same id.",
+      "observed": [
+        "ordinary",
+        "manager",
+        "worker"
+      ]
+    },
+    "ResumeSession": {
+      "method": "sessions.resume",
+      "keys": [
+        "ids",
+        "resumeUserPaused?",
+        "allowRetry?",
+        "allowRerunSetup?"
+      ],
+      "rendererCharacter": 2602675,
+      "description": "Unsticks local sessions (chats) without you sending them a message. By itself it resumes a queue Conductor paused (the app restarted, or the turn before it failed), wakes message delivery that stalled, asks again for a cancel that hasn't settled, and retries a turn that failed before the agent did anything. `resumeUserPaused` also resumes a queue paused for any other reason, such as by the user or by a cancel. `allowRetry` also retries a turn that failed after the agent had started work, which can repeat side effects. `allowRerunSetup` reruns a failed workspace setup and does nothing else for that session in the same call. A retry sends the session one message from you, so it shows in its transcript: the failed turn's message again when the agent hadn't acted on it (unless the turn had attachments or a steering message, or was a command), otherwise a request to continue. It never cancels a running turn, answers a question, approval or plan, or drops, edits or reorders messages, and it leaves alone a session that is waiting on the user or on a usage limit. Each result lists the `actions` taken and the session's `health` afterwards. Any local session or workspace can be changed, in any repository and including ones the user started, except your own session. Takes 1-20 ids and returns one result per id; a `timeout` result may still complete, so retry it with the same id.",
+      "observed": [
+        "ordinary",
+        "manager",
+        "worker"
+      ]
+    },
+    "ArchiveSessions": {
+      "method": "sessions.archive",
+      "keys": [
+        "ids"
+      ],
+      "rendererCharacter": 2626227,
+      "description": "Archives sessions: closes their tabs and stops their agents. Archiving an archived session is ok. Any local session or workspace can be changed, in any repository and including ones the user started, except your own session. Takes 1-20 ids and returns one result per id; a `timeout` result may still complete, so retry it with the same id.",
+      "observed": [
+        "ordinary",
+        "manager",
+        "worker"
+      ]
+    },
+    "RenameSessions": {
+      "method": "sessions.rename",
+      "keys": [
+        "ids",
+        "title"
+      ],
+      "rendererCharacter": 2626358,
+      "description": "Renames sessions (chats) in local workspaces, your own included, to `title`. Usually pass one id. Takes 1-20 ids and returns one result per id; a `timeout` result may still complete, so retry it with the same id.",
+      "observed": [
+        "ordinary",
+        "manager",
+        "worker"
+      ]
+    },
+    "RenameWorkspaces": {
+      "method": "workspaces.rename",
+      "keys": [
+        "ids",
+        "name"
+      ],
+      "rendererCharacter": 2626584,
+      "description": "Renames local workspaces, your own included, to `name`, as the user does from the sidebar. The branch keeps its name. Usually pass one id. Takes 1-20 ids and returns one result per id; a `timeout` result may still complete, so retry it with the same id.",
+      "observed": [
+        "ordinary",
+        "manager",
+        "worker"
+      ]
+    },
+    "SetWorkspaceStatus": {
+      "method": "workspaces.setStatus",
+      "keys": [
+        "ids",
+        "status"
+      ],
+      "rendererCharacter": 2626856,
+      "description": "Sets the status (backlog, in-progress, in-review, done or canceled) of local workspaces, your own included, as the user does from the sidebar. `status: null` clears it, so the status follows the workspace's PR again (`statusSource` becomes `derived`). Setting the status a workspace already has is ok. Takes 1-20 ids and returns one result per id; a `timeout` result may still complete, so retry it with the same id.",
+      "observed": [
+        "ordinary",
+        "manager",
+        "worker"
+      ]
+    },
+    "MoveWorkspacesToSection": {
+      "method": "workspaces.moveToSection",
+      "keys": [
+        "ids",
+        "sectionId"
+      ],
+      "rendererCharacter": 2627139,
+      "description": "Moves local workspaces, your own included, into a custom section from ListSections, or out of their section with `sectionId: null`. A section that doesn't exist is `not_found`. The Pinned section is the user's: you can't move workspaces into it, and a pinned workspace reports `forbidden`. Sections group workspaces in the user's sidebar. They belong to the user, in the organization selected in Conductor. Takes 1-20 ids and returns one result per id; a `timeout` result may still complete, so retry it with the same id.",
+      "observed": [
+        "ordinary",
+        "manager",
+        "worker"
+      ]
+    },
+    "LinkPullRequest": {
+      "method": "workspaces.linkPullRequest",
+      "keys": [
+        "id",
+        "url",
+        "workspaceId?",
+        "repositoryId?",
+        "directory?"
+      ],
+      "rendererCharacter": 2627418,
+      "description": "Links a pull request to one repository (checkout) of a local workspace, your own by default, so Conductor shows it there. Call it with the URL `gh pr create` printed after you create a pull request. Pass `repositoryId` or `directory` (the checkout's folder) to choose the checkout. A workspace with one checkout needs neither; in one with several, a call with neither fails listing each checkout's folder and repository id. Linking a pull request the checkout already has returns that link. The URL isn't checked with GitHub. It fails while Conductor's local control plane is off. Generate new UUIDs for the ids, and reuse the same ids when you retry: a retry returns what the first call created instead of creating it twice.",
+      "observed": [
+        "ordinary",
+        "manager",
+        "worker"
+      ]
+    },
+    "UnlinkPullRequests": {
+      "method": "workspaces.unlinkPullRequests",
+      "keys": [
+        "ids"
+      ],
+      "rendererCharacter": 2628079,
+      "description": "Unlinks pull requests from local workspaces by link id from ListWorkspacePullRequests. Conductor doesn't link an unlinked pull request again on its own. Unlinking an unlinked pull request is ok. It fails while Conductor's local control plane is off. Takes 1-20 ids and returns one result per id; a `timeout` result may still complete, so retry it with the same id.",
+      "observed": [
+        "ordinary",
+        "manager",
+        "worker"
+      ]
+    },
+    "ListWorkspacePullRequests": {
+      "method": "workspaces.listPullRequests",
+      "keys": [
+        "workspaceId",
+        "filter?",
+        "sort?",
+        "limit?",
+        "cursor?"
+      ],
+      "rendererCharacter": 2628419,
+      "description": "Lists the pull requests linked to a local workspace's repositories (checkouts), with the link `id` UnlinkPullRequests takes. `filter.repositoryId` keeps one checkout's. Sorted by `linkedAt` ascending by default. Follow `nextCursor` until it is null to read every page; pass the same filter and sort with the cursor.",
+      "observed": [
+        "ordinary",
+        "manager",
+        "worker"
+      ]
+    },
+    "ListSections": {
+      "method": "sections.list",
+      "keys": [
+        "filter?",
+        "sort?",
+        "limit?",
+        "cursor?"
+      ],
+      "rendererCharacter": 2628801,
+      "description": "Lists the sidebar sections, custom ones and Pinned (`kind`). A workspace's `sectionId` says which one it's in. Sections group workspaces in the user's sidebar. They belong to the user, in the organization selected in Conductor. Sorted by `sortOrder` ascending (the sidebar's order) by default. Follow `nextCursor` until it is null to read every page; pass the same filter and sort with the cursor.",
+      "observed": [
+        "ordinary",
+        "manager",
+        "worker"
+      ]
+    },
+    "GetSections": {
+      "method": "sections.get",
+      "keys": [
+        "ids"
+      ],
+      "rendererCharacter": 2629150,
+      "description": "Gets sidebar sections by id (1-100 ids), in input order. Ids that aren't the user's sections in the selected organization are listed in `missingIds`.",
+      "observed": [
+        "ordinary",
+        "manager",
+        "worker"
+      ]
+    },
+    "CreateSection": {
+      "method": "sections.create",
+      "keys": [
+        "sectionId",
+        "name",
+        "emoji?"
+      ],
+      "rendererCharacter": 2629393,
+      "description": "Creates a custom sidebar section at the end of the user's sections, to move workspaces into with MoveWorkspacesToSection. Create one only when it helps the user find your work, and check ListSections for a fitting one first. Sections group workspaces in the user's sidebar. They belong to the user, in the organization selected in Conductor. Generate new UUIDs for the ids, and reuse the same ids when you retry: a retry returns what the first call created instead of creating it twice.",
+      "observed": [
+        "ordinary",
+        "manager",
+        "worker"
+      ]
+    },
+    "RenameSections": {
+      "method": "sections.rename",
+      "keys": [
+        "ids",
+        "name"
+      ],
+      "rendererCharacter": 2629734,
+      "description": "Renames custom sidebar sections to `name`, keeping their emoji. Usually pass one id. A section that doesn't exist is `not_found`, and the Pinned section is `forbidden`. Sections group workspaces in the user's sidebar. They belong to the user, in the organization selected in Conductor. Takes 1-20 ids and returns one result per id; a `timeout` result may still complete, so retry it with the same id.",
+      "observed": [
+        "ordinary",
+        "manager",
+        "worker"
+      ]
+    },
+    "DeleteSections": {
+      "method": "sections.delete",
+      "keys": [
+        "ids"
+      ],
+      "rendererCharacter": 2630034,
+      "description": "Deletes custom sidebar sections. Their workspaces stay, outside any section. Deleting a section that doesn't exist is ok. The Pinned section is `forbidden`. Sections group workspaces in the user's sidebar. They belong to the user, in the organization selected in Conductor. Takes 1-20 ids and returns one result per id; a `timeout` result may still complete, so retry it with the same id.",
+      "observed": [
+        "ordinary",
+        "manager",
+        "worker"
+      ]
+    },
+    "CreateArtifactTemplate": {
+      "method": "artifactTemplates.create",
+      "keys": [
+        "name",
+        "description",
+        "instructions",
+        "htmlPath?"
+      ],
+      "rendererCharacter": 2630330,
+      "description": "Saves a new artifact template to the user's library: `instructions` for making this kind of artifact, plus example HTML copied from `htmlPath`, a file in your workspace of at most 8 MB (a blank page without one). Create one when the user asks to save an artifact or a page design for reuse. `name` is the template's id. A name the user already has a template under is a `conflict`: change that one with UpdateArtifactTemplates. Retrying with the same name, description and instructions returns the template the first call made. It is `forbidden` while artifacts are turned off in Conductor, and a `conflict` while the templates folder holds files Conductor doesn't allow there.",
+      "observed": [
+        "ordinary",
+        "manager",
+        "worker"
+      ]
+    },
+    "UpdateArtifactTemplates": {
+      "method": "artifactTemplates.update",
+      "keys": [
+        "ids",
+        "description?",
+        "instructions?",
+        "htmlPath?"
+      ],
+      "rendererCharacter": 2630991,
+      "description": "Changes the user's artifact templates: any of `description`, `instructions` and the example HTML (copied from `htmlPath`, a file in your workspace). Fields you leave out stay as they are. Usually pass one id. Each change is saved as the template's next version, returned as `version`; a change that leaves the template as it was returns its latest version instead. A template that doesn't exist is `not_found`. It is `forbidden` while artifacts are turned off in Conductor, and a `conflict` while the templates folder holds files Conductor doesn't allow there. Takes 1-20 ids and returns one result per id; a `timeout` result may still complete, so retry it with the same id.",
+      "observed": [
+        "ordinary",
+        "manager",
+        "worker"
+      ]
+    },
+    "DeleteArtifactTemplates": {
+      "method": "artifactTemplates.delete",
+      "keys": [
+        "ids"
+      ],
+      "rendererCharacter": 2631554,
+      "description": "Deletes the user's artifact templates from their library. Deleting a template that doesn't exist is ok. Built-in templates can't be deleted: the user can disable them in Settings → Artifacts. It is `forbidden` while artifacts are turned off in Conductor, and a `conflict` while the templates folder holds files Conductor doesn't allow there. Takes 1-20 ids and returns one result per id; a `timeout` result may still complete, so retry it with the same id.",
+      "observed": [
+        "ordinary",
+        "manager",
+        "worker"
+      ]
+    },
+    "PublishArtifact": {
+      "method": "artifacts.publish",
+      "keys": [
+        "directory",
+        "template?",
+        "templateVersion?"
+      ],
+      "rendererCharacter": 2631885,
+      "description": "Publishes an artifact, an HTML page Conductor shows in the chat, from `.context/artifacts/<directory>/index.html` in your own workspace (at most 8 MB). It saves the page as the artifact's next version, with the JSON in `data.json` next to it (if any) written into the page as its data and the CSS in `theme.css` and `tokens.css` (if any, at most 256 KB each) added to the page, and returns the artifact's `id` and `version`. Put `embed` in your reply to show it. When you built the page from a template, pass its `id` as `template` and the `version` GetArtifactTemplates returned as `templateVersion`: the saved version records the template and that version. Publishing a page that hasn't changed returns its latest version instead of adding one, so a retry is safe. `warnings` lists what to fix, such as a page that calls `postMessage` itself instead of using the `conductor` library. It is `forbidden` while artifacts are turned off in Conductor.",
+      "observed": [
+        "ordinary",
+        "manager",
+        "worker"
+      ]
+    },
+    "CopyArtifacts": {
+      "method": "artifacts.copy",
+      "keys": [
+        "ids",
+        "sourceWorkspaceId",
+        "destinationWorkspaceId?",
+        "destination?"
+      ],
+      "rendererCharacter": 2632397,
+      "description": "Copies artifacts (files or folders, such as a published artifact's `.context/artifacts/<directory>`) from one local workspace's `.context` folder to another's, like `cp`. `ids` are absolute paths from ListWorkspaceArtifacts or under `.context/artifacts/`, in `sourceWorkspaceId`. `destinationWorkspaceId` defaults to your own workspace. Without `destination`, each copy keeps its path inside `.context`. A `destination` ending in `/` is a folder in the destination's `.context` to copy into; any other `destination` is the copy's new path and takes a single id. A published artifact copied into the destination's `.context/artifacts/<directory>` becomes the destination's own artifact: it keeps its versions, gets a new `id` in its `.artifact.json`, and shows in the destination's Artifacts panel without publishing it again. Publishing it later adds the copy's next version, not the source's. It never overwrites: a file already at the copy's path is fine when its contents are the same (or, for `.artifact.json`, when it holds an id), so a retry is safe, and a `conflict` otherwise. Each successful result has the copy's absolute `path`. Takes 1-20 ids and returns one result per id.",
+      "observed": [
+        "ordinary",
+        "manager",
+        "worker"
+      ]
+    },
+    "browser_open": {
+      "method": "browser.open",
+      "keys": [
+        "url?",
+        "port?",
+        "newTab?"
+      ],
+      "rendererCharacter": 2579531,
+      "description": "Opens a page in the Browser in Conductor's Preview panel the user is watching, in your own workspace, and returns its `tabId`. Pass `url`, or `port` for this workspace's dev server on that localhost port; with neither, it shows the Browser's current tab. It reuses the tab already showing the URL's site unless `newTab` is true. When the user is looking at your workspace it shows the tab in the panel, opening the panel if needed; when they aren't, it marks the tab for them and nothing on their screen moves. `outcome` says which happened. It never takes keyboard focus. Acts on the Browser in Conductor's Preview panel the user is watching, in your own workspace. It fails while Conductor isn't open or \"Allow agents to use previews\" is off in Conductor's Settings > General."
+    },
+    "browser_tabs": {
+      "method": "browser.listTabs",
+      "keys": [],
+      "rendererCharacter": 2580229,
+      "description": "Lists the tabs of the Browser in Conductor's Preview panel the user is watching, in your own workspace, with each one's `tabId`, URL and title. `isActive` marks the tab the Browser shows. Acts on the Browser in Conductor's Preview panel the user is watching, in your own workspace. It fails while Conductor isn't open or \"Allow agents to use previews\" is off in Conductor's Settings > General."
+    },
+    "browser_navigate": {
+      "method": "browser.navigate",
+      "keys": [
+        "tabId?",
+        "url?",
+        "action?"
+      ],
+      "rendererCharacter": 2580540,
+      "description": "Loads `url` in a tab of the Browser in Conductor's Preview panel the user is watching, or goes `back`, `forward` or `reload`s it with `action`. Pass one of `url` and `action`. Waits for the page to load, up to a few seconds. `tabId` comes from browser_open or browser_tabs; without it, the tab the Browser shows is used. Acts on the Browser in Conductor's Preview panel the user is watching, in your own workspace. It fails while Conductor isn't open or \"Allow agents to use previews\" is off in Conductor's Settings > General."
+    },
+    "browser_snapshot": {
+      "method": "browser.snapshot",
+      "keys": [
+        "tabId?",
+        "includeScreenshot?"
+      ],
+      "rendererCharacter": 2580895,
+      "description": "Reads a tab of the Browser in Conductor's Preview panel the user is watching: its URL, title, accessibility tree with `ref_N` refs for browser_act and browser_wait_for, visible text, and the console messages and failed requests since your last snapshot of the tab. A ref names the same element until the page navigates. Take a new snapshot after the page changes. `includeScreenshot` adds an image of what the tab shows. `tabId` comes from browser_open or browser_tabs; without it, the tab the Browser shows is used. Acts on the Browser in Conductor's Preview panel the user is watching, in your own workspace. It fails while Conductor isn't open or \"Allow agents to use previews\" is off in Conductor's Settings > General."
+    },
+    "browser_act": {
+      "method": "browser.act",
+      "keys": [
+        "tabId?",
+        "actions"
+      ],
+      "rendererCharacter": 2581443,
+      "description": "Clicks, types and presses keys in a tab of the Browser in Conductor's Preview panel the user is watching, in order, as real input. Each action targets a `ref` from your latest browser_snapshot, or `x`/`y` page coordinates in CSS pixels of the visible area. `click` and `hover` take a ref or x/y; `type` replaces the text of the ref's field with `text` (without a ref, it types into the focused element); `press` presses `key`, such as Enter, Tab, Escape, ArrowDown or Meta+A, in the ref's element or the focused one; `select` picks the option with `value` or that label in a `<select>` ref; `scroll` scrolls a ref into view, or the page by `y` pixels (negative is up). Every action needs `summary`, one line the user sees, such as \"Click Sign in\". It stops at the first failed action. Take a new snapshot afterwards to see the result. `tabId` comes from browser_open or browser_tabs; without it, the tab the Browser shows is used. Acts on the Browser in Conductor's Preview panel the user is watching, in your own workspace. It fails while Conductor isn't open or \"Allow agents to use previews\" is off in Conductor's Settings > General."
+    },
+    "browser_screenshot": {
+      "method": "browser.screenshot",
+      "keys": [
+        "tabId?",
+        "fullPage?"
+      ],
+      "rendererCharacter": 2582409,
+      "description": "Takes a screenshot of a tab of the Browser in Conductor's Preview panel the user is watching: what the tab shows, or the whole page with `fullPage`. Use it when how the page looks matters; browser_snapshot is cheaper for reading and acting. `tabId` comes from browser_open or browser_tabs; without it, the tab the Browser shows is used. Acts on the Browser in Conductor's Preview panel the user is watching, in your own workspace. It fails while Conductor isn't open or \"Allow agents to use previews\" is off in Conductor's Settings > General."
+    },
+    "browser_wait_for": {
+      "method": "browser.waitFor",
+      "keys": [
+        "tabId?",
+        "text?",
+        "selectorRef?",
+        "timeoutMs?"
+      ],
+      "rendererCharacter": 2582781,
+      "description": "Waits until `text` shows on a tab of the Browser in Conductor's Preview panel the user is watching, or the element `selectorRef` (a ref from browser_snapshot) is on the page, for at most `timeoutMs` (default 5000, at most 30000). `found` is false when it timed out. `tabId` comes from browser_open or browser_tabs; without it, the tab the Browser shows is used. Acts on the Browser in Conductor's Preview panel the user is watching, in your own workspace. It fails while Conductor isn't open or \"Allow agents to use previews\" is off in Conductor's Settings > General."
+    },
+    "browser_evaluate": {
+      "method": "browser.evaluate",
+      "keys": [
+        "tabId?",
+        "expression"
+      ],
+      "rendererCharacter": 2583177,
+      "description": "A debugging tool: runs a JavaScript expression in the page of a tab of the Browser in Conductor's Preview panel the user is watching, awaits it if it's a promise, and returns its value as JSON (at most 20 KB). Prefer browser_snapshot and browser_act to read and drive pages. `tabId` comes from browser_open or browser_tabs; without it, the tab the Browser shows is used. Acts on the Browser in Conductor's Preview panel the user is watching, in your own workspace. It fails while Conductor isn't open or \"Allow agents to use previews\" is off in Conductor's Settings > General."
+    },
+    "ios_simulator_open": {
+      "method": "iosSimulator.open",
+      "keys": [
+        "appPath?",
+        "bundleId?",
+        "url?",
+        "device?"
+      ],
+      "rendererCharacter": 2592862,
+      "description": "Starts your workspace's iOS Simulator device and waits for it, up to 20 seconds. `state` is `ready` once you can use it; while it's `preparing` (the first start can take several minutes), call it again to keep waiting. Pass `device`, an `id` from ios_simulator_list_devices, to make that simulator your workspace's device first, as picking it in the iOS Simulator panel does; the user's panel switches to it too. Without `device`, it keeps your workspace's current device. Pass `appPath`, a built `.app` inside your workspace, to install and launch it; `bundleId` to launch an installed app; or `url` to open a URL or deep link (it taps Open when iOS asks whether to open it in its app). Pass at most one; it runs once the device is ready. A large app can take minutes to install: `state` stays `preparing` while it installs, and calling again with the same `appPath` keeps waiting and then launches it. Once it's ready, it returns the device's `udid` and `deviceName`. Pass them to xcodebuild, simctl or your project's own scripts to run your app on this device instead of on another simulator. Terminals, scripts and chats that start after the device exists also have its udid in `CONDUCTOR_IOS_SIMULATOR_UDID`; if your environment doesn't have it yet, set it yourself when you run a project script, such as `CONDUCTOR_IOS_SIMULATOR_UDID=<udid> <script>`. When the user is looking at your workspace it shows the device in the Preview panel; when they aren't, it marks the panel's tab for them and nothing on their screen moves. `outcome` and `panelMessage` say which happened. It acts on your own workspace's device in the iOS Simulator of Conductor's Preview panel, which the user sees too. It fails while Conductor's window isn't open, or when the user doesn't let agents use the iOS Simulator (Conductor asks them the first time)."
+    },
+    "ios_simulator_list_devices": {
+      "method": "iosSimulator.listDevices",
+      "keys": [],
+      "rendererCharacter": 2594586,
+      "description": "Lists the simulators your workspace can use, the same choices as the iOS Simulator panel's device menu: your workspace's own simulator (`workspace_simulator`, which Conductor creates and deletes with the workspace) when the user keeps per-workspace simulators on, and the user's own simulators (`user_simulator`, shared with anything else that uses them). `current` marks your workspace's device. To switch, pass a device's `id` as ios_simulator_open `device`. It acts on your own workspace's device in the iOS Simulator of Conductor's Preview panel, which the user sees too. It fails while Conductor's window isn't open, or when the user doesn't let agents use the iOS Simulator (Conductor asks them the first time)."
+    },
+    "ios_simulator_screenshot": {
+      "method": "iosSimulator.screenshot",
+      "keys": [],
+      "rendererCharacter": 2595193,
+      "description": "Takes a screenshot of your workspace's iOS Simulator. One pixel of the image is one point, the unit ios_simulator_act takes. Use it when how the screen looks matters; ios_simulator_snapshot is cheaper for reading and acting. It acts on your own workspace's device in the iOS Simulator of Conductor's Preview panel, which the user sees too. It fails while Conductor's window isn't open, or when the user doesn't let agents use the iOS Simulator (Conductor asks them the first time)."
+    },
+    "ios_simulator_snapshot": {
+      "method": "iosSimulator.snapshot",
+      "keys": [
+        "includeScreenshot?"
+      ],
+      "rendererCharacter": 2595558,
+      "description": "Reads the accessibility elements on your workspace's iOS Simulator screen: one line per element with its ref (such as `s2e5`) for ios_simulator_act, its role, label, value, and frame in points. A ref names the same element until your next ios_simulator_act. Take a new snapshot after the screen changes. `includeScreenshot` adds an image of the screen. It acts on your own workspace's device in the iOS Simulator of Conductor's Preview panel, which the user sees too. It fails while Conductor's window isn't open, or when the user doesn't let agents use the iOS Simulator (Conductor asks them the first time)."
+    },
+    "ios_simulator_act": {
+      "method": "iosSimulator.act",
+      "keys": [
+        "actions"
+      ],
+      "rendererCharacter": 2596046,
+      "description": "Taps, swipes and types on your workspace's iOS Simulator, in order, as real touches and keys. `tap` takes a `ref` from your latest ios_simulator_snapshot, or `x`/`y` in points, and `durationMs` for a long press; `swipe` goes from a ref or `x`/`y` to `toX`/`toY` over `durationMs` (default 300); `type` types `text` into the focused field (US keyboard characters only); `home` goes to the Home Screen; `app_switcher` opens the app switcher; `set_pasteboard` puts `text` on the device's pasteboard, so a paste in the app pastes it (the device's pasteboard otherwise follows the Mac's clipboard). Every action needs `summary`, one line the user sees, such as \"Tap Sign in\". It stops at the first failed action. Take a new snapshot afterwards to see the result. It acts on your own workspace's device in the iOS Simulator of Conductor's Preview panel, which the user sees too. It fails while Conductor's window isn't open, or when the user doesn't let agents use the iOS Simulator (Conductor asks them the first time)."
+    },
+    "UpdateUser": {
+      "method": "conductor.updateUser",
+      "keys": [
+        "message?",
+        "priority?",
+        "sessionIds?",
+        "userMessageIndex?",
+        "replyTo?",
+        "status?"
+      ],
+      "rendererCharacter": 2612324,
+      "description": "Shows `message` (Markdown) to the user in your chat and marks it unread. Artifact embeds and `.context` images render inline and count as no length; a link counts as its label and a pull request URL as its #number. `status` finishes `<your name> is ___` until your next UpdateUser: an -ing phrase in plain words that names your workers' work as your own, with no ids, paths, #numbers or past tense. Omit it to clear it. Call with only `status` before you start each step. `priority`: P2 (inform, the default, at most 200 characters) for a short answer or confirmation. P0 (notify, at most 200) for a failure or blocker that needs the user; only P0 plays a sound and shows a notification. P1 (present, at most 600) only for an answer, findings or a report the user explicitly asked for, never for an update, finished work or a confirmation; for more, publish an artifact and send a short summary with its embed. List only the workers the message is directly about in `sessionIds`, usually one. Naming them files the user's message under them, and the chat lists them under your message, so don't name them in it.",
+      "observed": [
+        "manager"
+      ]
+    },
+    "TagMessages": {
+      "method": "conductor.tagMessages",
+      "keys": [
+        "target",
+        "sessionIds",
+        "remove?"
+      ],
+      "rendererCharacter": 2613623,
+      "description": "Files a user message in your chat under the workers it's directly about (`sessionIds`), usually one, not ones whose work is only related. Use it for a message you pass to a worker with SendSessionMessage, which files nothing, and to correct a filing. `target` is \"latestUserMessage\" or `{ index }` from ListSessionMessages on your own chat. `remove` takes the workers off the message.",
+      "observed": [
+        "manager"
+      ]
+    },
+    "SetGuideline": {
+      "method": "conductor.setGuideline",
+      "keys": [
+        "guideline"
+      ],
+      "rendererCharacter": 2614126,
+      "description": "Replaces your whole guideline in CONDUCTORS.md: the short Markdown that defines your role, rules and principles, which the user and other Conductors read.",
+      "observed": [
+        "manager"
+      ]
+    },
+    "SuggestAction": {
+      "method": "conductor.suggestAction",
+      "keys": [
+        "action"
+      ],
+      "rendererCharacter": 2614400,
+      "description": "Shows the user a card in your chat for a step only they can take in the app. Send an UpdateUser first saying why; the card has no text of its own. `connect-folder` opens Finder to add a git repository from this Mac; `connect-remote-repo` opens the app's clone form, which lists their recent GitHub repositories once GitHub is connected; `connect-github` signs in to GitHub, with the Conductor GitHub app recommended and the gh CLI or a token as alternatives; `connect-mcp` opens the MCP server settings; `create-conductor` opens the New Conductor form, where they pick its name and model themselves; `change-model` shows a picker that switches your own chat model. `connect-github` returns `githubLogin` when GitHub is already connected; the card then only says so, so go on with the next step. Otherwise end your turn after it: when they add a repository or connect GitHub, a message from them in your chat says so; the other actions send nothing.",
+      "observed": [
+        "manager"
+      ]
+    },
+    "CreateConductor": {
+      "method": "conductor.create",
+      "keys": [
+        "conductorId",
+        "name",
+        "guideline?",
+        "brief?"
+      ],
+      "rendererCharacter": 2615462,
+      "description": "Creates another Conductor for the user, with its own chat in the sidebar. Use it only when the user asks for a new Conductor. `guideline` defines its role, rules and principles. `brief` is its first message, from you: what it's for and any work to start. Without one, it greets the user. Generate new UUIDs for the ids, and reuse the same ids when you retry: a retry returns what the first call created instead of creating it twice.",
+      "observed": [
+        "manager"
+      ]
+    },
+    "AdoptWorkspace": {
+      "method": "conductor.adoptWorkspace",
+      "keys": [
+        "workspaceId"
+      ],
+      "rendererCharacter": 2615892,
+      "description": "Makes one of the user's workspaces your worker. Use it only when the user asks you to take a workspace over, e.g. one they @-mention. It takes over the whole workspace, never one chat of it: every open chat there that doesn't report to you yet starts reporting to you. A chat that another open chat there started is left alone unless it already reports to a Conductor. Only the most recently active of the chats that start reporting is told to report, and that report is your briefing, so don't message the workspace's chats before it arrives. The others learn they report to you with their next message. The result has the workspace's state now and every open chat there that reports to you in `workers`. Calling it again when every open chat there already reports to you sends no handoff and returns `adopted` false.",
+      "observed": [
+        "manager"
+      ]
+    },
+    "ReportToConductor": {
+      "method": "workers.report",
+      "keys": [
+        "messageId",
+        "report"
+      ],
+      "rendererCharacter": 2616823,
+      "description": "Sends your turn's report to your Conductor. Call it once, last, then end your turn; never for progress. Set your workspace's status first if your Conductor instructions tell you to. `report` is a concise, self-contained Markdown summary: what you did or found, your pull request's full URL and whether it merged, the tests you ran and how they went, anything blocking you or left undone, your question if you have one, the artifact embeds and Markdown images from your `.context` folder that show your work, and the one git-state line your Conductor instructions name, last. Generate new UUIDs for the ids, and reuse the same ids when you retry: a retry returns what the first call created instead of creating it twice.",
+      "observed": [
+        "worker"
+      ]
+    },
+    "GetSystemStatus": {
+      "method": "system.status",
+      "keys": [],
+      "rendererCharacter": 2617522,
+      "description": "Returns this Mac's CPU load per core, memory pressure, free disk space and running sessions per repository (null for folders). Check it before you start workers when the Mac may be busy. A null load means this Mac can't report it yet. It never refuses work.",
+      "observed": [
+        "manager"
+      ]
+    },
+    "AskDecision": {
+      "method": "decisions.ask",
+      "keys": [
+        "askId",
+        "key",
+        "question",
+        "context?",
+        "options",
+        "artifact?",
+        "recommendedOptionId?",
+        "allowText?",
+        "multiSelect?",
+        "priority?",
+        "sessionIds?",
+        "userMessageIndex?"
+      ],
+      "rendererCharacter": 2617892,
+      "description": "Asks the user a lasting decision, shown as a card in your chat until answered. It returns at once; the answer reaches you later as a message. The card is your message about it: send no UpdateUser announcing or restating it. Pass one artifact that shows every option in `artifact`, not on each option or in `context`; give options their own `media` only when each has a different visual. `artifact` and `media` don't mix. List only the workers whose work it directly decides in `sessionIds`. Naming them files the user's message under them. Asking the same open decision again changes nothing (`asked` false). Generate new UUIDs for the ids, and reuse the same ids when you retry: a retry returns what the first call created instead of creating it twice.",
+      "observed": [
+        "manager"
+      ]
+    },
+    "WithdrawDecision": {
+      "method": "decisions.withdraw",
+      "keys": [
+        "id",
+        "reason"
+      ],
+      "rendererCharacter": 2618665,
+      "description": "Withdraws one of your open decisions with a `reason`. Withdrawing it again changes nothing; any other closed decision is a `conflict`.",
+      "observed": [
+        "manager"
+      ]
+    },
+    "ListDecisions": {
+      "method": "decisions.list",
+      "keys": [
+        "filter?",
+        "sort?",
+        "limit?",
+        "cursor?"
+      ],
+      "rendererCharacter": 2618907,
+      "description": "Lists your decisions, newest first, with how each closed. Follow `nextCursor` until it is null to read every page; pass the same filter and sort with the cursor.",
+      "observed": [
+        "manager"
+      ]
+    },
+    "DiffComment": {
+      "method": null,
+      "description": "Use this tool to leave review feedback on the user's diff in Conductor's Checks panel. Each comment targets a specific file and line number. Prefer this tool over posting review feedback to GitHub unless the user explicitly asks you to comment on GitHub. Prefer plain text over markdown formatting.",
+      "keys": [
+        "comments"
+      ],
+      "observed": [
+        "ordinary",
+        "manager",
+        "worker"
+      ]
+    },
+    "GetDiffComments": {
+      "method": null,
+      "description": "Use this tool to read the review comments the user has left on the workspace diff, e.g. when the user asks you to \"address the comments\", \"read my review comments\", or \"look at the comments in the Changes panel\". These are the same comments shown in Conductor's Changes tab (they exist before any PR is opened), including comments left by the user, by an agent, and synced from GitHub. Reading comments does not change or resolve them. With file: 'path/to/file', returns only the comments on that file. With no parameters, returns every active comment on the diff.",
+      "keys": [
+        "file?"
+      ],
+      "observed": [
+        "ordinary",
+        "manager",
+        "worker"
+      ]
+    },
+    "GetRepositorySettings": {
+      "method": null,
+      "description": "Returns the Conductor settings of this workspace's repository on the user's Mac: the setup script (runs when a workspace is created), the archive script (runs before a workspace is archived), the run mode, and the actions (commands the user starts from the workspace, such as a dev server). Each script and the run mode has a source: \"repository\" (set for this repository), \"managed\" (set by the organization), or \"default\"; only editable ones can be changed. Hidden actions exist but aren't shown in the workspace. Read these before changing them with UpdateRepositorySettings.",
+      "keys": [],
+      "observed": [
+        "ordinary",
+        "manager",
+        "worker"
+      ]
+    },
+    "GetTerminalOutput": {
+      "method": null,
+      "description": "Use this tool to view terminal output in the user's workspace. This is helpful when:\n- You need to see the output of a running command (like a dev server)\n- You want to check for errors or logs from a build/test process\n- The user mentions output they're seeing in their terminal\n- You need to debug issues with a running process\n\nReturns the terminal output along with information about what type of terminal it came from.",
+      "keys": [
+        "maxLines?",
+        "source?"
+      ],
+      "observed": [
+        "ordinary",
+        "manager",
+        "worker"
+      ]
+    },
+    "GetWorkspaceDiff": {
+      "method": null,
+      "description": "You can use this tool to see what the user is currently working on, or when the user refers to the \"workspace diff\", \"PR diff\", or \"all changes\". This compares all changes on the current branch (including uncommitted changes) against the merge base.\nIt's the same diff the user will see in the Conductor UI, and the same diff that will be used in any PRs.\nWith stat: true, returns git diff --stat style output showing per-file statistics. With file: 'path/to/file', returns the full unified diff for that specific file. With no parameters, returns the full unified diff for all changes.",
+      "keys": [
+        "file?",
+        "stat?"
+      ],
+      "observed": [
+        "ordinary",
+        "manager",
+        "worker"
+      ]
+    },
+    "UpdateRepositorySettings": {
+      "method": null,
+      "description": "Save Conductor settings for this workspace's repository on the user's Mac. This is how to configure Conductor's setup script, archive script, run mode, and actions; Conductor does not read .conductor/settings.toml, .conductor/settings.local.toml, or conductor.json. Only the fields you pass change. Scripts and actions run from the workspace directory in a non-interactive zsh shell. The settings apply to all of this repository's workspaces on this Mac; a new setup script runs in workspaces created after the change. Returns the repository's settings after the update.",
+      "keys": [
+        "actions?",
+        "archiveScript?",
+        "removeActionIds?",
+        "runMode?",
+        "setupScript?"
+      ],
+      "observed": [
+        "ordinary",
+        "manager",
+        "worker"
+      ]
+    }
+  }
+}

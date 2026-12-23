@@ -52,6 +52,7 @@ struct ChatScreen: View {
     var openSteps: Set<String> = []
     /// A block of a step pushed full screen.
     @State private var step: PhoneStepDetail?
+    @AppStorage(PhoneStepGroup.thoughtsKey, store: PhoneStepGroup.openStore) private var showsThoughts: Bool?
     /// The pull request of the workspace, in the Chats sheet: a host's chat only.
     var ship: PhoneShipEntry? = nil
     var changes: PhoneChangesEntry? = nil
@@ -101,8 +102,15 @@ struct ChatScreen: View {
         return artifacts?(calls)
     }
 
+    private var hidesThoughts: Bool { live != nil && showsThoughts == false }
+
+    private var stepRoute: PhoneAttachmentTarget.Route? {
+        live.map { .init(recordID: $0.values.recordID ?? "", workspaceID: workspace.id, chatID: $0.values.chatID) }
+    }
+
     var body: some View {
         let dock = live.flatMap(PhoneApprovalDock.init)
+        let thought = step?.thoughtID == nil ? nil : step?.current(in: blocks, on: stepRoute, hidesThoughts: hidesThoughts)
         let info = dock == nil && !thread ? live.flatMap { ship?.bar?($0.values) } : nil
         let track = shipRoute != nil && PhoneCompactProgress.fits(height: height) ? info?.progress : nil
         VStack(spacing: 0) {
@@ -122,7 +130,8 @@ struct ChatScreen: View {
                 HostRowSlot { NewerHostBar(banner: banner, close: hostActions.closeNewer) }
             }
             if live.map({ PhoneChatStarter.shows($0.values) }) != true {
-                ChatList(blocks: blocks, live: live, dockedID: dock?.entryID, openSteps: openSteps, preview: preview,
+                ChatList(blocks: hidesThoughts ? blocks.compactMap(PhoneStepGroup.withoutThoughts) : blocks,
+                         live: live, dockedID: dock?.entryID, openSteps: openSteps, showsThoughts: !hidesThoughts, preview: preview,
                          replyPages: replyPages)
                     .frame(minHeight: 0, maxHeight: .infinity)
                     .overlay(alignment: .top) { fade(from: .bottom, to: .top, height: K.fadeTop) }
@@ -231,8 +240,24 @@ struct ChatScreen: View {
                     if live.values.chatID != chat { live.actions.selectChat(chat) }
                 }))
         }
-        .environment(\.phoneOpenStep, { step = $0 })
-        .navigationDestination(item: $step) { PhoneStepDetailScreen(detail: $0).phoneHidesNavigationBar() }
+        .environment(\.phoneOpenStep, { requested in
+            var selection = requested
+            if selection.thoughtID != nil {
+                guard !hidesThoughts else { return }
+                selection.route = stepRoute
+            }
+            step = selection
+        })
+        .navigationDestination(item: $step) { selection in
+            if selection.thoughtID == nil {
+                PhoneStepDetailScreen(detail: selection).phoneHidesNavigationBar()
+            } else if selection == step, let thought {
+                PhoneStepDetailScreen(detail: thought).phoneHidesNavigationBar()
+            }
+        }
+        .onChange(of: step?.thoughtID != nil && thought == nil) { _, invalid in
+            if invalid { step = nil }
+        }
     }
 
     /// The host is not current: no new chat.
@@ -817,6 +842,9 @@ private struct ChatList: View {
     var live: ChatLive?
     var dockedID: String?
     var openSteps: Set<String> = []
+    var showsThoughts: Bool
+    @AppStorage(PhoneStepGroup.openKey, store: PhoneStepGroup.openStore) private var opensTools: Bool?
+    @AppStorage(PhoneChatEntry.timesKey, store: PhoneStepGroup.openStore) private var showsTimes: Bool?
 
     var preview: PhoneChangesPreview?
     let replyPages: @MainActor () -> PhoneArtifacts?
@@ -856,7 +884,7 @@ private struct ChatList: View {
     @State private var reader = Reader()
     @State private var atTop = false
 
-    private var working: String? { live.flatMap { PhoneWorkingLine.label(for: $0.values) } }
+    private var working: String? { live.flatMap { PhoneWorkingLine.label(for: $0.values, showsThoughts: showsThoughts) } }
 
     var body: some View {
         let target = phase == .active && sheet == nil && blocks.contains(where: { !$0.artifactPaths.isEmpty })
@@ -924,7 +952,10 @@ private struct ChatList: View {
             }
             .onChange(of: target) { if artifact?.source.target != target { artifact = nil } }
             .onChange(of: preview?.steps?.owner) { closeStep() }
-            .onChange(of: preview?.id) { closeStep() }
+            .onChange(of: preview?.id) {
+                closeStep()
+                if let sheet, sheet.source() == nil { self.sheet = nil }
+            }
             .onChange(of: phase) { if phase != .active { closeStep() } }
             .onDisappear { closeStep(); artifact = nil }
             .onChange(of: changes?.id) { _, shown in
@@ -969,8 +1000,10 @@ private struct ChatList: View {
                 } else {
                     BlockRow(
                         id: entry.id, block: entry.block, chatID: live?.values.chatID ?? "", waiting: waiting,
-                        answer: live?.actions.answer, live: live != nil, openSteps: openSteps,
-                        attachmentNames: live?.values.attachmentNames[entry.id] ?? [], reply: entry.reply
+                        answer: live?.actions.answer, live: live != nil, recordID: live?.values.recordID ?? "",
+                        openSteps: live == nil ? openSteps : [], openTools: live != nil && opensTools == true,
+                        attachmentNames: live?.values.attachmentNames[entry.id] ?? [], reply: entry.reply,
+                        turnEnd: entry.turnEnd, showTimes: live == nil || (showsTimes != false && entry.hasPromptTime)
                     )
                     .equatable()
                     if let target, !entry.artifactPaths.isEmpty {
@@ -990,7 +1023,8 @@ private struct ChatList: View {
                 }
                 if index == blocks.indices.last, let preview, let changes, preview.id == changes.id {
                     PhoneChangesCard(summary: changes.summary) {
-                        if preview.entry.source() != nil { sheet = preview.entry }
+                        guard sheet == nil, artifact == nil, preview.entry.source() != nil else { return }
+                        sheet = preview.entry
                     }
                 }
                 if index == blocks.indices.last, let activity { PhoneWorkingLine(label: activity) }
@@ -1093,13 +1127,19 @@ private struct BlockRow: View, Equatable {
     var waiting: Bool
     var answer: (@MainActor @Sendable (String, String, BNApprovalOption, String) -> Void)?
     var live: Bool
-    var openSteps: Set<String> = []
+    var recordID: String
+    var openSteps: Set<String>
+    var openTools: Bool
     var attachmentNames: [String]
     var reply: String?
+    var turnEnd: TurnEndRow?
+    var showTimes: Bool
 
     nonisolated static func == (left: BlockRow, right: BlockRow) -> Bool {
         left.id == right.id && left.block == right.block && left.chatID == right.chatID && left.waiting == right.waiting && left.live == right.live
-            && left.openSteps == right.openSteps && left.attachmentNames == right.attachmentNames && left.reply == right.reply
+            && left.recordID == right.recordID && left.openSteps == right.openSteps && left.openTools == right.openTools
+            && left.attachmentNames == right.attachmentNames && left.reply == right.reply
+            && left.turnEnd == right.turnEnd && left.showTimes == right.showTimes
     }
 
     var body: some View {
@@ -1129,25 +1169,61 @@ private struct BlockRow: View, Equatable {
             }
         case .tool(let title, let status, let steps):
             PhoneStepsView(
-                title: title, status: status, steps: steps, open: openSteps.contains(id), shown: openSteps)
+                title: title, status: status, steps: steps, open: openSteps.contains(id), shown: openSteps,
+                openTools: openTools)
+                .id([recordID, chatID, id])
         case .turnEnd(let parts):
             if let reply {
                 HStack(spacing: K.endGap) {
                     PhoneReplyCopy(reply: reply, write: PhoneStepDetailScreen.copy)
                         .id(chatID)
                         .accessibilityIdentifier("reply.copy." + id)
-                    TurnEnd(parts: parts)
+                    caption(parts)
                 }
             } else {
-                TurnEnd(parts: parts)
+                caption(parts)
             }
         case .owner(let time, let text):
-            OwnerMessage(time: time, text: text, attachmentNames: attachmentNames)
+            OwnerMessage(time: showTimes ? time : "", text: text, attachmentNames: attachmentNames)
         case .authored(let prompt):
-            AuthoredMessage(prompt: prompt)
+            AuthoredMessage(prompt: prompt, showTime: showTimes)
         case .approval(let approval):
             ApprovalCard(approval: approval, chatID: chatID, catchingUp: waiting, answer: answer)
         }
+    }
+
+    @ViewBuilder private func caption(_ parts: [String]) -> some View {
+        if let turnEnd {
+            let text = turnEnd.phoneCaption(showTimes: showTimes)
+            if !text.isEmpty {
+                HStack(spacing: K.endGap) {
+                    if !chatID.isEmpty { AgentMark.machine(chatID).accessibilityHidden(true) }
+                    Text(verbatim: text)
+                        .phoneFont(K.endSize)
+                        .foregroundStyle(turnEnd.isError ? C.del : C.faint)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+                .accessibilityElement(children: .ignore)
+                .accessibilityLabel(Text(verbatim: text))
+                .accessibilityIdentifier("reply.meta." + id)
+            }
+        } else if showTimes {
+            TurnEnd(parts: parts)
+        }
+    }
+}
+
+extension TurnEndRow {
+    func phoneCaption(showTimes: Bool) -> String {
+        var caption = model
+        if showTimes {
+            if !time.isEmpty { caption += caption.isEmpty ? time : " at \(time)" }
+            if !duration.isEmpty {
+                caption += caption.isEmpty ? "Worked for \(duration)" : ", worked for \(duration)"
+            }
+        }
+        if let status, !status.isEmpty { caption += caption.isEmpty ? status : ". \(status)" }
+        return caption
     }
 }
 
@@ -1198,7 +1274,7 @@ struct OwnerMessage: View {
 
     var spoken: String {
         let files = attachmentNames.map { "Attachment, \($0)" }
-        return (["You", time] + (text.isEmpty ? [] : [text]) + files).joined(separator: ", ")
+        return (["You", time, text].filter { !$0.isEmpty } + files).joined(separator: ", ")
     }
 
     var body: some View {
@@ -1220,9 +1296,11 @@ struct OwnerMessage: View {
             .padding(.horizontal, K.bubbleSide)
             .padding(.vertical, K.bubbleVertical)
             .background(RoundedRectangle(cornerRadius: K.bubbleRadius, style: .continuous).fill(C.raised))
-            Text(time)
-                .phoneFont(K.ownerHeadSize)
-                .foregroundStyle(C.faint)
+            if !time.isEmpty {
+                Text(time)
+                    .phoneFont(K.ownerHeadSize)
+                    .foregroundStyle(C.faint)
+            }
         }
         .padding(.leading, K.bubbleLead)
         .frame(maxWidth: .infinity, alignment: .trailing)
@@ -1583,6 +1661,7 @@ private struct Composer: View {
 
     private func choose(_ command: PhoneSlashCommand, in menu: PhoneSlashMenu) {
         guard let live, let current = menu.destination(command, current: slash) else { return }
+        if command == .changes, changes?.source() == nil { return }
         // The text belongs to this exact menu. Clear it before a route can
         // switch chats, and leave all writes to the destination's controls.
         composer.edit("", chat: current.route.chatID)

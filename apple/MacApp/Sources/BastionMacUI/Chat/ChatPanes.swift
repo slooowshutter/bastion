@@ -20,6 +20,14 @@ final class ChatPaneSlot {
     var model: ChatModel?
     /// Even an identical request must be reviewed again after a replay or handoff.
     var approvalVisit = UUID()
+    var sentData: SentDataChips?
+
+    func forgetDataChips() {
+        guard sentData != nil else { return }
+        sentData = nil
+        pane.list.clearDataChips()
+    }
+
     /// The rows of the list are older than the state.
     var rowsAreStale = true
     /// The nested runs from the records that the rows of the list were made with.
@@ -81,6 +89,8 @@ extension ChatController {
     func syncSlots() {
         let wanted = wantedChats()
         for (chatID, slot) in slots where !wanted.contains(slot.chat) {
+            slot.forgetDataChips()
+            slot.pane.composer.retireAttachmentControls()
             slots[chatID] = nil
             if slot.model != nil, let connection = connection(slot.chat.hostID) {
                 inOrder { await connection.unwatchChat(chatID) }
@@ -95,7 +105,17 @@ extension ChatController {
         }
         for chat in wanted where slots[chat.chatID] == nil {
             let pane = spares.popLast() ?? makePane()
-            slots[chat.chatID] = ChatPaneSlot(chat: chat, pane: pane)
+            let slot = ChatPaneSlot(chat: chat, pane: pane)
+            slots[chat.chatID] = slot
+            // A retained action belongs to this chat, even after another Mac takes the pane.
+            pane.composer.onAction = { [weak self, weak slot] action in
+                guard let self, let slot else { return }
+                self.send(action, in: slot)
+            }
+            pane.onDrop = { [weak self, weak slot] files in
+                guard let self, let slot, self.slots[slot.chat.chatID] === slot else { return }
+                for file in files { self.attach(file: file, to: slot.chat) }
+            }
         }
         for slot in slots.values where slot.model == nil {
             guard let connection = connection(slot.chat.hostID) else { continue }
@@ -187,14 +207,6 @@ extension ChatController {
         pane.composer.onSlash = { [weak self, weak pane] command, target, text in
             guard let self, let slot = self.slot(holding: pane) else { return }
             self.chooseSlash(command, target: target, text: text, slot: slot)
-        }
-        pane.composer.onAction = { [weak self, weak pane] action in
-            guard let self, let slot = self.slot(holding: pane) else { return }
-            self.send(action, in: slot)
-        }
-        pane.onDrop = { [weak self, weak pane] files in
-            guard let self, let slot = self.slot(holding: pane) else { return }
-            for file in files { self.attach(file: file, to: slot.chat) }
         }
         pane.onCloseNotice = { [weak self, weak pane] in
             guard let self, let slot = self.slot(holding: pane) else { return }

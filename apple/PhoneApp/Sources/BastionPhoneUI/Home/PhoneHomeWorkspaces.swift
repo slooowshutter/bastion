@@ -45,6 +45,7 @@ struct PhoneHomeWorkspaces: View {
     let details: PhoneAgentDetails
     let now: Date
     let shown: Bool
+    var replies: PhoneHomeReply?
     var clocks: [String: PhoneModel.HostClock] = [:]
     let open: @MainActor (PhoneDrawerRow, String?) -> Bool
     let openWorkspace: @MainActor (PhoneHomeWorkspace) -> Void
@@ -74,7 +75,7 @@ struct PhoneHomeWorkspaces: View {
                     }
                 }
             } else if !cards.isEmpty {
-                PhoneHomeContinue(cards: cards, now: now, shown: shown, open: open)
+                PhoneHomeContinue(cards: cards, now: now, shown: shown, replies: replies, open: open)
             } else {
                 Text("No recent chats to continue.").phoneFont(H.detailSize).foregroundStyle(C.soft)
             }

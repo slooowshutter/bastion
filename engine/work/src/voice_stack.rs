@@ -30,6 +30,7 @@ use crate::engine::Engine;
 use crate::talk_todos::Scratch;
 use crate::voice_agents::{AccountChoice, AcpBrainConfig, CodexBrainConfig};
 use crate::voice_local::{BrainSetup, END_CALL, EarsSetup, LimitCallback, LocalSetup, is_claude_limit_text};
+use crate::voice_out::VoiceSetup;
 use crate::voice_providers::{self, AZURE, AgentBrains, OPENROUTER_ID, requests::Keys};
 
 /// The agent of ElevenLabs, as `deploy/voice-agent/agent.json` makes it: its
@@ -391,16 +392,23 @@ impl Engine {
         let engine = self.clone();
         let voice_copy = voice.clone();
         let (ears_keys, voice_keys, chat_keys, folder) = crate::helpers::blocking(move || {
-            let chat_keys = match brain_id.split_once(':') {
-                Some((provider @ (AZURE | OPENROUTER_ID), _)) => Keys::for_provider(&engine, &now, provider)?,
+            // A priority edit between roles must only affect the next part.
+            let brain_provider = brain_id.split_once(':').map(|(id, _)| id);
+            let chat_keys = match brain_provider {
+                Some(provider @ (AZURE | OPENROUTER_ID)) => Keys::for_provider(&engine, &now, provider)?,
                 _ => Keys::default(),
             };
-            Ok((
-                Keys::for_provider(&engine, &now, AZURE)?,
-                Keys::for_voice(&engine, &now, &voice_copy)?,
-                chat_keys,
-                engine.tmp_folder()?,
-            ))
+            let ears_keys = if brain_provider == Some(AZURE) {
+                chat_keys.clone()
+            } else {
+                Keys::for_provider(&engine, &now, AZURE)?
+            };
+            let voice_keys = match &voice_copy {
+                VoiceSetup::Azure { .. } => ears_keys.clone(),
+                VoiceSetup::OpenRouter { .. } if brain_provider == Some(OPENROUTER_ID) => chat_keys.clone(),
+                _ => Keys::for_voice(&engine, &now, &voice_copy)?,
+            };
+            Ok((ears_keys, voice_keys, chat_keys, engine.tmp_folder()?))
         })
         .await?;
         if let BrainSetup::Chat(setup) = &mut brain {
@@ -682,6 +690,96 @@ fn pick_codex_low_effort(agents: &AgentBrains, model: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn e4521_pool(provider: &str, endpoint: &str, backup: &str) -> Value {
+        let id = new_id();
+        json!({
+            "provider_id": provider, "endpoint": endpoint, "primary_name": "Primary", "order": [id, "primary"],
+            "backups": [{"key_id": id, "name": "Backup", "value": backup, "set_ms": 1}]
+        })
+    }
+
+    async fn e4521_part(engine: &Engine, brain: &str, voice: &str) -> Result<(Keys, Keys, Keys), Box<dyn std::error::Error>> {
+        tokio::fs::write(engine.paths().voice_agent_file(), serde_json::to_vec(&json!({"brain": brain}))?).await?;
+        let (setup, ears, speech) = engine.local_setup(voice, "", "").await?;
+        let BrainSetup::Chat(chat) = setup.brain else {
+            return Err("expected an API brain".into());
+        };
+        Ok((ears, speech, chat.keys))
+    }
+
+    #[tokio::test]
+    async fn e4521_azure_roles_share_one_order_until_the_next_part() -> Result<(), Box<dyn std::error::Error>> {
+        use voice_providers::requests::e3508::pair;
+
+        let (_dir, engine) = test_engine().await;
+        let endpoint = "https://first.example.com";
+        let (original, backup) = (new_id(), new_id());
+        let providers = json!({"azure": {
+            "endpoint": endpoint, "key": original, "region": "test", "deployments": [{"name":"chat","model":"example"}]
+        }});
+        tokio::fs::write(engine.paths().voice_providers_file(), serde_json::to_vec(&providers)?).await?;
+        let mut pool = e4521_pool(AZURE, endpoint, &backup);
+        let mut unused = e4521_pool(OPENROUTER_ID, "", &new_id());
+        unused["order"] = json!([]);
+        let save = |active: &Value| serde_json::to_vec(&json!({"keys": [], "pools": [active, unused]}));
+        let file = engine.paths().vault_file();
+        tokio::fs::write(&file, save(&pool)?).await?;
+        let (ears, speech, chat) = e4521_part(&engine, "azure:chat", "").await?;
+        // Equal values alone could come from separate reads on either side of a priority change.
+        assert!(ears.e4521_shares_snapshot(&chat) && ears.e4521_shares_snapshot(&speech));
+        pool["order"] = json!(["primary", pool["backups"][0]["key_id"]]);
+        tokio::fs::write(&file, save(&pool)?).await?;
+        let (later, later_speech, later_chat) = e4521_part(&engine, "azure:chat", "").await?;
+        assert!(ears == pair(&backup, &original));
+        assert!(later == pair(&original, &backup) && later == later_speech && later == later_chat);
+
+        pool["order"] = json!([]);
+        tokio::fs::write(&file, save(&pool)?).await?;
+        assert!(
+            engine
+                .local_setup("", "", "")
+                .await
+                .is_err_and(|error| error.code == ErrorCode::NotFound)
+        );
+        pool["endpoint"] = json!("https://second.example.com");
+        tokio::fs::write(&file, save(&pool)?).await?;
+        let (ears, speech, chat) = e4521_part(&engine, "azure:chat", "").await?;
+        assert!(ears.is_single() && speech.is_single() && chat.is_single());
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn e4521_openrouter_voice_and_chat_share_an_order_separate_from_legacy_speech() -> Result<(), Box<dyn std::error::Error>> {
+        use voice_providers::requests::e3508::pair;
+
+        let (_dir, engine) = test_engine().await;
+        let (router, other_router, azure, other_azure) = (new_id(), new_id(), new_id(), new_id());
+        let providers = json!({"openrouter":{"key": router}});
+        tokio::fs::write(engine.paths().voice_providers_file(), serde_json::to_vec(&providers)?).await?;
+        let id = new_id();
+        let vault = json!({
+            "keys": [{"key_id":id, "name":voice_providers::LEGACY_AZURE_KEY, "value":format!("area1:{azure}"), "set_ms":1}],
+            "pools": [e4521_pool(OPENROUTER_ID, "", &other_router), e4521_pool(&id, "", &format!("area1:{other_azure}"))]
+        });
+        tokio::fs::write(engine.paths().vault_file(), serde_json::to_vec(&vault)?).await?;
+        let only_router = voice_providers::Providers {
+            azure: None,
+            openrouter: Some(router.clone()),
+            elevenlabs: None,
+        };
+        let voice = voice_providers::default_voice(&only_router).ok_or("missing OpenRouter voice")?;
+        let brain = voice_providers::brain_choices_with(&only_router, &AgentBrains::default())
+            .into_iter()
+            .find(|choice| choice.id.starts_with("openrouter:"))
+            .ok_or("missing OpenRouter brain")?;
+        let (ears, speech, chat) = e4521_part(&engine, &brain.id, &voice).await?;
+        assert!(speech.e4521_shares_snapshot(&chat) && speech == pair(&other_router, &router));
+        assert!(ears == pair(&other_azure, &azure));
+        let (ears, speech, chat) = e4521_part(&engine, &brain.id, "").await?;
+        assert!(ears.e4521_shares_snapshot(&speech) && chat == pair(&other_router, &router));
+        Ok(())
+    }
 
     #[tokio::test]
     async fn e4391_dictation_alone_never_creates_or_replaces_the_agent_file() -> Result<(), Box<dyn std::error::Error>> {

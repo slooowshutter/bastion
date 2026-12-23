@@ -9,6 +9,7 @@ struct FeedTurnDetail: View {
 
     let event: WorkspaceFeed.Event
     let record: WorkspaceTurnReport.Record
+    var calendar = Calendar.current
     let look: DashboardLook
     let open: (@MainActor () -> Void)?
     var inspection: FeedTurnInspection.Source?
@@ -27,18 +28,12 @@ struct FeedTurnDetail: View {
     }
 
     var body: some View {
-        let time = event.date?.formatted(date: .omitted, time: .shortened) ?? "—"
+        let time = event.laneClock(calendar)
         VStack(alignment: .leading, spacing: 7) {
             Button { expanded.toggle() } label: {
-                HStack(alignment: .firstTextBaseline, spacing: 7) {
-                    Text(time).font(look.mono(11)).foregroundStyle(look.soft).fixedSize()
+                FeedLogRow(event: event, calendar: calendar, look: look) {
                     Image(systemName: expanded ? "chevron.down" : "chevron.right")
-                        .font(look.ui(11)).foregroundStyle(look.accent)
-                    ViewThatFits(in: .horizontal) {
-                        HStack(spacing: 8) { labels }.fixedSize()
-                        VStack(alignment: .leading, spacing: 2) { labels }
-                    }
-                    Spacer(minLength: 0)
+                        .font(look.ui(11)).foregroundStyle(look.accent).accessibilityHidden(true)
                 }
                 .contentShape(Rectangle())
             }
@@ -48,7 +43,7 @@ struct FeedTurnDetail: View {
             .accessibilityIdentifier("feed.turn.toggle.\(record.id)")
             if expanded {
                 VStack(alignment: .leading, spacing: 5) {
-                    Text(verbatim: Self.details(record, calendar: .current).joined(separator: "\n"))
+                    Text(verbatim: Self.details(record, calendar: calendar).joined(separator: "\n"))
                         .font(look.ui(12)).foregroundStyle(look.body).monospacedDigit()
                         .fixedSize(horizontal: false, vertical: true)
                         .accessibilityIdentifier("feed.turn.detail.\(record.id)")
@@ -67,10 +62,5 @@ struct FeedTurnDetail: View {
         }
         .padding(.vertical, 5)
         .overlay(alignment: .bottom) { Rectangle().fill(look.line).frame(height: 1) }
-    }
-
-    @ViewBuilder private var labels: some View {
-        Text(verbatim: event.title).font(look.ui(13, .medium)).lineLimit(2)
-        Text(verbatim: event.detail).font(look.ui(11)).foregroundStyle(look.soft)
     }
 }

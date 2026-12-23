@@ -19,6 +19,29 @@ struct PhoneHomeReview {
 
     var available: Bool { row.stageAction?.stage == .inReview }
 
+    /// The Status shortcut must still describe this exact live review at tap.
+    @MainActor func failedChecksSheet(in model: PhoneModel) -> PhoneRootSheet? {
+        guard row.review?.checksFailed == true, row.matchesReview(row.review), available,
+              row.displayWorkspace.state == .idle || row.displayWorkspace.state == .unread,
+              let generation = source.recordGeneration, model.modelListsConnection[row.recordID] == generation,
+              !source.deviceID.isEmpty, Self(row, in: PhoneDrawerGroups.live(model))?.source == source,
+              let host = row.currentHost(source, in: model),
+              host.work.workspaces.count(where: { $0.workspaceID == row.workspace.id }) == 1,
+              let space = host.work.workspaces.first(where: { $0.workspaceID == row.workspace.id }),
+              space.branch.utf8.elementsEqual(row.workspace.branch.utf8), space.state == .ready,
+              space.archivedMs == 0, space.movedMs == 0, space.moveID.isEmpty, space.movedToHostID.isEmpty,
+              host.work.projects.count(where: { $0.projectID == row.projectID }) == 1,
+              let project = host.work.projects.first(where: { $0.projectID == row.projectID }),
+              host.work.organizations.count(where: { $0.organizationID == project.organizationID }) == 1
+        else { return nil }
+        for chat in host.work.chats where chat.workspaceID == row.workspace.id {
+            guard chat.queued == 0, !chat.hasRetry, chat.continueAtReset.isEmpty,
+                  PhoneRoot.dot(of: chat, facts: model.chatFacts, on: host) != .error,
+                  host.displayTurn(chat, in: space)?.status != .failed || chat.failureIsSetAside else { return nil }
+        }
+        return sheet(on: host)
+    }
+
     @MainActor static func currentNumber(_ row: PhoneDrawerRow, on host: PhoneHost) -> UInt32? {
         // A changed URL can still end in the same number. Revalidate its repository too.
         guard row.stage == .inReview, let review = row.review, let menu = row.menu,

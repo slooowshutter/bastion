@@ -6,15 +6,17 @@ struct ChatPageReview: Equatable {
     let visit: UUID
     let connection: ObjectIdentifier?
     let changes: String?
+    let preview: ChatChangesPreview?
     let checks: String?
     let pending: Bool
     let command: ComposerSlash.ReviewCommand?
 
-    init(visit: UUID, connection: ObjectIdentifier?, git: BNGitState?, diff: BNWorkspaceDiff?) {
+    init(visit: UUID, connection: ObjectIdentifier?, git: BNGitState?, diff: BNWorkspaceDiff?, preview: ChatChangesPreview? = nil) {
         self.visit = visit
         self.connection = connection
         command = git.flatMap(ComposerSlash.ReviewCommand.init)
-        changes = Self.changes(git, diff: diff)
+        self.preview = preview
+        changes = preview?.summary ?? Self.changes(git, diff: diff)
         let request = git?.pullRequest
         if let git, git.hasPullRequest, git.prError.isEmpty, let request,
            request.number > 0, request.state == .open || request.state == .draft,
@@ -53,7 +55,8 @@ struct ChatPageSummary: Equatable {
 extension ChatController {
     private func pageSummary(_ slot: ChatPaneSlot) -> ChatPageSummary? {
         let chat = slot.chat
-        guard slot === frontSlot, shown == chat, slot.pane.list.appearanceSettings.layout == .notion,
+        // The quiet design says all of this in the workspace panel, and the title in the tab.
+        guard !Quiet.on, slot === frontSlot, shown == chat, slot.pane.list.appearanceSettings.layout == .notion,
               let selected = selection(), selected.hostID == chat.hostID, selected.workspace.workspaceID == chat.workspaceID,
               selected.workspace.state == .ready, let project = selected.project, project.projectID == selected.workspace.projectID,
               isReady(chat.hostID), let work = workHost(chat.hostID)?.work, !work.isChiefWorkspace(chat.workspaceID),
@@ -64,7 +67,7 @@ extension ChatController {
         let agent = [dot(of: record).label, record.model].filter { !$0.isEmpty }.joined(separator: " · ")
         return ChatPageSummary(chat: chat, projectID: project.projectID, face: ProjectFace.of(project),
                                title: record.title.isEmpty ? "New chat" : record.title, stage: stage, agent: agent,
-                               review: fileReview?.chatPageReview(for: selected))
+                               review: fileReview?.chatPageReview(for: selected, includeFiles: true))
     }
 
     func refreshChatPage() {
@@ -73,8 +76,11 @@ extension ChatController {
             slot.pane.setPage(nil)
             return
         }
-        slot.pane.setPage(current) { [weak self, weak slot] page, drawer in
-            guard let self, let slot, page.review != nil, self.pageSummary(slot) == page else { return }
+        slot.pane.setPage(current, isCurrent: { [weak self, weak slot] page in
+            guard let self, let slot, !self.hasSheet, !self.otherSheetIsOpen() else { return false }
+            return self.pageSummary(slot) == page
+        }) { [weak self] page, drawer in
+            guard let self, page.review != nil else { return }
             switch drawer {
             case .changes where page.review?.changes != nil, .checks where page.review?.checks != nil:
                 self.fileReview?.openDrawer(drawer)
@@ -92,7 +98,10 @@ struct ChatPageHeading: View {
     let tokens: StyleTokens
     let expanded: Bool
     let canExpand: Bool
+    let previewHeight: CGFloat
+    let showingFiles: Bool
     let toggle: @MainActor () -> Void
+    let toggleFiles: @MainActor () -> Void
     let open: @MainActor (DrawerKind) -> Void
 
     static func height(_ page: ChatPageSummary, expanded: Bool) -> CGFloat {
@@ -130,7 +139,24 @@ struct ChatPageHeading: View {
                 if !page.stage.isEmpty { fact("Status", page.stage) }
                 fact("Agent", page.agent)
                 if let changes = page.review?.changes {
-                    link("Changes", changes, .changes, id: "chat.page.changes")
+                    HStack(spacing: M.buttonGap) {
+                        link("Changes", changes, .changes, id: "chat.page.changes")
+                        if previewHeight > 0 {
+                            Button(action: toggleFiles) {
+                                NotionCaret(open: showingFiles, size: M.caretRowSize)
+                                    .contentShape(Rectangle())
+                            }
+                            .buttonStyle(.plain)
+                            .accessibilityIdentifier("chat.page.preview")
+                            .accessibilityLabel(Text("Changed files"))
+                            .accessibilityValue(Text(showingFiles ? "Expanded" : "Collapsed"))
+                            .help(showingFiles ? "Hide changed files" : "Preview changed files")
+                        }
+                    }
+                    if showingFiles, let preview = page.review?.preview {
+                        ChatChangesRows(preview: preview) { open(.changes) }
+                            .frame(height: previewHeight)
+                    }
                 }
                 if let checks = page.review?.checks {
                     link("Checks", checks, .checks, id: "chat.page.checks", pending: page.review?.pending == true)

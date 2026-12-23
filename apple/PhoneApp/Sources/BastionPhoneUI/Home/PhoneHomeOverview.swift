@@ -46,6 +46,7 @@ struct PhoneHomeOverviewHeader: View {
     let date: Date
     let active: Int?
     var open: (@MainActor () -> Void)?
+    @Environment(\.timeZone) private var timeZone
 
     var body: some View {
         ViewThatFits(in: .horizontal) {
@@ -57,10 +58,30 @@ struct PhoneHomeOverviewHeader: View {
     }
 
     private var day: some View {
-        Text(date, format: .dateTime.weekday(.wide).month().day().hour().minute())
-            .foregroundStyle(C.text)
-            .fixedSize(horizontal: false, vertical: true)
-            .accessibilityIdentifier("home.date")
+        VStack(alignment: .leading) {
+            Text(date, format: .dateTime.weekday(.wide).month().day().hour().minute())
+                .foregroundStyle(C.text)
+                .fixedSize(horizontal: false, vertical: true)
+                .accessibilityIdentifier("home.date")
+            Text(verbatim: Self.greeting(at: date, timeZone: timeZone))
+                .phoneFont(H.sectionSize, .semibold)
+                .foregroundStyle(C.text)
+                .fixedSize(horizontal: false, vertical: true)
+                .accessibilityIdentifier("home.greeting")
+        }
+    }
+
+    nonisolated static func greeting(at date: Date, timeZone: TimeZone) -> String {
+        // The greeting follows the app's English copy. The date keeps the phone's regional format.
+        let period = date.formatted(.verbatim(
+            "\(dayPeriod: .conversational(.wide))", locale: Locale(identifier: "en_US"),
+            timeZone: timeZone, calendar: Calendar(identifier: .gregorian)))
+        switch period {
+        case "in the morning", "morning": return "Good morning"
+        case "in the afternoon", "afternoon": return "Good afternoon"
+        case "in the evening", "evening": return "Good evening"
+        default: return "Welcome back"
+        }
     }
 
     @ViewBuilder private var working: some View {

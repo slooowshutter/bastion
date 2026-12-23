@@ -105,6 +105,8 @@ private struct NeedsYouPageBody: View {
         Binding(get: { kind }, set: { next in
             guard next != kind else { return }
             model.needsYou.cancelAdvance()
+            work.reopen.select(next)
+            work.chiefHistory.select(next)
             kind = next
         })
     }
@@ -151,6 +153,7 @@ private struct NeedsYouPageBody: View {
                         .frame(width: list)
                         .frame(maxHeight: .infinity, alignment: .top)
                         .needsYouSurface(model.look)
+                        .quietPaneLine(model.look)
                         Group {
                             if front == nil {
                                 NeedsYouPane(model: model, work: work, front: front, kind: kindSelection)
@@ -162,6 +165,7 @@ private struct NeedsYouPageBody: View {
                                 .onChange(of: detail) { showDetail() }
                             }
                         }
+                        .modifier(NeedsYouSteps(model: model, rows: rows, front: front))
                         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
                         .needsYouSurface(model.look)
                     }
@@ -217,7 +221,15 @@ private struct NeedsYouPageBody: View {
                 }
             }
         }
-        .background(NeedsYouCoverWatch(model: model, onRestart: { [weak model] in model?.needsYou.cancelAdvance() }))
+        .background(NeedsYouCoverWatch(model: model, onRestart: { [weak model, weak work] in
+            model?.needsYou.cancelAdvance()
+            work?.reopen.leave()
+            work?.chiefHistory.close()
+        }))
+        .onChange(of: model.needsYou.projectID) { work.reopen.refresh(); work.chiefHistory.close() }
+        .onChange(of: model.needsYou.windowHidden) { work.reopen.refresh(); work.chiefHistory.close() }
+        .onChange(of: model.overviewVisit) { work.reopen.refresh(); work.chiefHistory.close() }
+        .onChange(of: model.now) { work.reopen.refresh(); work.chiefHistory.refresh() }
         .onChange(of: workPosition(of: front, in: rows), initial: true) { _, position in
             model.needsYou.workPosition = position
         }
@@ -236,8 +248,14 @@ private struct NeedsYouPageBody: View {
         .onChange(of: projects.choices) { _, _ in model.syncNeedsYouProject(projects) }
         .onChange(of: model.layout()) { _, _ in model.followNeedsYouProject(work) }
         .onChange(of: ObjectIdentifier(work), initial: true) { _, _ in model.followNeedsYouProject(work) }
-        .onAppear { work.watch(true) }
+        .onAppear {
+            work.reopen.select(kind)
+            work.chiefHistory.select(kind)
+            work.watch(true)
+        }
         .onDisappear {
+            work.reopen.leave()
+            work.chiefHistory.close()
             model.needsYou.position = nil
             model.needsYou.workPosition = nil
             model.needsYou.cancelAdvance()
@@ -253,9 +271,19 @@ private struct NeedsYouPageBody: View {
 extension View {
     /// A pane of the page: raised at 16 percent over the sheet, a ring of the text at 8 percent, the panel's corner.
     func needsYouSurface(_ look: DashboardLook) -> some View {
-        background(RoundedRectangle(cornerRadius: look.cardRadius, style: .continuous).fill(DashboardLook.mix(look.tokens.raised, 0.16, look.tokens.sheet)))
-            .overlay(RoundedRectangle(cornerRadius: look.cardRadius, style: .continuous).strokeBorder(Color(look.tokens.text, alpha: 0.08), lineWidth: 1))
+        // The quiet design: a pane is the page itself, with no fill and no ring.
+        background(RoundedRectangle(cornerRadius: look.cardRadius, style: .continuous).fill(Quiet.on ? Color.clear : DashboardLook.mix(look.tokens.raised, 0.16, look.tokens.sheet)))
+            .overlay(RoundedRectangle(cornerRadius: look.cardRadius, style: .continuous).strokeBorder(Color(look.tokens.text, alpha: Quiet.on ? 0 : 0.08), lineWidth: 1))
             .clipShape(RoundedRectangle(cornerRadius: look.cardRadius, style: .continuous))
+    }
+}
+
+extension View {
+    /// The quiet design: one hairline between the list and the item in front, in the middle of the space between them.
+    func quietPaneLine(_ look: DashboardLook) -> some View {
+        overlay(alignment: .trailing) {
+            if Quiet.on { Rectangle().fill(look.line).frame(width: 1).offset(x: NeedsYouMetrics.gap / 2) }
+        }
     }
 }
 
@@ -417,6 +445,10 @@ private struct NeedsYouList: View {
                         let now = model.clock()
                         completed(done.filter { $0.expires.map { $0 > now } ?? true })
                     }
+                }
+                NeedsYouReopenSection(model: model, work: work, reopen: work.reopen, kind: kind)
+                if kind == nil, model.needsYou.projectID == nil, !model.isFixture, work.source.testApp?() != nil {
+                    NeedsYouChiefHistorySection(model: model, history: work.chiefHistory)
                 }
             }
             .onKeyPress(keys: [.upArrow, .downArrow]) { key in
@@ -662,6 +694,64 @@ private struct NeedsYouPane: View {
             NeedsYouEmpty(model: model, work: work, kind: $kind)
                 .accessibilityIdentifier(NeedsYouID.empty)
         }
+    }
+}
+
+/// The quiet design: above the item in front, where it stands in the list and a step to each neighbour.
+private struct NeedsYouSteps: ViewModifier {
+    @ObservedObject var model: DashboardModel
+    let rows: [NeedsYouEntry]
+    let front: NeedsYouEntry?
+
+    func body(content: Content) -> some View {
+        if Quiet.on, let at = rows.firstIndex(where: { $0.id == front?.id }), rows.count > 1 {
+            VStack(spacing: 0) {
+                HStack(spacing: 2) {
+                    Text("\(at + 1) of \(rows.count)")
+                        .font(model.look.ui(NotionMetrics.smallFont))
+                        .monospacedDigit()
+                        .foregroundStyle(model.look.muted)
+                        .padding(.trailing, 6)
+                    step("chevron.up", "Previous item", at > 0 ? rows[at - 1].id : nil)
+                    step("chevron.down", "Next item", at + 1 < rows.count ? rows[at + 1].id : nil)
+                }
+                .frame(maxWidth: .infinity, alignment: .trailing)
+                .padding(.horizontal, 12)
+                .padding(.top, 6)
+                content
+            }
+        } else {
+            content
+        }
+    }
+
+    private func step(_ symbol: String, _ label: String, _ id: String?) -> some View {
+        NeedsYouStepButton(symbol: symbol, label: label, look: model.look) { if let id { model.pickNeedsYou(id) } }
+            .disabled(id == nil)
+    }
+}
+
+private struct NeedsYouStepButton: View {
+    let symbol: String
+    let label: String
+    let look: DashboardLook
+    let action: () -> Void
+    @Environment(\.isEnabled) private var enabled
+    @State private var hovered = false
+
+    var body: some View {
+        Button(action: action) {
+            Image(systemName: symbol)
+                .font(.system(size: 11, weight: .medium))
+                .foregroundStyle(enabled ? look.soft : look.faint)
+                .frame(width: NotionMetrics.smallButtonHeight, height: NotionMetrics.smallButtonHeight)
+                .background(RoundedRectangle(cornerRadius: Quiet.radius).fill(Color(look.tokens.text, alpha: hovered && enabled ? QuietWash.hover : 0)))
+                .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .onHover { hovered = $0 }
+        .help(label)
+        .accessibilityLabel(label)
     }
 }
 

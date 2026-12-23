@@ -7,6 +7,7 @@ struct PhoneDrawerReview: Equatable, Sendable {
     let epoch: UInt32
     let number: UInt32?
     let checksPending: Bool
+    let checksFailed: Bool
 
     init?(_ progress: BNWorkspaceProgress?, menu: PhoneWorkspaceMenu, project: BNProject?, epoch: UInt32?) {
         guard menu.canShip, let project, let epoch, let progress,
@@ -23,11 +24,19 @@ struct PhoneDrawerReview: Equatable, Sendable {
         // failure is also notDone but belongs to the agent, not GitHub.
         let checks = progress.left.filter { $0.id == "ci" }
         if stage == .inReview, let number, let address = Self.address(number, project: project),
-           checks.count == 1, let check = checks.first, check.state == .notDone, check.who == .github {
-            checksPending = check.url.utf8.elementsEqual(address.utf8)
-                || check.url.utf8.elementsEqual((address + "/checks").utf8)
+           checks.count == 1, let check = checks.first, check.state == .notDone {
+            checksPending = check.who == .github && (check.url.utf8.elementsEqual(address.utf8)
+                || check.url.utf8.elementsEqual((address + "/checks").utf8))
+            // A failed check can point to a job on a different service. Only
+            // the open and merge steps identify the destination of Ship.
+            checksFailed = check.who == .agent && steps.allSatisfy {
+                $0.url.utf8.elementsEqual(address.utf8) && ($0.who == .unspecified || ($0.id == "merge" && $0.who == .you))
+            }
+                && Set(progress.left.map(\.id)).count == progress.left.count
+                && !progress.left.contains { ($0.id == "questions" || $0.id == "agent_done") && $0.state != .done }
         } else {
             checksPending = false
+            checksFailed = false
         }
     }
 

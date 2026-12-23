@@ -10,7 +10,7 @@
 //! first sync stopped (a 400), the first sync reads again from the newest,
 //! after the newest posts, passing the posts it has.
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 
 use bastion_core::EngineError;
 use bastion_core::limits::{X_FIRST_PAGE, X_POST_JSON_MAX_BYTES};
@@ -38,6 +38,7 @@ const POST_KEYS: [&str; 2] = ["posts", "tweets"];
 struct Run {
     setup: Setup,
     deadline: Instant,
+    references: References,
     new_posts: u32,
     reads: u32,
     problem: String,
@@ -62,6 +63,7 @@ impl Engine {
         let mut run = Run {
             deadline: Instant::now() + setup.sync_wait,
             setup,
+            references: References::default(),
             new_posts: 0,
             reads: 0,
             problem: String::new(),
@@ -154,8 +156,10 @@ impl Engine {
                     return Ok(());
                 }
             };
-            let posts = page["data"].as_array().map(Vec::as_slice).unwrap_or_default();
+            let posts = items(&page["data"]);
             run.reads += posts.len() as u32;
+            let mut fresh = Vec::new();
+            let mut known = false;
             for post in posts {
                 let Some(post_id) = post["id"].as_str().filter(|id| !id.is_empty()) else {
                     continue;
@@ -164,52 +168,219 @@ impl Engine {
                     if walk.first {
                         continue;
                     }
-                    return Ok(());
+                    known = true;
+                    break;
                 }
-                let row = post_row(post_id, post, &page["includes"], walk.seq, now_ms() as i64);
+                fresh.push((post_id, post));
+            }
+            let expanded = self.x_references(run, &page, &fresh).await?;
+            let includes = expanded.as_ref().unwrap_or(&page["includes"]);
+            for (post_id, post) in fresh {
+                let row = post_row(post_id, post, includes, walk.seq, now_ms() as i64);
                 if self.store(|s| s.add_x_post(&row))? {
                     walk.seq -= 1;
                     run.new_posts += 1;
                 }
             }
+            if known {
+                return Ok(());
+            }
             match api::next_place(&page, &mut used) {
                 Some(token) => walk.token = Some(token),
                 None => return Ok(()),
             }
+            if run.stopped {
+                run.resume = Some(walk);
+                return Ok(());
+            }
         }
+    }
+
+    /// Resolve a page together so shared ancestors cost at most one lookup.
+    /// On a stop we still store the bookmarks with all the context we got.
+    async fn x_references(&self, run: &mut Run, page: &Value, fresh: &[(&str, &Value)]) -> Result<Option<Value>, EngineError> {
+        let mut pending: Vec<_> = fresh.iter().flat_map(|(_, post)| referred(post)).map(str::to_owned).collect();
+        if pending.is_empty() {
+            return Ok(None);
+        }
+        let refs = &mut run.references;
+        refs.include(&page["includes"]);
+        let mut seen = HashSet::new();
+        let mut resolved = Vec::new();
+        let state = self.x_state();
+        let setup = &run.setup;
+        while !pending.is_empty() {
+            let mut batch = Vec::new();
+            while let Some(id) = pending.pop() {
+                if seen.contains(&id) {
+                    continue;
+                }
+                if let Some(post) = items(&page["data"]).iter().find(|p| p["id"] == id) {
+                    refs.posts.insert(id.clone(), post.clone());
+                }
+                if !refs.posts.contains_key(&id) && refs.requested.insert(id.clone()) {
+                    self.x_saved_reference(refs, &id).await?;
+                    if !refs.posts.contains_key(&id) {
+                        batch.push(id);
+                        if batch.len() == X_FIRST_PAGE as usize {
+                            break;
+                        }
+                        continue;
+                    }
+                }
+                if let Some(post) = refs.posts.get(&id) {
+                    pending.extend(referred(post).map(str::to_owned));
+                    seen.insert(id.clone());
+                    resolved.push(id);
+                }
+            }
+            // Another saved parent may have supplied an ID already queued for X.
+            let (available, batch): (Vec<_>, Vec<_>) = batch.into_iter().partition(|id| refs.posts.contains_key(id));
+            pending.extend(available);
+            if batch.is_empty() {
+                continue;
+            }
+            let old_names = &state.old_names;
+            let ids = &batch;
+            let read = self
+                .x_read(setup, run.deadline, |_, access_token| async move {
+                    api::lookup(setup, old_names, &access_token, ids).await
+                })
+                .await;
+            match read {
+                Ok(answer) => {
+                    let data = items(&answer["data"]);
+                    run.reads += data.len() as u32;
+                    refs.include(&answer["includes"]);
+                    index(&mut refs.posts, data, "id");
+                    if data.len() < batch.len() {
+                        tracing::warn!(requested = batch.len(), received = data.len(), "X omitted referenced posts");
+                    }
+                    pending.extend(batch);
+                }
+                Err(Some(Failure::Status {
+                    status: status @ (403 | 404),
+                    ..
+                })) => {
+                    tracing::warn!(status, "X denied access to referenced posts");
+                }
+                Err(stop) => {
+                    run.stopped = true;
+                    if let Some(failure) = stop {
+                        run.problem = self.x_stop(failure).await;
+                    }
+                    break;
+                }
+            }
+        }
+        Ok(Some(refs.expanded(&page["includes"], fresh, &resolved)))
+    }
+
+    /// A parent may itself be an older bookmark. Reuse its saved context.
+    async fn x_saved_reference(&self, refs: &mut References, id: &str) -> Result<(), EngineError> {
+        let parent = id.to_owned();
+        if let Some(stored) = self.store_blocking(move |engine| engine.store(|s| s.x_post(&parent))).await? {
+            let saved: Value =
+                serde_json::from_str(&stored.json).map_err(|error| EngineError::internal("the JSON of a saved X post", error))?;
+            refs.include(&saved["includes"]);
+            refs.posts.insert(id.to_owned(), saved["data"].clone());
+        }
+        Ok(())
+    }
+}
+
+/// Only for one sync, including IDs that X could not return.
+#[derive(Default)]
+struct References {
+    posts: HashMap<String, Value>,
+    users: HashMap<String, Value>,
+    media: HashMap<String, Value>,
+    requested: HashSet<String>,
+}
+
+fn items(list: &Value) -> &[Value] {
+    list.as_array().map(Vec::as_slice).unwrap_or_default()
+}
+
+fn index(map: &mut HashMap<String, Value>, items: &[Value], field: &str) {
+    for item in items {
+        if let Some(id) = item[field].as_str() {
+            map.insert(id.to_owned(), item.clone());
+        }
+    }
+}
+
+impl References {
+    fn include(&mut self, includes: &Value) {
+        for post in POST_KEYS.iter().flat_map(|key| items(&includes[*key])) {
+            // An ID alone is a link, so it still needs a lookup.
+            if let Some(id) = post["id"].as_str()
+                && post
+                    .as_object()
+                    .is_some_and(|fields| fields.keys().any(|key| key != "id" && key != "type"))
+            {
+                self.posts.insert(id.to_owned(), post.clone());
+            }
+        }
+        index(&mut self.users, items(&includes["users"]), "id");
+        index(&mut self.media, items(&includes["media"]), "media_key");
+    }
+
+    /// Keep the original page's names and prefer its author and media records.
+    fn expanded(&self, includes: &Value, fresh: &[(&str, &Value)], resolved: &[String]) -> Value {
+        let key = if includes["tweets"].is_array() || fresh.iter().any(|(_, p)| p["referenced_tweets"].is_array()) {
+            "tweets"
+        } else {
+            "posts"
+        };
+        let posts: Vec<_> = resolved.iter().filter_map(|id| self.posts.get(id)).collect();
+        let mut users = items(&includes["users"]).iter().collect::<Vec<_>>();
+        let mut media = items(&includes["media"]).iter().collect::<Vec<_>>();
+        let mut authors: HashSet<_> = ids(&includes["users"], "id").collect();
+        let mut keys: HashSet<_> = ids(&includes["media"], "media_key").collect();
+        for post in &posts {
+            if let Some(id) = post["author_id"].as_str()
+                && authors.insert(id)
+                && let Some(user) = self.users.get(id)
+            {
+                users.push(user);
+            }
+            media.extend(
+                own_media(post)
+                    .into_iter()
+                    .filter(|key| keys.insert(*key))
+                    .filter_map(|key| self.media.get(key)),
+            );
+        }
+        json!({(key): posts, "users": users, "media": media})
     }
 }
 
 /// The values of `field` in the items of `list`, as text.
 fn ids<'a>(list: &'a Value, field: &str) -> impl Iterator<Item = &'a str> {
-    list.as_array().into_iter().flatten().filter_map(move |item| item[field].as_str())
+    items(list).iter().filter_map(move |item| item[field].as_str())
 }
 
-/// The posts that `post` refers to: a quoted post, the post it replies to.
-fn referred(post: &Value) -> Vec<&str> {
+/// Follow only links to earlier posts, never a conversation or its replies.
+fn referred(post: &Value) -> impl Iterator<Item = &str> {
     ["referenced_posts", "referenced_tweets"]
         .into_iter()
-        .flat_map(|key| ids(&post[key], "id"))
-        .collect()
+        .flat_map(|key| items(&post[key]))
+        .filter(|item| matches!(item["type"].as_str(), Some("quoted" | "replied_to" | "retweeted" | "reposted")))
+        .filter_map(|item| item["id"].as_str())
+        .filter(|id| !id.is_empty() && id.bytes().all(|byte| byte.is_ascii_digit()))
 }
 
 /// The keys of the post's own media, in their order.
 fn own_media(post: &Value) -> Vec<&str> {
-    post["attachments"]["media_keys"]
-        .as_array()
-        .into_iter()
-        .flatten()
-        .filter_map(Value::as_str)
-        .collect()
+    items(&post["attachments"]["media_keys"]).iter().filter_map(Value::as_str).collect()
 }
 
 /// The items of `includes[key]` whose `field` is one of `wanted`, in X's
 /// order, under `key` in `kept` when there is one.
-fn keep(kept: &mut Map<String, Value>, includes: &Value, key: &str, field: &str, wanted: &[&str]) {
-    let items: Vec<Value> = includes[key]
-        .as_array()
-        .into_iter()
-        .flatten()
+fn keep(kept: &mut Map<String, Value>, includes: &Value, key: &str, field: &str, wanted: &HashSet<&str>) {
+    let items: Vec<Value> = items(&includes[key])
+        .iter()
         .filter(|item| item[field].as_str().is_some_and(|id| wanted.contains(&id)))
         .cloned()
         .collect();
@@ -225,16 +396,27 @@ fn keep(kept: &mut Map<String, Value>, includes: &Value, key: &str, field: &str,
 fn kept_json(post: &Value, includes: &Value) -> String {
     let author = post["author_id"].as_str().unwrap_or_default();
     let own = own_media(post);
-    let refs = referred(post);
-    let others: Vec<&Value> = POST_KEYS
+    let by_id: HashMap<_, _> = POST_KEYS
         .iter()
-        .flat_map(|key| includes[*key].as_array().into_iter().flatten())
-        .filter(|other| other["id"].as_str().is_some_and(|id| refs.contains(&id)))
+        .flat_map(|key| items(&includes[*key]))
+        .filter_map(|other| Some((other["id"].as_str()?, other)))
         .collect();
-    let mut users = vec![author];
-    users.extend(others.iter().filter_map(|other| other["author_id"].as_str()));
-    let mut media = own.clone();
-    media.extend(others.iter().flat_map(|other| own_media(other)));
+    let mut users = HashSet::from([author]);
+    let mut media: HashSet<_> = own.iter().copied().collect();
+    let mut pending = vec![post];
+    let mut refs = HashSet::new();
+    while let Some(next) = pending.pop() {
+        for id in referred(next) {
+            if post["id"] != id
+                && refs.insert(id)
+                && let Some(&other) = by_id.get(id)
+            {
+                users.extend(other["author_id"].as_str());
+                media.extend(own_media(other));
+                pending.push(other);
+            }
+        }
+    }
     let mut kept = Map::new();
     keep(&mut kept, includes, "users", "id", &users);
     keep(&mut kept, includes, "media", "media_key", &media);
@@ -246,8 +428,8 @@ fn kept_json(post: &Value, includes: &Value) -> String {
         return whole;
     }
     let mut kept = Map::new();
-    keep(&mut kept, includes, "users", "id", &[author]);
-    keep(&mut kept, includes, "media", "media_key", &own);
+    keep(&mut kept, includes, "users", "id", &HashSet::from([author]));
+    keep(&mut kept, includes, "media", "media_key", &own.into_iter().collect());
     json!({"data": post, "includes": kept}).to_string()
 }
 

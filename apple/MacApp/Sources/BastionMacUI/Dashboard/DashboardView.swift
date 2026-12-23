@@ -27,8 +27,15 @@ struct DashboardView: View {
         let _ = layoutChanges
         GeometryReader { proxy in
             VStack(spacing: 0) {
-                DashboardHeader(model: model, width: proxy.size.width, notion: AppearanceSettings.current.layout == .notion,
-                                focus: $headerFocus)
+                // The quiet design has no row of pages: the Sidebar has Home, Needs you and "More". The room of the
+                // window's bar stays, so a page never starts under it (a page that scrolls from the very top of the
+                // window draws nothing at all).
+                if Quiet.on {
+                    Color.clear.frame(height: Quiet.bar)
+                } else {
+                    DashboardHeader(model: model, width: proxy.size.width, notion: AppearanceSettings.current.layout == .notion,
+                                    focus: $headerFocus)
+                }
                 currentPage
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
             }
@@ -40,6 +47,9 @@ struct DashboardView: View {
             if projects { model.announcements.unmount() } else { model.announcements.mount(model) }
         }
         .onDisappear { model.announcements.unmount() }
+        .onChange(of: DashboardPageFocus.selected(in: model), initial: true) { _, word in
+            NotificationCenter.default.post(name: HomeEvents.pageDidChange, object: model.owner?.window, userInfo: [HomeEvents.pageKey: word])
+        }
         .onReceive(NotificationCenter.default.publisher(for: NSWindow.didResignKeyNotification)) { note in
             if let window = note.object as? NSWindow, window === model.owner?.dashboard?.presentationWindow { model.announcements.clear() }
         }
@@ -84,7 +94,7 @@ struct DashboardHeader: View {
         // The web's `var(--theme-button-radius, 8px)` in the Notion layout; Classic keeps its 8.
         let radius = notion ? look.tokens.corner(look.tokens.spec.buttonRadius, height: DashboardMetrics.pageItemHeight) : PageWord.classicRadius
         return HStack(spacing: 12) {
-            pages(look, radius: radius, keys: keys)
+            pages(look, radius: radius, keys: keys, failed: failed)
                 .padding(.leading, -DashboardMetrics.pageItemPadding)
                 .frame(maxWidth: .infinity, alignment: .leading)
             if width >= DashboardMetrics.atWorkFrom || !model.state.running.isEmpty || model.waitingCount > 0 || failed > 0 {
@@ -94,7 +104,7 @@ struct DashboardHeader: View {
         .frame(height: DashboardMetrics.header)
     }
 
-    private func pages(_ look: DashboardLook, radius: CGFloat, keys: DashboardPageKeys) -> some View {
+    private func pages(_ look: DashboardLook, radius: CGFloat, keys: DashboardPageKeys, failed: Int) -> some View {
         let selected = keys.selected
         let moves = Motion.moves(AppearanceSettings.current.motion, systemReduces: reduced || Motion.systemReduces())
         return ScrollViewReader { reader in
@@ -104,6 +114,7 @@ struct DashboardHeader: View {
                         if let id = word.pageID {
                             PageWord(title: word.title ?? DashboardPage.of(id).title,
                                      count: id == .needsYou ? model.needsYouPageCount : 0,
+                                     failed: id == .needsYou ? failed : 0,
                                      isOn: word == selected, look: look, radius: radius, moves: moves) {
                                 keys.press(word)
                             }
@@ -165,6 +176,7 @@ private struct PageWord: View {
 
     let title: String
     let count: Int
+    let failed: Int
     let isOn: Bool
     let look: DashboardLook
     let radius: CGFloat
@@ -173,20 +185,12 @@ private struct PageWord: View {
     @State private var hovering = false
 
     var body: some View {
+        let label = (count > 0 ? "\(title), \(count) waiting" : title) + (failed > 0 ? ", \(failed) failed" : "")
         Button(action: action) {
             HStack(spacing: 6) {
                 Text(title).font(look.ui(DashboardMetrics.pageItemFont)).foregroundStyle(isOn || hovering ? look.strong : look.soft).fixedSize()
-                if count > 0 {
-                    Text("\(count)")
-                        .font(look.ui(DashboardMetrics.pageCountFont, .medium))
-                        .monospacedDigit()
-                        .foregroundStyle(look.amber)
-                        .contentTransition(moves ? .numericText(value: Double(count)) : .identity)
-                        .animation(moves ? .timingCurve(0.2, 0, 0, 1, duration: 0.5) : nil, value: count)
-                        .padding(.horizontal, 5)
-                        .frame(minWidth: DashboardMetrics.pageCount, minHeight: DashboardMetrics.pageCount)
-                        .background(Capsule().fill(Color(DashboardLook.amber, alpha: 0.16)))
-                }
+                if count > 0 { badge(count, status: .needsYou) }
+                if failed > 0 { badge(failed, status: .failed) }
             }
             .padding(.horizontal, DashboardMetrics.pageItemPadding)
             .frame(height: DashboardMetrics.pageItemHeight)
@@ -195,8 +199,21 @@ private struct PageWord: View {
         }
         .buttonStyle(.plain)
         .onHover { hovering = $0 }
-        .accessibilityLabel(count > 0 ? "\(title), \(count) waiting" : title)
+        .accessibilityLabel(Text(verbatim: label))
         .accessibilityAddTraits(isOn ? .isSelected : [])
+    }
+
+    private func badge(_ value: Int, status: DashboardAgent.Status) -> some View {
+        let tone = look.tone(status)
+        return (status == .failed ? Text("\(value) failed") : Text("\(value)"))
+            .font(look.ui(DashboardMetrics.pageCountFont, .medium))
+            .monospacedDigit()
+            .foregroundStyle(tone.text)
+            .contentTransition(moves ? .numericText(value: Double(value)) : .identity)
+            .animation(moves ? .timingCurve(0.2, 0, 0, 1, duration: 0.5) : nil, value: value)
+            .padding(.horizontal, 5)
+            .frame(minWidth: DashboardMetrics.pageCount, minHeight: DashboardMetrics.pageCount)
+            .background(Capsule().fill(tone.wash))
     }
 }
 

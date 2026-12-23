@@ -52,7 +52,7 @@ struct HomeOrganizationChoices: View {
     @Environment(\.notionTokens) private var tokens
 
     var body: some View {
-        let counts = Dictionary(grouping: projects, by: \.organizationKey).mapValues(\.count)
+        let counts = Dictionary(grouping: projects, by: \.organizationKey).mapValues(HomeOrganization.summary)
         if wide {
             VStack(alignment: .leading, spacing: M.sideGap) { buttons(counts) }
                 .frame(width: M.wordsMin)
@@ -68,19 +68,19 @@ struct HomeOrganizationChoices: View {
         }
     }
 
-    @ViewBuilder private func buttons(_ counts: [HomeOrganization.ID?: Int]) -> some View {
-        choice(nil, count: projects.count)
+    @ViewBuilder private func buttons(_ counts: [HomeOrganization.ID?: String]) -> some View {
+        choice(nil, summary: projects.count == 1 ? "1 project" : "\(projects.count) projects")
         ForEach(organizations) { organization in
-            choice(organization, count: counts[organization.id, default: 0])
+            choice(organization, summary: counts[organization.id, default: HomeOrganization.summary([])])
         }
     }
 
-    private func choice(_ organization: HomeOrganization?, count: Int) -> some View {
+    private func choice(_ organization: HomeOrganization?, summary: String) -> some View {
         let active = picked == organization?.id
         let name = organization?.name ?? "All"
         let title = organization?.title ?? "All organizations"
         let offline = organization?.unavailable == true
-        let words = count == 1 ? "1 project" : "\(count) projects"
+        let words = offline ? "Last known · " + summary : summary
         return Button {
             select(organization?.id)
         } label: {
@@ -89,15 +89,19 @@ struct HomeOrganizationChoices: View {
                     .foregroundStyle(Color(tokens.soft))
                 VStack(alignment: .leading, spacing: M.sideGap) {
                     Text(verbatim: name).font(tokens.ui(M.nameFont, .medium))
+                        .lineLimit(1).truncationMode(.middle)
                     if let organization {
                         Text(verbatim: organization.machine)
                             .font(tokens.ui(M.hostFont)).foregroundStyle(Color(tokens.soft))
+                            .lineLimit(1).truncationMode(.middle)
+                        Text(verbatim: words)
+                            .font(tokens.ui(M.hostFont)).foregroundStyle(Color(tokens.soft))
+                            .fixedSize(horizontal: false, vertical: true)
                     }
                 }
-                .lineLimit(1).truncationMode(.middle)
                 if wide { Spacer(minLength: 0) }
                 if offline { Image(systemName: "wifi.slash").foregroundStyle(Color(tokens.soft)) }
-                Text("\(count)").monospacedDigit().foregroundStyle(Color(tokens.soft))
+                if organization == nil { Text("\(projects.count)").monospacedDigit().foregroundStyle(Color(tokens.soft)) }
             }
             .font(tokens.ui(M.sideFont))
             .foregroundStyle(Color(tokens.text))

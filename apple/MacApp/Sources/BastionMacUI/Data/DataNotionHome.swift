@@ -99,9 +99,13 @@ struct DataNotionHome: View {
     private var groups: DataNotionGroups { DataNotionGroups(model, mode: mode, folded: folded) }
 
     var body: some View {
+        GeometryReader { box in content(tabWidth: box.size.width) }
+    }
+
+    private func content(tabWidth: CGFloat) -> some View {
         let list = groups
         let current = list.current(model.selectedID)
-        VStack(spacing: 0) {
+        return VStack(spacing: 0) {
             page.toolbar(compact: false, stacked: true, current: nil) {
                 guard let current, accepts(current, revision: list.revision),
                       groups.current(model.selectedID)?.id == current.id
@@ -109,12 +113,12 @@ struct DataNotionHome: View {
                 model.openFromHome(current.connection, revision: list.revision)
             }
             ScrollViewReader { reader in
-                NotionPage(tokens: Theme.style, top: NotionMetrics.pageTopTight) {
+                NotionPage(tokens: Theme.style, top: NotionMetrics.pageTopTight, tabWidth: tabWidth) {
                     VStack(alignment: .leading, spacing: NotionMetrics.headingGap) {
                         heading(list)
                         if !list.failures.isEmpty { failures(list, reader: reader) }
-                        if let error = model.error, !model.failures.values.contains(error) {
-                            Text(verbatim: Details.safe(error)).foregroundStyle(DataLook.amber)
+                        if let error = Details.notice(in: model) {
+                            Text(verbatim: error).foregroundStyle(DataLook.amber)
                         }
                         if list.count == 0 { Text(model.emptyConnectionsMessage).foregroundStyle(DataLook.mute) }
                         ForEach(list.sections.indices, id: \.self) { i in
@@ -256,6 +260,7 @@ struct DataNotionHome: View {
             }
             if open {
                 details(item, revision: list.revision)
+                    .transition(.identity)
             }
         }
     }
@@ -265,9 +270,16 @@ struct DataNotionHome: View {
         let origins = c.sources.map(Details.origin)
         let holds = page.holds(c)
         return VStack(alignment: .leading, spacing: 12) {
-            Text(verbatim: model.homeState(item.id)).accessibilityIdentifier("data.connection.state")
-            if let failure = model.failures[item.id], model.openingID != item.id {
-                Text(verbatim: Details.safe(failure)).foregroundStyle(DataLook.amber)
+            HStack {
+                Text(verbatim: model.homeState(item.id)).accessibilityIdentifier("data.connection.state")
+                if c.tag == .production {
+                    Spacer(minLength: 0)
+                    DataTagMark(tag: c.tag).fixedSize()
+                }
+            }
+            if let failure = Details.failure(c, in: model) {
+                Text(verbatim: failure).foregroundStyle(DataLook.amber)
+                    .accessibilityIdentifier("data.connection.failure")
                 if model.repeatedFailureID == item.id {
                     Text("The last retry returned the same error.").accessibilityIdentifier("data.connection.repeated")
                 }
@@ -286,6 +298,8 @@ struct DataNotionHome: View {
             }
         }
         .padding(16)
+        // The production outline belongs to the whole disclosure, even with no schema or short values.
+        .frame(minWidth: 0, maxWidth: .infinity, alignment: .leading)
         .dataProductionFrame(c.tag, cornerRadius: 8)
     }
 }

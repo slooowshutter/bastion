@@ -102,9 +102,28 @@ extension DashboardModel {
         syncNeedsYouProject(NeedsYouProjects(work.source.hosts()))
     }
 
+    /// Home can show several questions at once. Check this question's live link
+    /// independently of the row pinned on the full page.
+    func homeChiefProjectAllows(_ chief: NeedsYouChief, work: NeedsYouWork) -> Bool {
+        guard let id = needsYou.projectID else { return true }
+        guard chief.hostID.utf8.elementsEqual(id.hostID.utf8), chief.opensWorkspace,
+              let target = chief.current, target.projectID == id.projectID,
+              let app = work.source.testApp?(), registeredApp() === app,
+              NeedsYouCurrentChief(chief, in: app) == target,
+              let state = app.hosts[id.hostID]?.work,
+              state.workspaces.count(where: { $0.workspaceID == chief.item.workspaceID }) == 1 else { return false }
+        let hosts = work.source.hosts().filter { $0.chip.id == id.hostID }
+        return hosts.count == 1 && NeedsYouProjects(hosts).project(of: .chief(chief)) == id
+    }
+
     /// A workspace can move or disappear while its old card is still drawn.
     func needsYouProjectAllows(_ key: String) -> Bool {
         guard let id = needsYou.projectID else { return true }
+        if let shown = needsYou.shown[key], shown.workPage == .overview, case .chief(let card) = shown.card {
+            guard let work = NeedsYouWork.of(self), card.key == key,
+                  let chief = work.state.chief.first(where: { $0.id == key }), chief.card == card else { return false }
+            return homeChiefProjectAllows(chief, work: work)
+        }
         guard let work = NeedsYouWork.of(self), let picked = needsYou.picked,
               let entry = NeedsYouEntry.all(model: self, work: work).first(where: { $0.id == picked }) else { return false }
         let frontKey: String? = if case .agent(let item) = entry { item.frontKey } else { entry.id }

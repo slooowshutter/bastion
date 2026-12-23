@@ -45,9 +45,10 @@ struct RedisKeyDetail: View {
         return String(decoding: escaped, as: UTF8.self)
     }
 
+    private var separator: RedisKeySeparator { browser?.separator ?? .init() }
+
     var hierarchy: String {
-        key.request.key.split(separator: UInt8(ascii: ":"), omittingEmptySubsequences: false)
-            .map { Self.label(Data($0)) }.joined(separator: "  ›  ")
+        separator.components(of: key.request.key).map(Self.label).joined(separator: "  ›  ")
     }
 
     var missing: Bool { key.kind == "none" || (key.hasTtlMs && key.ttlMs == -2) }
@@ -75,7 +76,7 @@ struct RedisKeyDetail: View {
     var body: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 12) {
-                if key.request.key.contains(UInt8(ascii: ":")) {
+                if separator.first(in: key.request.key) != nil {
                     line(hierarchy, name: "Hierarchy", id: "path")
                         .font(DataLook.ui()).foregroundStyle(DataLook.mute)
                 }
@@ -130,12 +131,15 @@ struct RedisKeyDetail: View {
                 } else if !missing {
                     expiry(at: readAt)
                 }
+                if let browser {
+                    ReadAgain(browser: browser, request: key.request, readAt: readAt)
+                }
                 if !missing && key.kind == "string" {
                     Divider()
                     if key.hasValue {
                         DataImageButton(source: .redis(key))
                             .id(readAt).id(browser?.revision)
-                        RedisStringInspector(preview: RedisStringPreview(key), totalKnown: key.hasStringBytes)
+                        RedisStringInspector(preview: RedisStringPreview(key), totalKnown: key.hasStringBytes, offersDetection: true)
                             .id(key.request.key)
                             .id(readAt)
                     } else {
@@ -160,6 +164,32 @@ struct RedisKeyDetail: View {
             .padding(14)
         }
         .background(DataLook.work)
+    }
+
+    // Paging changes the browser revision even when the displayed key is unchanged.
+    struct ReadAgain: View {
+        @ObservedObject var browser: RedisBrowserModel
+        let request: BNReadRedisKey
+        let readAt: Date
+
+        private var available: Bool {
+            guard let source = browser.selected, source.sourceID.utf8.elementsEqual(request.target.sourceID.utf8),
+                  browser.detail?.request == request, browser.detailReadAt == readAt else { return false }
+            return browser.canOpen(request.key)
+        }
+
+        var body: some View {
+            let revision = browser.revision
+            Button("Read key again", systemImage: "arrow.clockwise") { read(revision: revision) }
+                .buttonStyle(.bordered)
+                .disabled(!available)
+                .accessibilityIdentifier("data.redis.readAgain")
+        }
+
+        func read(revision: UUID) {
+            guard browser.revision == revision, available else { return }
+            browser.open(request.key, revision: revision)
+        }
     }
 
     private func expiry(at date: Date) -> some View {
@@ -187,45 +217,65 @@ struct RedisStringInspector: View {
         case number = "Number"
     }
 
+    private enum Choice: Hashable {
+        case detected
+        case explicit(Mode)
+    }
+
     private let preview: RedisStringPreview
     private let formatted: String?
     private let prefix: String
     private let partialCount: String?
-    @State private var selected: Mode?
+    private let offersDetection: Bool
+    @State private var selected: Choice?
     @State private var section = 0
 
-    init(preview: RedisStringPreview, detectJSON: Bool = false, prefix: String = "data.redis", totalKnown: Bool = false) {
+    init(
+        preview: RedisStringPreview, detectJSON: Bool = false, prefix: String = "data.redis",
+        totalKnown: Bool = false, offersDetection: Bool = false
+    ) {
         self.preview = preview
+        self.offersDetection = offersDetection
         partialCount = preview.cut && totalKnown ? "Partial string · \(preview.bytes.count) bytes received" : nil
         self.prefix = prefix
         formatted = detectJSON ? preview.json : nil
     }
 
-    private var mode: Mode {
-        if let selected { return selected }
-        if preview.number != nil { return .number }
-        if formatted != nil { return .json }
-        return preview.text == nil ? .hex : .text
+    private var presentation: (mode: Mode, json: String?) {
+        if case .explicit(let mode) = selected { return (mode, formatted) }
+        if preview.number != nil { return (.number, nil) }
+        // A Redis string stays raw until the owner asks for detection or JSON.
+        if let json = selected == .detected ? preview.json : formatted { return (.json, json) }
+        return (preview.text == nil ? .hex : .text, nil)
     }
 
     var body: some View {
+        let (mode, json) = presentation
+        let choice = selected ?? .explicit(mode)
         VStack(alignment: .leading, spacing: 10) {
             Text(verbatim: partialCount ?? preview.size)
                 .monospacedDigit()
                 .foregroundStyle(preview.cut ? DataLook.amber : DataLook.soft)
                 .fixedSize(horizontal: false, vertical: true)
                 .accessibilityIdentifier(prefix + (partialCount == nil ? ".size" : ".prefixSize"))
-            Picker("View as", selection: Binding(get: { mode }, set: { selected = $0; section = 0 })) {
-                ForEach(Mode.allCases, id: \.self) { Text(verbatim: $0.rawValue).tag($0) }
+            Picker("View as", selection: Binding(get: { choice }, set: { selected = $0; section = 0 })) {
+                if offersDetection {
+                    Text("Detected").tag(Choice.detected)
+                }
+                ForEach(Mode.allCases, id: \.self) { Text(verbatim: $0.rawValue).tag(Choice.explicit($0)) }
             }
             .pickerStyle(.menu)
             .accessibilityIdentifier(prefix + ".mode")
+            if choice == .detected {
+                Text("Showing \(mode.rawValue)")
+                    .accessibilityIdentifier(prefix + ".detected")
+            }
             switch mode {
             case .hex:
                 if preview.bytes.isEmpty {
                     Text("Empty string")
                 } else {
-                    navigation(bytes: preview.bytes.count)
+                    RedisPreviewSections(bytes: preview.bytes.count, prefix: prefix, section: $section)
                     ScrollView(.horizontal) {
                         Text(verbatim: preview.hex(section: section))
                             .fixedSize().font(DataLook.mono())
@@ -235,24 +285,35 @@ struct RedisStringInspector: View {
             case .text:
                 if let text = preview.text {
                     if text.isEmpty { Text("Empty string") }
-                    else { content(RedisStringPreview.escaped(text, key: false)) }
+                    else { content(RedisStringPreview.escaped(text, key: false), choice: choice) }
                 } else {
                     Text("This preview isn’t valid UTF-8. Choose Hex to inspect the bytes.")
                 }
             case .json:
                 if preview.cut { Text("JSON requires the complete value.") }
-                else if let json = formatted ?? preview.json { content(json) }
+                else if let json = json ?? preview.json { content(json, choice: choice) }
                 else { Text("This value isn’t valid JSON.") }
             case .number:
                 if preview.cut { Text("Number requires the complete value.") }
-                else if let number = preview.number { content(number) }
+                else if let number = preview.number { content(number, choice: choice, number: true) }
                 else { Text("This value isn’t a number.") }
             }
         }
         .fixedSize(horizontal: false, vertical: true)
     }
 
-    @ViewBuilder private func navigation(bytes: Int) -> some View {
+    private func content(_ value: String, choice: Choice, number: Bool = false) -> some View {
+        DataTextPreview(value: value, prefix: prefix, number: number)
+            .id(choice).id(prefix).id(preview.bytes).id(preview.cut)
+    }
+}
+
+struct RedisPreviewSections: View {
+    let bytes: Int
+    let prefix: String
+    @Binding var section: Int
+
+    var body: some View {
         let count = (bytes + Limits.dataCellMaxBytes - 1) / Limits.dataCellMaxBytes
         if count > 1 {
             HStack {
@@ -267,17 +328,5 @@ struct RedisStringInspector: View {
                 }
             }
         }
-    }
-
-    @ViewBuilder private func content(_ value: String) -> some View {
-        navigation(bytes: value.utf8.count)
-        Text(verbatim: RedisStringPreview.section(value, at: section))
-            .font(DataLook.mono(mode == .number ? 24 : 12))
-            .foregroundStyle(DataLook.text)
-            .fixedSize(horizontal: false, vertical: true)
-            .frame(maxWidth: .infinity, alignment: .leading)
-            .padding(10)
-            .background(DataLook.wash, in: RoundedRectangle(cornerRadius: 8))
-            .accessibilityIdentifier(prefix + ".content")
     }
 }

@@ -12,6 +12,11 @@
 //! `ProjectRow.chief` and `chief_project` in `projects.rs`,
 //! `ChatPromptRow.author` in `chats.rs`.
 
+use std::collections::HashSet;
+use std::time::Duration;
+
+use bastion_core::limits::{CHIEF_ANSWER_WINDOW, CHIEF_ANSWERS_MAX, CHIEF_CHOICES_MAX, CHIEF_TEXT_MAX_BYTES, EVENT_NAME_MAX_BYTES};
+use bastion_protocol::ids::is_valid_id;
 use bastion_protocol::pb;
 use prost::Message;
 use rusqlite::{OptionalExtension, params};
@@ -26,6 +31,37 @@ fn i64_of(value: u64, what: &str) -> Result<i64> {
 /// The message of a `body` column. `what` names the row in the error.
 fn decode<M: Message + Default>(body: &[u8], what: &str) -> Result<M> {
     M::decode(body).map_err(|error| StoreError::Corrupt(format!("the body of {what} does not decode: {error}")))
+}
+
+/// A free-form answer never becomes part of the receipt, even as a choice label.
+fn receipt_outcome(item: &pb::ChiefItem) -> Option<pb::ChiefReceiptOutcome> {
+    use pb::{ChiefItemKind as Kind, ChiefReceiptOutcome as Outcome};
+
+    if item.choices.len() > CHIEF_CHOICES_MAX || item.note.len() > CHIEF_TEXT_MAX_BYTES {
+        return None;
+    }
+    let mut choices = HashSet::new();
+    for choice in &item.choices {
+        if choice.choice_id.trim().is_empty() || choice.label.trim().is_empty() || !choices.insert(choice.choice_id.as_str()) {
+            return None;
+        }
+    }
+    let answer = item.choice_id.as_str();
+    let note = !item.note.trim().is_empty();
+    match item.kind() {
+        Kind::Question if choices.contains(answer) || (answer.is_empty() && note) => Some(Outcome::QuestionAnswered),
+        Kind::Result if choices == HashSet::from(["right", "wrong"]) => match answer {
+            "right" => Some(Outcome::LooksRight),
+            "wrong" if note => Some(Outcome::SomethingWrong),
+            _ => None,
+        },
+        Kind::Test if choices == HashSet::from(["works", "does_not_work"]) => match answer {
+            "works" => Some(Outcome::Works),
+            "does_not_work" => Some(Outcome::DoesNotWork),
+            _ => None,
+        },
+        _ => None,
+    }
 }
 
 impl Store {
@@ -113,6 +149,67 @@ impl Store {
         Ok(())
     }
 
+    /// A replacement result can keep both the ID and creation time. Compare
+    /// the original bytes in the same write that records the answer.
+    pub fn answer_current_chief_item(
+        &self,
+        mut item: pb::ChiefItem,
+        answer: pb::AnswerChiefItem,
+        answered_ms: u64,
+    ) -> Result<pb::ChiefItem> {
+        let invalid = || StoreError::Invalid("Invalid Chief item or answer.".into());
+        let mut labels = HashSet::new();
+        if item.item_id != answer.item_id
+            || !is_valid_id(&item.item_id)
+            || !is_valid_id(&item.thread_id)
+            || (!item.workspace_id.is_empty() && !is_valid_id(&item.workspace_id))
+            || item.created_ms == 0
+            || item.created_ms > answered_ms
+            || i64::try_from(answered_ms).is_err()
+            || item.answered_ms != 0
+            || !item.choice_id.is_empty()
+            || !item.note.is_empty()
+            || item.title.trim().is_empty()
+            || item.body.trim().is_empty()
+            || item.title.len() > CHIEF_TEXT_MAX_BYTES
+            || item.body.len() > CHIEF_TEXT_MAX_BYTES
+            || item
+                .decisions
+                .iter()
+                .any(|decision| decision.at_ms == 0 || i64::try_from(decision.at_ms).is_err())
+            || item.choices.len() > CHIEF_CHOICES_MAX
+            || item.choices.iter().any(|choice| {
+                choice.choice_id.len() > EVENT_NAME_MAX_BYTES || choice.label.len() > EVENT_NAME_MAX_BYTES || !labels.insert(&choice.label)
+            })
+        {
+            return Err(invalid());
+        }
+
+        let expected = item.encode_to_vec();
+        item.choice_id = answer.choice_id;
+        item.note = answer.note.trim().to_owned();
+        item.answered_ms = answered_ms;
+        // The older test path allowed a negative answer without a note.
+        if receipt_outcome(&item).ok_or_else(invalid)? == pb::ChiefReceiptOutcome::DoesNotWork && item.note.is_empty() {
+            return Err(invalid());
+        }
+        let changed = self.conn().execute(
+            "UPDATE chief_item SET answered_ms = ?1, body = ?2
+             WHERE item_id = ?3 AND created_ms = ?4 AND answered_ms = 0 AND body = ?5",
+            params![
+                i64_of(answered_ms, "answered_ms")?,
+                item.encode_to_vec(),
+                item.item_id,
+                i64_of(item.created_ms, "created_ms")?,
+                expected
+            ],
+        )?;
+        if changed != 1 {
+            return Err(StoreError::Refused("The Chief item has changed. Review it again.".into()));
+        }
+        Ok(item)
+    }
+
     /// The items with no answer (`answered_ms` 0), oldest first by
     /// `created_ms`, then by the ID.
     pub fn open_items(&self) -> Result<Vec<pb::ChiefItem>> {
@@ -121,6 +218,56 @@ impl Store {
             [],
             "a chief_item",
         )
+    }
+
+    /// Read the indexed range once. Validate even the extra row before reporting a truncated page.
+    pub fn chief_answers(&self, target: pb::ReadChiefAnswers) -> Result<pb::ChiefAnswers> {
+        if target.from_ms == 0
+            || target.to_ms <= target.from_ms
+            || i64::try_from(target.to_ms).is_err()
+            || Duration::from_millis(target.to_ms - target.from_ms) > CHIEF_ANSWER_WINDOW
+        {
+            return Err(StoreError::Invalid("Invalid Chief answer interval.".into()));
+        }
+        let mut statement = self.conn().prepare(
+            "SELECT item_id, created_ms, answered_ms, body FROM chief_item INDEXED BY chief_item_open
+             WHERE answered_ms >= ?1 AND answered_ms < ?2
+             ORDER BY answered_ms DESC, created_ms DESC, rowid DESC LIMIT ?3",
+        )?;
+        let limit = i64::try_from(CHIEF_ANSWERS_MAX + 1).map_err(|_| StoreError::Invalid("Invalid Chief answer limit.".into()))?;
+        let mut rows = statement.query(params![i64_of(target.from_ms, "from_ms")?, i64_of(target.to_ms, "to_ms")?, limit])?;
+        let mut receipts = Vec::new();
+        let mut cut = false;
+        while let Some(row) = rows.next()? {
+            let corrupt = || StoreError::Corrupt("inconsistent Chief answer".into());
+            let body = row.get_ref(3)?.as_blob().map_err(|_| corrupt())?;
+            let item: pb::ChiefItem = decode(body, "a chief_item")?;
+            // Matching the primary key also guarantees uniqueness across the entire page.
+            if !is_valid_id(&item.item_id)
+                || item.item_id != row.get::<_, String>(0)?
+                || item.created_ms == 0
+                || item.created_ms > item.answered_ms
+                || i64_of(item.created_ms, "created_ms")? != row.get::<_, i64>(1)?
+                || i64_of(item.answered_ms, "answered_ms")? != row.get::<_, i64>(2)?
+            {
+                return Err(corrupt());
+            }
+            let outcome = receipt_outcome(&item).ok_or_else(corrupt)?;
+            if receipts.len() == CHIEF_ANSWERS_MAX {
+                cut = true;
+                break;
+            }
+            receipts.push(pb::ChiefReceipt {
+                item_id: item.item_id,
+                answered_ms: item.answered_ms,
+                outcome: outcome as i32,
+            });
+        }
+        Ok(pb::ChiefAnswers {
+            target: Some(target),
+            receipts,
+            cut,
+        })
     }
 
     // -------------------------------------------------------------- plans
@@ -600,5 +747,146 @@ mod tests {
             .map(|prompt| prompt.author)
             .collect();
         assert_eq!(authors, ["", "chief", "bastion"]);
+    }
+}
+
+#[cfg(test)]
+mod answer_tests {
+    use super::*;
+    use bastion_protocol::ids::new_id;
+
+    fn question(created_ms: u64, answered_ms: u64) -> pb::ChiefItem {
+        pb::ChiefItem {
+            item_id: new_id(),
+            kind: pb::ChiefItemKind::Question as i32,
+            created_ms,
+            answered_ms,
+            note: "private answer".into(),
+            ..Default::default()
+        }
+    }
+
+    fn window() -> pb::ReadChiefAnswers {
+        pb::ReadChiefAnswers { from_ms: 10, to_ms: 20 }
+    }
+
+    #[test]
+    fn e4548_range_is_half_open_with_creation_then_insertion_breaking_ties() -> Result<()> {
+        let store = Store::open_in_memory(1)?;
+        let early = question(2, 10);
+        let first = question(4, 15);
+        let second = question(4, 15);
+        let older = question(3, 15);
+        for item in [&first, &second, &early, &older, &question(1, 9), &question(2, 20)] {
+            store.put_chief_item(item)?;
+        }
+        let page = store.chief_answers(window())?;
+        assert!(!page.cut);
+        assert_eq!(page.target, Some(window()));
+        let ids: Vec<_> = page.receipts.into_iter().map(|r| r.item_id).collect();
+        assert_eq!(ids, [second.item_id, first.item_id, older.item_id, early.item_id]);
+        Ok(())
+    }
+
+    #[test]
+    fn e4548_an_invalid_extra_row_cannot_justify_cut() -> Result<()> {
+        let store = Store::open_in_memory(1)?;
+        for _ in 0..CHIEF_ANSWERS_MAX {
+            store.put_chief_item(&question(1, 15))?;
+        }
+        assert!(!store.chief_answers(window())?.cut);
+        let mut extra = question(1, 10);
+        store.put_chief_item(&extra)?;
+        let page = store.chief_answers(window())?;
+        assert!(page.cut);
+        assert_eq!(page.receipts.len(), CHIEF_ANSWERS_MAX);
+        extra.note.clear();
+        store.put_chief_item(&extra)?;
+        assert!(store.chief_answers(window()).is_err());
+        Ok(())
+    }
+
+    #[test]
+    fn e4548_invalid_body_or_index_mismatch_rejects_the_whole_read() -> Result<()> {
+        let store = Store::open_in_memory(1)?;
+        let original = question(5, 12);
+        store.put_chief_item(&original)?;
+        store.put_chief_item(&question(7, 14))?;
+        let mut other = original.clone();
+        other.item_id = new_id();
+        for body in [
+            vec![0xff],
+            other.encode_to_vec(),
+            pb::ChiefItem {
+                created_ms: 1,
+                ..original.clone()
+            }
+            .encode_to_vec(),
+            pb::ChiefItem {
+                answered_ms: 10,
+                ..original.clone()
+            }
+            .encode_to_vec(),
+        ] {
+            store.conn().execute(
+                "UPDATE chief_item SET body = ?1 WHERE item_id = ?2",
+                params![body, original.item_id],
+            )?;
+            assert!(store.chief_answers(window()).is_err());
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn e4548_rejects_malformed_answers_even_when_the_index_matches() -> Result<()> {
+        let store = Store::open_in_memory(1)?;
+        let choice = |id: &str| pb::ChiefChoice {
+            choice_id: id.into(),
+            label: id.into(),
+        };
+        let mut item = question(3, 12);
+        item.choices = vec![choice("1")];
+        item.choice_id = "1".into();
+        store.put_chief_item(&item)?;
+        assert_eq!(store.chief_answers(window())?.receipts.len(), 1);
+        for bad in [
+            pb::ChiefItem {
+                created_ms: 0,
+                ..item.clone()
+            },
+            pb::ChiefItem {
+                created_ms: 13,
+                ..item.clone()
+            },
+            pb::ChiefItem { kind: 0, ..item.clone() },
+            pb::ChiefItem {
+                choice_id: "2".into(),
+                ..item.clone()
+            },
+            pb::ChiefItem {
+                choices: vec![choice("1"), choice("1")],
+                ..item.clone()
+            },
+            pb::ChiefItem {
+                kind: pb::ChiefItemKind::Test as i32,
+                choice_id: "works".into(),
+                ..item.clone()
+            },
+            pb::ChiefItem {
+                kind: pb::ChiefItemKind::Result as i32,
+                choice_id: "wrong".into(),
+                choices: vec![choice("right"), choice("wrong")],
+                note: " ".into(),
+                ..item.clone()
+            },
+        ] {
+            store.put_chief_item(&bad)?;
+            assert!(store.chief_answers(window()).is_err());
+        }
+        store.put_chief_item(&item)?;
+        item.item_id = "invalid".into();
+        store.put_chief_item(&item)?;
+        assert!(store.chief_answers(window()).is_err());
+        Ok(())
     }
 }

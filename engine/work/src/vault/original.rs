@@ -16,6 +16,7 @@ fn remove(paths: &Paths, change: pb::ChangeVaultPool) -> Result<pb::Vault, Engin
     let guard = lock();
     let mut vault =
         parsed(paths)?.ok_or_else(|| EngineError::new(ErrorCode::FailedPrecondition, "Could not read the Vault. No keys were changed."))?;
+    pools::edit_pool(&vault, &change.provider_id, &change.endpoint)?;
     // Compare and remove under one lock, including the endpoint and any alternatives that will become inactive.
     if expected.provider_id != change.provider_id
         || expected.endpoint != change.endpoint
@@ -43,6 +44,35 @@ mod tests {
             endpoint: pool.endpoint.clone(),
             action: Some(Action::RemoveOriginal(pool.clone())),
         }
+    }
+
+    #[test]
+    fn e4660_matching_visible_rows_cannot_hide_an_ambiguous_original_removal() -> Result<(), Box<dyn std::error::Error>> {
+        let folder = tempfile::tempdir()?;
+        let paths = Paths::new(folder.path());
+        let config = serde_json::to_vec(&json!({"api_key": new_id(), "agent_id": new_id()}))?;
+        voice::write_state_file(&paths, &paths.voice_file(), &config)?;
+        let id = new_id();
+        for duplicate in [false, true] {
+            let order = if duplicate { vec!["primary", id.as_str()] } else { vec!["primary"] };
+            let pool = serde_json::from_value(json!({
+                "provider_id": ELEVENLABS, "endpoint": "", "primary_name": "Original",
+                "order": order, "backups": [stored(&id, "Second", &new_id())]
+            }))?;
+            let mut vault = VaultFile {
+                keys: vec![],
+                pools: vec![pool],
+            };
+            if duplicate {
+                vault.pools.push(vault.pools[0].clone());
+            }
+            write(&paths, &vault)?;
+            let before = std::fs::read(paths.vault_file())?;
+            let visible = listed(&paths)?.pools.remove(0);
+            assert!(remove(&paths, request(&visible)).is_err());
+            assert!(std::fs::read(paths.vault_file())? == before && std::fs::read(paths.voice_file())? == config);
+        }
+        Ok(())
     }
 
     #[test]

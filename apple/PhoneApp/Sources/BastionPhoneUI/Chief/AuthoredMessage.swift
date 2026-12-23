@@ -15,6 +15,7 @@ private typealias U = PhoneTheme.Author
 
 struct AuthoredMessage: View {
     var prompt: PhoneAuthored
+    var showTime = true
 
     @State private var open = false
 
@@ -31,10 +32,12 @@ struct AuthoredMessage: View {
             } else {
                 bubble
             }
-            Text(prompt.time)
-                .phoneFont(K.ownerHeadSize)
-                .foregroundStyle(C.faint)
-                .padding(.top, K.ownerHeadToText)
+            if showTime && !prompt.time.isEmpty {
+                Text(prompt.time)
+                    .phoneFont(K.ownerHeadSize)
+                    .foregroundStyle(C.faint)
+                    .padding(.top, K.ownerHeadToText)
+            }
         }
         .padding(.leading, K.bubbleLead)
         .frame(maxWidth: .infinity, alignment: .trailing)
@@ -103,7 +106,7 @@ struct AuthoredMessage: View {
     private var spoken: String {
         let name = prompt.author.name
         let text = folds ? (open ? prompt.events.joined(separator: ", ") : prompt.events[0] + ", " + Self.more(prompt.events.count - 1)) : prompt.text
-        return [name, prompt.time, text].filter { !$0.isEmpty }.joined(separator: ", ")
+        return [name, showTime ? prompt.time : "", text].filter { !$0.isEmpty }.joined(separator: ", ")
     }
 }
 

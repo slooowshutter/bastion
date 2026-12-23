@@ -207,6 +207,8 @@ struct PhoneHomeScreen: View {
             .frame(minHeight: PhoneTheme.ChatsSheet.headHeight)
             if response == nil, let visit = tests, let id = visit.answers.confirmedTest(in: visit.model, homeVisit: visit.id) {
                 NeedsYouResponse.testAnswer(visit.answers, id: id)
+            } else if response == nil, let visit = tests, let id = visit.answers.confirmedChief(in: visit.model, homeVisit: visit.id) {
+                NeedsYouResponse.chiefAnswer(visit.answers, id: id)
             } else {
                 NeedsYouResponse(response: $response)
             }
@@ -240,6 +242,7 @@ struct PhoneHomeScreen: View {
                             PhoneCommandCard()
                             talk
                             waitingChats(clear: overview.clear && failures.isEmpty)
+                            additionalFailures(details)
                             if let controls, !failures.isEmpty {
                                 heading("Couldn’t start")
                                 PhoneHomeFailedStarts(starts: failures, controls: controls) { agent in
@@ -257,7 +260,8 @@ struct PhoneHomeScreen: View {
                                 .padding(.top, H.sectionTop)
                             }
                             PhoneHomeWorkspaces(
-                                cards: cards, details: details, now: now, shown: shown, clocks: clocks, open: actions.openAgent,
+                                cards: cards, details: details, now: now, shown: shown, replies: continueReplies,
+                                clocks: clocks, open: actions.openAgent,
                                 openWorkspace: { workspace in
                                     guard available, let live = controls?.details(in: values).current(workspace),
                                           actions.openAgent(live.row, nil) else {
@@ -288,6 +292,12 @@ struct PhoneHomeScreen: View {
                                     actions.measured($0)
                                 })
                                     .padding(.top, H.sectionTop)
+                                if phase == .active, let memoryModel {
+                                    if available {
+                                        PhoneBranchLinesMenu(home: values, model: memoryModel, now: now)
+                                    }
+                                    PhoneProjectMergesMenu(home: values, model: memoryModel, now: now)
+                                }
                             }
                             heading(actions.usageSource == nil ? "Recent activity" : "Last 24 hours")
                             let activity = PhoneActivity(home: values, now: now, clocks: clocks)
@@ -326,6 +336,9 @@ struct PhoneHomeScreen: View {
         .onChange(of: shown) { if !shown { library = nil } }
         .onChange(of: phase) { if phase != .active && library == .artifacts { library = nil } }
         .onChange(of: tests != nil) { if tests == nil { leaveTests() } }
+        .onChange(of: tests.flatMap { $0.answers.staleChiefReceipt(in: $0.model) }) { _, id in
+            if let id { testAnswers?.dismissChiefReceipt(id) }
+        }
         .onDisappear { leaveTests() }
         .sheet(item: $library) { page in
             if let memoryModel, shown && library == page {
@@ -363,6 +376,17 @@ struct PhoneHomeScreen: View {
 
     private var available: Bool { shown && browser == nil && !showingActivity && library == nil }
 
+    private var continueReplies: PhoneHomeReply? {
+        guard let controls, let approvalSource, available, phase == .active else { return nil }
+        let visit = testVisit
+        let selection = selectedAgent
+        return PhoneHomeReply(home: values, owners: actions.reviewSources, model: approvalSource.model,
+                              controls: controls, interacted: actions.interacted) {
+            available && phase == .active && testVisit == visit && selectedAgent == selection
+                && (testAnswers == nil || showTests())
+        }
+    }
+
     private var tests: PhoneHomeTestVisit? {
         guard available, phase == .active, showTests(), let testAnswers, let approvalSource else { return nil }
         let id = testVisit
@@ -376,6 +400,7 @@ struct PhoneHomeScreen: View {
 
     private func leaveTests() {
         testAnswers?.dismissHomeTestReceipt(testVisit)
+        if testAnswers?.chiefSubmission?.homeVisit == testVisit { testAnswers?.dismissChiefReceipt() }
         testVisit = UUID()
     }
 
@@ -503,6 +528,20 @@ struct PhoneHomeScreen: View {
         if let waiting = values.waiting, !waiting.items.isEmpty || waiting.more > 0 {
             PhoneHomeNeedsList(needs: waiting, expandInPlace: true, interacted: actions.interacted, tests: tests,
                                open: actions.openNeedsYou ?? {})
+        }
+    }
+
+    @ViewBuilder private func additionalFailures(_ details: PhoneAgentDetails) -> some View {
+        if let controls, let approvalSource, available, phase == .active, testAnswers == nil || showTests() {
+            let items = PhoneHomeFailedTurns.hidden(in: values, details: details, model: approvalSource.model)
+            if !items.isEmpty {
+                let selection = selectedAgent
+                let route = PhoneAgentApproval.Route(notifier: approvalSource) {
+                    available && phase == .active && selectedAgent == selection && (testAnswers == nil || showTests())
+                }
+                PhoneHomeFailedTurns(items: items, home: values, controls: controls, route: route,
+                                     interacted: actions.interacted) { inspect($0, workingOnly: false) }
+            }
         }
     }
 

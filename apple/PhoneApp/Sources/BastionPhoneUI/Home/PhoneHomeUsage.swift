@@ -43,6 +43,7 @@ struct PhoneHomeUsage: View {
     /// Settings uses the same limits-only query and shows just the Claude accounts.
     let settings: (@MainActor () -> Void)?
     var accountPicker: PhoneAccountPicker?
+    var accountVisible: (@MainActor () -> Bool)?
     var spending: [String: PhoneToday.Spend] = [:]
 
     @Environment(\.phoneUsageMachine) private var sharedMachine
@@ -193,7 +194,14 @@ struct PhoneHomeUsage: View {
             PhoneAccountWindows(
                 accounts: accounts, host: host, scope: scope, choice: $choice,
                 settings: report.limitsCut || report.limitsError != nil ? nil : openSettings,
-                priority: accountPicker.map { ($0, recordID) })
+                priority: accountPicker.map { ($0, recordID) },
+                modeAvailable: { [request = loader.request] in
+                    guard accountVisible?() == true, machineID.wrappedValue == recordID,
+                          let request, request.recordID == recordID, request.refresh == refresh,
+                          loader.request == request, let visit = request.identity,
+                          loader.report?.limitSource == visit, host.homeLimits?.id == visit else { return false }
+                    return host.currentLimits(on: recordID)
+                })
         }
     }
 

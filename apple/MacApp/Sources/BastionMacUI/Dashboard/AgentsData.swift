@@ -563,6 +563,71 @@ final class AgentsLink: ObservableObject {
         setProject(id)
     }
 
+    private struct ProjectMachine: Equatable {
+        let connection: ObjectIdentifier?
+        let generation: Int?
+        let epoch: UInt32?
+
+        @MainActor init(_ id: String, in model: DashboardModel) {
+            let app = model.registeredApp()
+            connection = model.owner?.chat?.connection(id).map(ObjectIdentifier.init)
+            generation = app?.dashboardGeneration(id)
+            epoch = app?.hosts[id]?.state.epoch
+        }
+    }
+
+    /// The menu can stay open across a reconnect or a trip to another page. Only
+    /// the owner's explicit pick may change the sidebar, never a programmatic focus.
+    func projectPicker(_ projects: [AgentsProject]) -> @MainActor (AgentsProject.ID?) -> Void {
+        guard let model = dashboard, model.page == .agents, let board = model.owner?.dashboard else { return { _ in } }
+        let sidebar = model.needsYou.sidebar()
+        let host = sidebar?.hostID
+        let sidebarVisit = sidebar?.workspaceVisit
+        let page = model.overviewVisit, placement = board.placement, registration = model.appGeneration
+        var ids = Set(projects.map(\.id.hostID))
+        if let host { ids.insert(host) }
+        let machines = Dictionary(uniqueKeysWithValues: ids.map { ($0, ProjectMachine($0, in: model)) })
+        return { [weak self, weak board, weak sidebar, weak window = board.presentationWindow, accessVisit, projectVisit] id in
+            guard let self, let model = dashboard, model.page == .agents, model.overviewVisit == page,
+                  model.appGeneration == registration, model.activeAtWorkMenu == nil, model.titleProject == nil,
+                  self.accessVisit == accessVisit, self.projectVisit == projectVisit, arming.onScreen,
+                  accessCover?.covered == false, !model.needsYou.windowHidden,
+                  let board, model.owner?.dashboard === board, board.placement == placement,
+                  board.isInHome || board.isInFront, board.canOpenWindow, board.allowsPresentationAction,
+                  let window, board.presentationWindow === window, !board.view.isHiddenOrHasHiddenAncestor,
+                  !PageCover.isCovered(board.view), model.needsYou.sidebar() === sidebar,
+                  sidebar?.workspaceVisit == sidebarVisit, sidebar?.hostID == host,
+                  let hosts = model.owner?.work?.hosts(), !projects.isEmpty,
+                  AgentsProject.choices(in: model.state) == projects else { return }
+            let live = Dictionary(uniqueKeysWithValues: AgentsProject.ordered(hosts).map { ($0.id, $0) })
+            @MainActor func current(_ drawn: AgentsProject) -> Bool {
+                guard let row = live[drawn.id], row == drawn else { return false }
+                return row.id.hostID.utf8.elementsEqual(drawn.id.hostID.utf8)
+                    && row.id.projectID.utf8.elementsEqual(drawn.id.projectID.utf8)
+                    && machines[row.id.hostID] == ProjectMachine(row.id.hostID, in: model)
+            }
+            if let host {
+                guard hosts.count(where: { $0.chip.id == host }) == 1,
+                      hosts.contains(where: { $0.chip.id.utf8.elementsEqual(host.utf8) }),
+                      machines[host] == ProjectMachine(host, in: model) else { return }
+            }
+            if let id {
+                guard let drawn = projects.first(where: { $0.id == id }),
+                      drawn.id.hostID.utf8.elementsEqual(id.hostID.utf8),
+                      drawn.id.projectID.utf8.elementsEqual(id.projectID.utf8),
+                      current(drawn) else { return }
+            } else {
+                guard projects.allSatisfy({ current($0) }) else { return }
+            }
+            if let sidebar, let host, id == nil || id?.hostID == host {
+                if sidebar.projectID == id?.projectID { sidebar.onProjectChange?() }
+                sidebar.filterProject(id?.projectID, on: host)
+            } else {
+                focus(id)
+            }
+        }
+    }
+
     func sidebarChanged(_ sidebar: SidebarView, explicit: Bool) {
         guard dashboard?.needsYou.sidebar() === sidebar, explicit || followsSidebar else { return }
         followsSidebar = true

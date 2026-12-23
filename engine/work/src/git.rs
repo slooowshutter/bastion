@@ -28,7 +28,7 @@ pub fn kind_of(folder: &Path) -> pb::ProjectKind {
 /// Takes the user and the password out of an address that `git` printed.
 /// Only `http://` and `https://` carry one: `ssh://git@github.com/a/b` and
 /// `git@github.com:a/b` stay as they are.
-fn strip_credentials(url: &str) -> String {
+pub(crate) fn strip_credentials(url: &str) -> String {
     for scheme in ["http://", "https://"] {
         let Some(rest) = url.strip_prefix(scheme) else {
             continue;

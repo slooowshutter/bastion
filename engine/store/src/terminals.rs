@@ -5,6 +5,19 @@ use rusqlite::params;
 
 use crate::{Result, Store, StoreError};
 
+/// Only a newly inserted Check receipt permits a launch.
+pub enum CheckClaim {
+    Stored(Vec<u8>),
+    Reserved(CheckReservation),
+}
+
+/// Consumed once. A lost claim leaves the unconfirmed result in place.
+pub struct CheckReservation {
+    id: String,
+    at_ms: i64,
+    pending: Vec<u8>,
+}
+
 /// One row of `terminal`.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct TerminalRow {
@@ -257,6 +270,37 @@ impl Store {
         Ok(())
     }
 
+    /// A crash after the shell starts cannot turn a repeated ID into a fresh Check.
+    pub fn reserve_check_result(&self, id: String, now_ms: u64, ttl_ms: u64, pending: Vec<u8>) -> Result<CheckClaim> {
+        let at_ms = into_i64(now_ms, "at_ms")?;
+        let cutoff = into_i64(now_ms.saturating_sub(ttl_ms), "cutoff")?;
+        let inserted = self.conn().execute(
+            "INSERT INTO command_result (command_id, at_ms, result) VALUES (?1, ?2, ?3)
+             ON CONFLICT(command_id) DO UPDATE SET at_ms = excluded.at_ms, result = excluded.result
+             WHERE command_result.at_ms >= 0 AND command_result.at_ms < ?4",
+            params![id, at_ms, pending, cutoff],
+        )?;
+        if inserted == 1 {
+            return Ok(CheckClaim::Reserved(CheckReservation { id, at_ms, pending }));
+        }
+        self.stored_result(&id, now_ms, ttl_ms)?
+            .map(CheckClaim::Stored)
+            .ok_or_else(|| StoreError::Corrupt("the Check receipt is missing".into()))
+    }
+
+    /// An expired or changed reservation cannot overwrite another command's result.
+    pub fn finish_check_result(&self, reservation: CheckReservation, now_ms: u64, result: &[u8]) -> Result<()> {
+        let at_ms = into_i64(now_ms, "at_ms")?;
+        let changed = self.conn().execute(
+            "UPDATE command_result SET at_ms = ?4, result = ?5 WHERE command_id = ?1 AND at_ms = ?2 AND result = ?3",
+            params![reservation.id, reservation.at_ms, reservation.pending, at_ms, result],
+        )?;
+        if changed != 1 {
+            return Err(StoreError::Refused("the Check receipt changed".into()));
+        }
+        Ok(())
+    }
+
     /// Removes every result that is older than `ttl_ms` at `now_ms`, and
     /// returns how many.
     pub fn prune_results(&self, now_ms: u64, ttl_ms: u64) -> Result<usize> {
@@ -334,6 +378,46 @@ mod tests {
 
     fn store() -> Store {
         Store::open_in_memory(1_000).expect("open")
+    }
+
+    #[test]
+    fn e4528_check_reservations_survive_disconnection_and_respect_retention() -> Result<()> {
+        let store = Store::open_in_memory(1_000)?;
+        let id = new_id();
+        let claim = |at| store.reserve_check_result(id.clone(), at, 500, vec![1]);
+        let CheckClaim::Reserved(first) = claim(1_000)? else {
+            panic!("missing first claim")
+        };
+        store.store_result(&id, 1_100, &[2])?;
+        for now in [900, 1_500] {
+            assert!(matches!(claim(now)?, CheckClaim::Stored(bytes) if bytes == [1]));
+        }
+        let CheckClaim::Reserved(second) = claim(1_501)? else {
+            panic!("expired claim was not replaced")
+        };
+        assert!(store.finish_check_result(first, 1_501, &[2]).is_err());
+        store.finish_check_result(second, 1_504, &[3])?;
+        assert!(matches!(claim(2_004)?, CheckClaim::Stored(bytes) if bytes == [3]));
+        Ok(())
+    }
+
+    #[test]
+    fn e4528_a_failed_write_keeps_the_reservation_and_corruption_refuses_a_claim() -> Result<()> {
+        let store = Store::open_in_memory(1_000)?;
+        let id = new_id();
+        let claim = || store.reserve_check_result(id.clone(), 1_000, 500, vec![1]);
+        let CheckClaim::Reserved(first) = claim()? else {
+            panic!("missing claim")
+        };
+        store.conn().execute_batch("PRAGMA query_only = ON")?;
+        assert!(store.finish_check_result(first, 1_001, &[2]).is_err());
+        store.conn().execute_batch("PRAGMA query_only = OFF")?;
+        assert!(matches!(claim()?, CheckClaim::Stored(bytes) if bytes == [1]));
+        store
+            .conn()
+            .execute("UPDATE command_result SET at_ms = -1 WHERE command_id = ?1", [&id])?;
+        assert!(claim().is_err());
+        Ok(())
     }
 
     fn terminal(terminal_id: &str, created_ms: u64) -> TerminalRow {

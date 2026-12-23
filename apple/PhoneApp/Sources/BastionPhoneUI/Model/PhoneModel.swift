@@ -63,6 +63,56 @@ public struct PhoneHost: Equatable, Sendable, Identifiable {
     // Two machines can list identical chat IDs. A manual read belongs only to this record.
     var drawerReads: [String: PhoneWorkspaceRead] = [:]
     var sessionTurns: [String: PhoneLastTurn] = [:]
+    // Standalone screens can supply explicit facts without a session.
+    fileprivate var watched: [String: WatchedFacts]?
+
+    fileprivate init(paired record: HostRecord) {
+        self.init(record: record, state: .disconnected, row: nil, host: HostState(), work: WorkState(), catchingUp: false)
+        watched = [:]
+    }
+
+    func facts(for chat: BNChat, fallback: [String: PhoneChatFacts]) -> PhoneChatFacts? {
+        guard let watched else { return fallback[chat.chatID] }
+        guard let saved = watched[chat.chatID] else {
+            guard let supplied = fallback[chat.chatID], work.chats.contains(chat) else { return nil }
+            return supplied
+        }
+        guard saved.matches(chat),
+              saved.recordID == id, saved.hostID == record.firstHostID,
+              let created = saved.workspaceCreated,
+              work.workspaces.contains(where: { $0.workspaceID == saved.workspaceID && $0.createdMs == created })
+        else { return nil }
+        return saved.facts
+    }
+
+    fileprivate mutating func reconcileWatches(_ message: BNHostMessage) {
+        guard watched?.isEmpty == false else { return }
+        switch message.body {
+        case .resumeReset(let reset)?:
+            guard case .host? = reset.state else { return }
+            let chats = Dictionary(grouping: work.chats, by: \.chatID)
+            let spaces = Dictionary(grouping: work.workspaces, by: \.workspaceID)
+            watched = watched?.compactMapValues { value in
+                var saved = value
+                guard let records = chats[value.chatID], let owners = spaces[value.workspaceID],
+                      saved.bind(chats: records, spaces: owners) else { return nil }
+                return saved
+            }
+        case .hostEvent(let event)?:
+            switch event.event {
+            case .chatRemoved(let removed)?:
+                watched?[removed.id] = nil
+            case .chatUpserted(let chat)?:
+                if watched?[chat.chatID]?.matches(chat) == false { watched?[chat.chatID] = nil }
+            case .workspaceRemoved(let removed)?:
+                watched = watched?.filter { $0.value.workspaceID != removed.id }
+            case .workspaceUpserted(let space)?:
+                watched = watched?.filter { $0.value.workspaceID != space.workspaceID || $0.value.workspaceCreated == space.createdMs }
+            default: break
+            }
+        default: break
+        }
+    }
 
     public var id: String { record.id }
 
@@ -73,6 +123,50 @@ public struct PhoneHost: Equatable, Sendable, Identifiable {
         self.host = host
         self.work = work
         self.catchingUp = catchingUp
+    }
+}
+
+/// A session can be ahead of its host row. A later sequence alone never
+/// changes the identity of the chat or the workspace it belongs to.
+private struct WatchedFacts: Equatable, Sendable {
+    let recordID: String
+    let hostID: String?
+    let chatID: String
+    let workspaceID: String
+    let created: UInt64
+    let nativeSessionID: String
+    let parentChatID: String
+    let agent: String
+    var workspaceCreated: UInt64?
+    var facts = PhoneChatFacts(seenSeq: 0, lastTurnFailed: false, approvalTool: "")
+
+    init(_ chat: BNChat, on record: HostRecord) {
+        recordID = record.id
+        hostID = record.firstHostID
+        chatID = chat.chatID
+        workspaceID = chat.workspaceID
+        created = chat.createdMs
+        nativeSessionID = chat.nativeSessionID
+        parentChatID = chat.parentChatID
+        agent = chat.agent
+    }
+
+    func matches(_ chat: BNChat) -> Bool {
+        chatID.utf8.elementsEqual(chat.chatID.utf8) && workspaceID.utf8.elementsEqual(chat.workspaceID.utf8)
+            && created == chat.createdMs
+            && nativeSessionID.utf8.elementsEqual(chat.nativeSessionID.utf8)
+            && parentChatID.utf8.elementsEqual(chat.parentChatID.utf8)
+            && agent.utf8.elementsEqual(chat.agent.utf8)
+    }
+
+    mutating func bind(chats: [BNChat], spaces: [BNWorkspace]) -> Bool {
+        // Creating a chat can deliver the session reset before its first
+        // host upsert. That upsert must still match this exact session.
+        guard chats.count <= 1, chats.allSatisfy(matches),
+              spaces.count == 1, let space = spaces.first, space.workspaceID.utf8.elementsEqual(workspaceID.utf8),
+              workspaceCreated == nil || workspaceCreated == space.createdMs else { return false }
+        workspaceCreated = space.createdMs
+        return true
     }
 }
 
@@ -385,7 +479,27 @@ public final class PhoneModel {
     /// of the session); `seenSeq` is the `last_seq` of the chat while it is
     /// on screen. Kept after `unwatchChat`, for the run, until the `host`
     /// stream of its record, current, no longer lists the chat.
-    public private(set) var chatFacts: [String: PhoneChatFacts] = [:]
+    /// The chat-ID-only view cannot describe two owners of the same ID,
+    /// even if only one has been watched.
+    /// Live projections read the owning record directly.
+    public var chatFacts: [String: PhoneChatFacts] {
+        var result: [String: PhoneChatFacts] = [:]
+        var seen: Set<String> = []
+        for host in hosts {
+            guard let watched = host.watched else { continue }
+            for (id, saved) in watched {
+                result[id] = seen.insert(id).inserted ? saved.facts : nil
+            }
+        }
+        if hosts.count > 1, !result.isEmpty {
+            for host in hosts {
+                for chat in host.work.chats where host.watched?[chat.chatID] == nil {
+                    result[chat.chatID] = nil
+                }
+            }
+        }
+        return result
+    }
     // A verified failed start can still be offered after leaving that chat for Agents.
     private(set) var previousStarts: [PhoneChatRef: PhoneAgentRetry] = [:]
     /// Failures observed on a session stream for hosts without recorded outcomes.
@@ -541,6 +655,8 @@ public final class PhoneModel {
     /// The `true` of `ChatEvent.catchingUp` that starts the watch on screen
     /// came: events before it belong to an older watch and are dropped.
     @ObservationIgnored private var chatWatchBegun = false
+    /// A newly created chat can be watched before its first host row arrives.
+    @ObservationIgnored private var chatAwaitingListing = false
     /// What the connection said last of the chat on screen.
     @ObservationIgnored private var chatBehindOnConnection = true
     /// Rule 3 of `chatCatchingUp`: the `Chat.last_seq` read when rules 1
@@ -550,7 +666,7 @@ public final class PhoneModel {
     @ObservationIgnored private var chatWatchNumber = 0
     /// The one new watch of this `watchChat` after a failed stream was made.
     @ObservationIgnored private var chatWatchedAgain = false
-    /// The record of each chat that the model keeps facts or answers of:
+    /// The record of each chat that the model keeps answers of:
     /// only the `host` stream of that record says that the chat is gone.
     @ObservationIgnored private var chatRecords: [String: String] = [:]
     @ObservationIgnored private(set) var terminalRecordID: String?
@@ -670,7 +786,7 @@ extension PhoneModel {
         } catch {
             modelLog.error("the host records cannot be read: \(String(describing: error), privacy: .public)")
         }
-        hosts = list.map { PhoneHost(record: $0, state: .disconnected, row: nil, host: HostState(), work: WorkState(), catchingUp: false) }
+        hosts = list.map(PhoneHost.init(paired:))
         recordsChanged?(list)
         takeUpPairing()
         for record in list {
@@ -690,9 +806,7 @@ extension PhoneModel {
     public func loadRecords() {
         guard !started, hosts.isEmpty else { return }
         do {
-            hosts = try records.load().map {
-                PhoneHost(record: $0, state: .disconnected, row: nil, host: HostState(), work: WorkState(), catchingUp: false)
-            }
+            hosts = try records.load().map(PhoneHost.init(paired:))
         } catch {
             modelLog.error("the host records cannot be read: \(String(describing: error), privacy: .public)")
         }
@@ -965,8 +1079,12 @@ extension PhoneModel {
         if heldRecordID == record.id { heldRecordID = nil }
         clearPairing()
         drop(record.id)
-        let fresh = PhoneHost(record: record, state: .disconnected, row: nil, host: HostState(), work: WorkState(), catchingUp: false)
+        var fresh = PhoneHost(paired: record)
         if let index = hosts.firstIndex(where: { $0.id == record.id }) {
+            let previous = hosts[index]
+            if previous.record.firstHostID == record.firstHostID, previous.record.hostKey == record.hostKey {
+                fresh.watched = previous.watched
+            }
             hosts[index] = fresh
         } else {
             hosts.append(fresh)
@@ -1167,6 +1285,13 @@ extension PhoneModel {
             modelLog.notice("an event of the host stream of \(recordID, privacy: .public) is missing")
         }
         WorkStore.reduce(&host.work, message)
+        host.reconcileWatches(message)
+        if let before = hosts[index].watched, let current = host.watched, before.count > current.count {
+            for id in before.keys where current[id] == nil {
+                dashboardFailures[PhoneChatRef(recordID: recordID, chatID: id)] = nil
+                host.sessionTurns[id] = nil
+            }
+        }
         // An entry added, edited or removed: its list is asked again.
         if let agent = modelLists.apply(message, host: recordID) {
             modelListsAsked.remove("\(recordID)/\(agent)")
@@ -1190,6 +1315,14 @@ extension PhoneModel {
         }
         hosts[index] = host
         if chatRecordID == recordID, let chat {
+            if case .resumeReset? = message.body, gone { chatAwaitingListing = false }
+            if chatAwaitingListing, case .hostEvent(let event)? = message.body {
+                switch event.event {
+                case .chatRemoved(let removed)? where removed.id == chat.chatID: chatAwaitingListing = false
+                case .chatUpserted(let listed)? where listed.chatID == chat.chatID: chatAwaitingListing = false
+                default: break
+                }
+            }
             chat.receive(message)
             refreshChatCatchingUp()
         }
@@ -1239,7 +1372,6 @@ extension PhoneModel {
         let gone = chatRecords.filter { $0.value == recordID && !known.contains($0.key) }.map(\.key)
         for chatID in gone {
             chatRecords[chatID] = nil
-            chatFacts[chatID] = nil
             for key in answersOnTheirWay.keys where key.chatID == chatID { endAnswer(key) }
             failedAnswers = failedAnswers.filter { $0.chatID != chatID }
         }
@@ -1330,7 +1462,7 @@ extension PhoneModel {
     /// After a reset of the chat on screen: all its facts, the answers of
     /// its approvals, and whether it caught up.
     private func chatWasReset(_ chat: ChatModel) {
-        updateFacts(of: chat) { facts, state in
+        updateFacts(of: chat, reset: true) { facts, state in
             // A reset holds no turn: what an older event told stays.
             facts.approvalTool = state.approvals.first?.request.toolName ?? ""
         }
@@ -1343,11 +1475,11 @@ extension PhoneModel {
     /// more than the event itself: a text delta costs nothing that grows
     /// with the chat.
     private func chatApplied(_ chat: ChatModel, _ event: BNAgentEvent, stored: Bool) {
-        if stored, let recordID = chatRecordID {
+        if stored, let recordID = chatRecordID, let index = hosts.firstIndex(where: { $0.id == recordID }),
+           let link = connection(ofRecord: recordID), chat.holdsCurrentTranscript(on: link),
+           hosts[index].watched?[chat.chatID]?.matches(chat.state.chat) == true {
             let key = PhoneChatRef(recordID: recordID, chatID: chat.chatID)
-            if let index = hosts.firstIndex(where: { $0.id == recordID }),
-               let link = connection(ofRecord: recordID), chat.holdsCurrentTranscript(on: link),
-               let boundary = PhoneLastTurn(event, chat: chat.state.chat, on: hosts[index]) {
+            if let boundary = PhoneLastTurn(event, chat: chat.state.chat, on: hosts[index]) {
                 hosts[index].sessionTurns[chat.chatID] = boundary
             }
             switch event.body {
@@ -1378,13 +1510,27 @@ extension PhoneModel {
 
     /// The facts of `chat` with `seenSeq` at its `lastSeq` and `change`
     /// made; written only when they changed, so a view redraws only then.
-    private func updateFacts(of chat: ChatModel, _ change: (inout PhoneChatFacts, ChatState) -> Void) {
+    private func updateFacts(of chat: ChatModel, reset: Bool = false, _ change: (inout PhoneChatFacts, ChatState) -> Void) {
         let state = chat.state
-        var facts = chatFacts[chat.chatID] ?? PhoneChatFacts(seenSeq: 0, lastTurnFailed: false, approvalTool: "")
-        facts.seenSeq = state.lastSeq
-        change(&facts, state)
-        if chatFacts[chat.chatID] != facts { chatFacts[chat.chatID] = facts }
-        if let recordID = chatRecordID, chatRecords[chat.chatID] != recordID { chatRecords[chat.chatID] = recordID }
+        guard let recordID = chatRecordID, let index = hosts.firstIndex(where: { $0.id == recordID }),
+              let link = connection(ofRecord: recordID), chat.holdsCurrentTranscript(on: link),
+              !chat.chatID.isEmpty, !state.chat.workspaceID.isEmpty else { return }
+        let previous = hosts[index].watched?[chat.chatID]
+        var saved = previous ?? WatchedFacts(state.chat, on: hosts[index].record)
+        // Only a reset can start tracking a chat. A late event after its removal
+        // or replacement must not resurrect that session's cursor.
+        if reset {
+            if !saved.matches(state.chat) { saved = WatchedFacts(state.chat, on: hosts[index].record) }
+            if hosts[index].host.epoch != nil {
+                let work = hosts[index].work
+                let chats = work.chats.filter { $0.chatID == state.chat.chatID }
+                let spaces = work.workspaces.filter { $0.workspaceID == state.chat.workspaceID }
+                guard chatAwaitingListing || !chats.isEmpty, saved.bind(chats: chats, spaces: spaces) else { return }
+            }
+        } else if previous == nil || !saved.matches(state.chat) { return }
+        saved.facts.seenSeq = state.lastSeq
+        change(&saved.facts, state)
+        if previous != saved { hosts[index].watched?[chat.chatID] = saved }
     }
 
     /// The answers of the approvals of `chat` that end with its new state.
@@ -1498,6 +1644,7 @@ extension PhoneModel {
         previousStarts[PhoneChatRef(recordID: recordID, chatID: chatID)] = nil
         chat = ChatModel(chatID: chatID, connection: link.connection)
         chatRecordID = recordID
+        chatAwaitingListing = hosts.first { $0.id == recordID }?.work.chats.contains { $0.chatID == chatID } == false
         chatQueue = link.queue
         chatWatchNumber += 1
         chatWatchedAgain = false

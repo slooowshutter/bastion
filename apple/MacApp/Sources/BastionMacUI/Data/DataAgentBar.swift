@@ -5,6 +5,7 @@ struct DataAgentBar: View {
     @ObservedObject var model: DataModel
     let result: BNDataResult?
     var redis: (browser: RedisBrowserModel, revision: UUID)?
+    var shape: DataShapeAttachment?
     @State private var proposal: DataAgentProposal?
     @State private var approved: DataAgentProposal?
     @State private var work: Task<Void, Never>?
@@ -12,6 +13,7 @@ struct DataAgentBar: View {
 
     private var title: String {
         if redis != nil { return "Attach key label…" }
+        if shape != nil { return "Attach JSON shape…" }
         return switch model.page {
         case .rows: "Attach selection…"
         case .console: "Attach result…"
@@ -50,8 +52,16 @@ struct DataAgentBar: View {
         .onDisappear(perform: clear)
     }
 
+    private var production: Bool {
+        if let redis {
+            return redis.browser.selected.map { DataAgentFile.isProduction($0.tag, sources: [$0.source]) } ?? false
+        }
+        return model.selected.map { DataAgentFile.isProduction($0.tag, sources: $0.sources) } ?? false
+    }
+
     private var controls: some View {
-        VStack(alignment: .leading, spacing: 6) {
+        let blocked = production
+        return VStack(alignment: .leading, spacing: 6) {
             HStack(spacing: 0) {
                 if let result { DataExportBar(model: model, result: result) }
                 if proposal == nil {
@@ -59,12 +69,18 @@ struct DataAgentBar: View {
                         Label(title, systemImage: "paperclip")
                     }
                     .buttonStyle(.borderless).fixedSize().padding(.trailing, 12)
-                    .accessibilityIdentifier(redis == nil ? "data.agent.preview" : "data.redis.attach")
-                    .help("Preview what will be attached to this workspace’s chat.")
-                    .disabled(model.busy || work != nil || (redis?.browser.busy ?? (model.page == .rows && model.selectedRows.isEmpty)))
+                    .accessibilityIdentifier(shape != nil ? "data.shape.attach" : redis == nil ? "data.agent.preview" : "data.redis.attach")
+                    .help(blocked ? DataAgentError.production.rawValue : "Preview what will be attached to this workspace’s chat.")
+                    .disabled(blocked || model.busy || work != nil || (redis?.browser.busy ?? (model.page == .rows && model.selectedRows.isEmpty)))
                 }
             }
-            if let message {
+            if blocked {
+                Text(verbatim: DataAgentError.production.rawValue).foregroundStyle(DataLook.red)
+                    .fixedSize(horizontal: false, vertical: true).padding(.horizontal, 12)
+                    .accessibilityElement(children: .ignore)
+                    .accessibilityLabel(Text(verbatim: DataAgentError.production.rawValue))
+                    .accessibilityIdentifier("data.agent.production")
+            } else if let message {
                 Text(verbatim: message).foregroundStyle(DataLook.soft)
                     .fixedSize(horizontal: false, vertical: true).padding(.horizontal, 12)
                     .accessibilityIdentifier("data.agent.status")
@@ -82,7 +98,7 @@ struct DataAgentBar: View {
                 if let redis {
                     ready = try await DataAgentProposal.prepare(model, redis: redis.browser, revision: redis.revision)
                 } else {
-                    ready = try await DataAgentProposal.prepare(model)
+                    ready = try await DataAgentProposal.prepare(model, shape: shape)
                 }
                 guard !Task.isCancelled else { return }
                 proposal = ready
@@ -132,6 +148,11 @@ struct DataAgentPreview: View {
             Text(verbatim: "“\(target.title)” on \(target.machine) · \(target.agent.agentID) · \(target.model)")
                 .font(DataLook.ui(13, .medium)).fixedSize(horizontal: false, vertical: true).accessibilityIdentifier("data.agent.destination")
             Text(verbatim: "\(file.label) · \(file.text.utf8.count.formatted()) of \(Limits.attachmentMaxBytes.formatted()) bytes. \(file.disclosure)")
+            if let counts = file.previewCounts {
+                Text(verbatim: counts)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .accessibilityIdentifier("data.agent.counts")
+            }
             ScrollView([.horizontal, .vertical]) {
                 Text(verbatim: file.text)
                     .font(DataLook.mono()).fixedSize().padding(8)

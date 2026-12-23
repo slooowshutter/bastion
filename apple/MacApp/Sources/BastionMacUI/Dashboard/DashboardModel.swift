@@ -46,6 +46,18 @@ struct DashboardEvent: Equatable, Identifiable {
 final class DashboardModel: ObservableObject {
     /// Where the page in front is kept.
     static let pageKey = "bastion.dashboard.page"
+    static let workspaceModeKey = "bastion.dashboard.workspaceMode"
+
+    /// Only the Workspaces shortcut uses this preference. Home still opens on Overview.
+    var workspaceMode: HomeWorkspaceMode {
+        get {
+            defaults.string(forKey: Self.workspaceModeKey) == HomeWorkspaceMode.table.rawValue ? .table : .board
+        }
+        set {
+            guard newValue == .board || newValue == .table else { return }
+            defaults.set(newValue.rawValue, forKey: Self.workspaceModeKey)
+        }
+    }
 
     let style: StyleModel
     private let defaults: UserDefaults
@@ -161,7 +173,11 @@ final class DashboardModel: ObservableObject {
     @Published private(set) var forward = 0
     /// Part 22, card A2207. How the pages are built now (CONTRACTS-22.md 2.1): the app's "Layout", read at each draw;
     /// a change of it draws the page again at once. A test pins its own, as it pins the clock.
-    var layout: @MainActor () -> PageLayout = { AppearanceSettings.current.layout }
+    var layout: @MainActor () -> PageLayout = { AppearanceSettings.current.layout } {
+        didSet { knownLayout = layout() }
+    }
+    /// The layout of the pages at the last change of it.
+    private var knownLayout = PageLayout.classic
 
     init(style: StyleModel, defaults: UserDefaults = SettingsDefaults.app()) {
         self.style = style
@@ -169,15 +185,22 @@ final class DashboardModel: ObservableObject {
         savedWorkspaceViews = HomeSavedViews(defaults: defaults)
         look = DashboardLook(style.tokens)
         page = defaults.string(forKey: Self.pageKey).flatMap(DashboardPageID.init(rawValue:)) ?? .overview
+        knownLayout = layout()
         NotificationCenter.default.addObserver(self, selector: #selector(styleChanged(_:)), name: StyleModel.didChange, object: style)
         NotificationCenter.default.addObserver(self, selector: #selector(appCame(_:)), name: SettingsWindowController.appRegistered, object: nil)
         NotificationCenter.default.addObserver(self, selector: #selector(layoutChanged(_:)), name: AppearanceSettings.layoutDidChange, object: nil)
     }
 
+    /// The notice of a change goes to every window. A page whose own layout stays keeps its visit: what it waits for
+    /// is still what it shows.
     @objc private func layoutChanged(_ note: Notification) {
-        retireOverviewTalk()
-        needsYou.pendingWork = nil
-        announcements.restart(self)
+        let now = layout()
+        if now != knownLayout {
+            knownLayout = now
+            retireOverviewTalk()
+            needsYou.pendingWork = nil
+            announcements.restart(self)
+        }
         objectWillChange.send()
     }
 

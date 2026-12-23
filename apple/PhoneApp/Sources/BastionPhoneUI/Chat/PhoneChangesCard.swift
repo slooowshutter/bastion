@@ -12,6 +12,7 @@ struct PhoneChangesPreview {
         let key: PhoneGitKey
         let host: String?
         let connection: ObjectIdentifier?
+        let scope: PhoneChangesEntry.Scope?
         let chat: String
         let project: String
         let created: UInt64
@@ -27,23 +28,28 @@ struct PhoneChangesPreview {
     @MainActor
     static func live(_ model: PhoneModel, entry: PhoneChangesEntry?, values: ChatValues) -> Self? {
         guard let entry, !values.thread, values.connected, !values.running, !ChatScreen.isWaiting(values),
-            values.recordID == entry.id.recordID, values.workspace.id == entry.id.workspaceID,
-            values.tabs.first(where: \.selected)?.id == values.chatID, !values.blocks.isEmpty
+            values.recordID?.utf8.elementsEqual(entry.id.recordID.utf8) == true,
+            values.workspace.id.utf8.elementsEqual(entry.id.workspaceID.utf8),
+            values.tabs.count(where: \.selected) == 1, values.tabs.count(where: { $0.id == values.chatID }) == 1,
+            values.tabs.first(where: \.selected)?.id.utf8.elementsEqual(values.chatID.utf8) == true,
+            let selected = model.chat, !values.blocks.isEmpty
         else { return nil }
 
         let key = entry.id
         let chat = values.chatID
-        func current() -> ID? {
-            guard model.chatRecordID == key.recordID, let watched = model.chat, watched.chatID == chat,
-                !model.chatCatchingUp, watched.state.chat.workspaceID == key.workspaceID,
+        let current: @MainActor @Sendable () -> ID? = {
+            guard model.chatRecordID == key.recordID, model.chat === selected, selected.chatID.utf8.elementsEqual(chat.utf8),
+                !model.chatCatchingUp, selected.state.chat.workspaceID.utf8.elementsEqual(key.workspaceID.utf8),
                 let source = entry.source(), source.key == key else { return nil }
             let git = model.gitWatchers[key] == nil ? nil : model.gits[key]
             return revision(source: source, chat: chat, hosts: model.hosts, git: git)
         }
-        guard let id = current(), id.branch == values.workspace.branch, id.project == values.projectID else { return nil }
+        guard let id = current(), id.created == UInt64(exactly: values.workspace.created),
+              id.branch.utf8.elementsEqual(values.workspace.branch.utf8),
+              id.project.utf8.elementsEqual(values.projectID.utf8) else { return nil }
         return Self(id: id, entry: PhoneChangesEntry(id: key) {
             guard current() == id else { return nil }
-            return entry.source()
+            return entry.source()?.bound(to: { current() == id })
         }, steps: PhoneStepFile.Source(model, values: values))
     }
 
@@ -53,16 +59,18 @@ struct PhoneChangesPreview {
             let host = hosts.first(where: { $0.id == key.recordID }),
             let space = host.work.workspaces.first(where: { $0.workspaceID == key.workspaceID }),
             !space.branch.isEmpty, git?.ended == nil,
-            let tab = host.work.chats.first(where: { $0.chatID == chat }), tab.workspaceID == key.workspaceID,
+            host.work.chats.count(where: { $0.chatID == chat }) == 1,
+            let tab = host.work.chats.first(where: { $0.chatID == chat }), tab.chatID.utf8.elementsEqual(chat.utf8),
+            tab.workspaceID.utf8.elementsEqual(key.workspaceID.utf8),
             tab.state != .starting, tab.state != .running, tab.state != .compacting
         else { return nil }
         let progress = host.work.progress[key.workspaceID].flatMap { $0.workspaceID == key.workspaceID ? $0 : nil }
         let state = git?.state
         guard state != nil || progress != nil else { return nil }
-        if let state, state.branch != space.branch || !state.fetchError.isEmpty { return nil }
+        if let state, !state.branch.utf8.elementsEqual(space.branch.utf8) || !state.fetchError.isEmpty { return nil }
         let counted = state.flatMap { $0.hasLinesAdded && $0.hasLinesRemoved ? $0 : nil }
         return ID(
-            key: key, host: host.record.firstHostID, connection: source.connectionID, chat: chat, project: space.projectID,
+            key: key, host: host.record.firstHostID, connection: source.connectionID, scope: source.scope, chat: chat, project: space.projectID,
             created: space.createdMs, branch: space.branch,
             added: counted?.linesAdded ?? progress.flatMap { $0.hasLinesAdded ? $0.linesAdded : nil },
             removed: counted?.linesRemoved ?? progress.flatMap { $0.hasLinesRemoved ? $0.linesRemoved : nil })
@@ -70,7 +78,7 @@ struct PhoneChangesPreview {
 
     @MainActor
     func read() async -> PhoneChangesSummary? {
-        guard let source = entry.source(), source.key == id.key, source.connectionID == id.connection else { return nil }
+        guard let source = entry.source(), source.key == id.key, source.connectionID == id.connection, source.scope == id.scope else { return nil }
         let owner = steps?.owner
         let state = steps?.current()?.state
         let load = PhoneChangesLoad<PhoneChangesSummary?>()
@@ -84,8 +92,34 @@ struct PhoneChangesPreview {
             return summary
         }
         guard case .success(let summary) = load.result, let current = entry.source(),
-            current.key == id.key, current.connectionID == id.connection else { return nil }
+            current.key == id.key, current.connectionID == id.connection, current.scope == id.scope else { return nil }
         return summary
+    }
+}
+
+/// The Mac counts text changes before cutting the list. Neither the visible
+/// rows nor the shorter chat preview can be used to reconstruct that total.
+struct PhoneChangesList: Sendable {
+    let diff: BNWorkspaceDiff
+    let totals: (added: UInt64, removed: UInt64)?
+    let notes: [String]
+
+    init(_ diff: BNWorkspaceDiff) {
+        self.diff = diff
+        let unknown = diff.files.contains { !$0.binary && (!$0.hasAdded || !$0.hasRemoved) }
+        let countedBeyondCut = diff.cut && (diff.added > 0 || diff.removed > 0)
+        let measured = countedBeyondCut || diff.files.contains(where: { !$0.binary })
+        totals = !unknown && measured ? (diff.added, diff.removed) : nil
+        var details = [String]()
+        if diff.cut {
+            details.append(totals == nil ? "Partial list" : "Partial list. Totals cover listed and unlisted text files")
+        }
+        if !diff.skipped.isEmpty {
+            details.append("\(diff.skipped.count) skipped" + (totals == nil ? "" : " and excluded from totals"))
+        }
+        if diff.files.contains(where: \.binary) { details.append("Binary files excluded from line totals") }
+        if unknown { details.append("Line totals unavailable") }
+        notes = details
     }
 }
 
@@ -136,15 +170,11 @@ struct PhoneChangesSummary: Sendable {
         let noun = count == 1 ? "file" : "files"
         title = count == 0 ? "Workspace changes" : "\(count) \(noun) " + (partial ? "listed" : "changed")
         rows = diff.files.prefix(PhoneTheme.Steps.blockLines).map(Row.init)
-        var details = [String]()
-        if count > rows.count { details.append("\(count - rows.count) more listed") }
-        if diff.cut { details.append("Partial list") }
-        if !diff.skipped.isEmpty { details.append("\(diff.skipped.count) skipped") }
-        if diff.files.contains(where: \.binary) { details.append("Binary files excluded from line totals") }
-        let unknown = diff.files.contains { !$0.binary && (!$0.hasAdded || !$0.hasRemoved) }
-        if unknown { details.append("Line totals unavailable") }
+        let list = PhoneChangesList(diff)
+        totals = list.totals
+        var details = list.notes
+        if count > rows.count { details.insert("\(count - rows.count) more listed", at: 0) }
         notes = details.joined(separator: " · ")
-        totals = !unknown && diff.files.contains(where: { !$0.binary }) ? (diff.added, diff.removed) : nil
         var labels = ["Workspace changes"]
         if count > 0 { labels.append(title) }
         if let totals { labels.append("\(totals.added) added, \(totals.removed) removed") }

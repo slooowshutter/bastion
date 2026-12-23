@@ -460,6 +460,9 @@ pub const PR_INTERVAL: Duration = Duration::from_secs(30);
 /// Pull requests of one ask.
 pub const PR_LIST_MAX: usize = 200;
 
+/// Raw GitHub timestamp including any fraction and time zone.
+pub const GITHUB_TIME_MAX_BYTES: usize = 35;
+
 /// Checks of one pull request in the `git:` stream.
 pub const CHECKS_MAX: usize = 100;
 
@@ -521,11 +524,20 @@ pub const LIMIT_RESET_GRACE: Duration = Duration::from_secs(60);
 /// that 20 chats do not start in the same second.
 pub const LIMIT_RESET_SPACING: Duration = Duration::from_secs(30);
 
+/// Optional longest waits measured before reset grace (CONTRACTS-reset-window).
+pub const LIMIT_RESET_SHORT_WAIT: Duration = Duration::from_secs(5 * 3_600);
+pub const LIMIT_RESET_DAY_WAIT: Duration = Duration::from_secs(24 * 3_600);
+
 /// Rows of one `usage_query`.
 pub const USAGE_ROWS_MAX: usize = 5_000;
 
 /// Encoded rows of one `usage_query` (768 KiB).
 pub const USAGE_REPORT_BYTES: usize = 786_432;
+/// Local workspace warning choices in percent (CONTRACTS-usage-warning).
+pub const USAGE_WARN_PERCENTS: [u8; 3] = [75, 90, 95];
+pub const DEFAULT_USAGE_WARN_PERCENT: u8 = USAGE_WARN_PERCENTS[1];
+/// Distinct tools in the folded Agents monitor (CONTRACTS-monitor).
+pub const MONITOR_TOOLS_SHOWN: usize = 4;
 
 /// Encoded samples of one `limit_history` (768 KiB).
 pub const LIMIT_REPORT_BYTES: usize = 786_432;
@@ -1031,6 +1043,8 @@ pub const IDEA_LIST_BYTES: usize = 786_432;
 
 // Weekly report bounds and UTC schedule (CONTRACTS-habits.md).
 pub const HABIT_MAX: usize = 32;
+/// Lines of a collapsed habit note (CONTRACTS-preview-display.md).
+pub const HABIT_BRIEF_LINES: usize = 6;
 pub const HABIT_HISTORY: usize = 6;
 pub const HABIT_UPCOMING: usize = 5;
 pub const HABIT_EPOCH_MS: u64 = 367_200_000;
@@ -1263,6 +1277,9 @@ pub const DATA_SQLITE_FILES_MAX: usize = 50;
 /// (CONTRACTS-13.md 3.5).
 pub const DATA_SCHEMA_OBJECTS_MAX: usize = 5_000;
 
+/// Inclusive percentage for missing and null findings in a loaded JSON sample (CONTRACTS-13.md §1).
+pub const DATA_FINDING_PERCENT: usize = 10;
+
 /// Encoded connections, namespaces, structure or rows of one answer (768
 /// KiB, as `SEARCH_RESULT_BYTES`): it fits in a message frame
 /// (CONTRACTS-13.md 3.1 rule 7).
@@ -1273,6 +1290,10 @@ pub const DATA_PAGE_ROWS: usize = 200;
 
 /// Rows of one console result (CONTRACTS-13.md 3.8).
 pub const DATA_QUERY_ROWS_MAX: usize = 1_000;
+/// Characters of the local key separator (CONTRACTS-preview-display.md).
+pub const REDIS_SEPARATOR_MAX: usize = 3;
+/// Matches counted by Find in a loaded preview (CONTRACTS-preview-display.md).
+pub const DATA_PREVIEW_MATCHES_MAX: usize = 10_000;
 
 /// Visual comparison of plan and actual rows per loop (CONTRACTS-13.md).
 pub const DATA_PLAN_ESTIMATE_FACTOR: usize = 4;
@@ -1421,6 +1442,9 @@ pub const TEST_NOTE_MAX_BYTES: usize = 4_000;
 /// "Later" hides a test item from "Needs you" this long.
 pub const TEST_LATER_FOR: Duration = Duration::from_secs(43_200);
 
+/// E4533. A confirmed test answer may return to Needs you within this interval.
+pub const TEST_REOPEN_FOR: Duration = Duration::from_secs(604_800);
+
 // ------------------------------------------ fix wave "net" (25 Nov 2026)
 
 /// The pause of a listener after a connection that it could not take, for
@@ -1454,6 +1478,9 @@ pub const VAULT_NAME_MAX_BYTES: usize = 64;
 
 /// `value` of any key of the Vault, in UTF-8 bytes.
 pub const VAULT_VALUE_MAX_BYTES: usize = 8_192;
+
+/// Shorter values hide every Unicode scalar (CONTRACTS-18 §2.2).
+pub const VAULT_MASK_MIN_CHARS: usize = 16;
 
 /// Keys of the owner's in the Vault, the built-in rows not counted.
 pub const VAULT_KEYS_MAX: usize = 100;
@@ -1689,6 +1716,10 @@ pub const CHIEF_READ_TURNS_MAX: usize = 50;
 
 /// The most items of Chief that wait for the owner (section 7 rule 4).
 pub const CHIEF_ITEMS_OPEN_MAX: usize = 100;
+/// Newest persisted answers in a manual check (CONTRACTS-chief-answers).
+pub const CHIEF_ANSWERS_MAX: usize = CHIEF_ITEMS_OPEN_MAX;
+/// One local day including the autumn clock change.
+pub const CHIEF_ANSWER_WINDOW: Duration = Duration::from_secs(25 * 3_600);
 
 /// The most drafts that wait for the owner's Send (5.2 step 8).
 pub const CHIEF_DRAFTS_MAX: usize = 50;
@@ -1711,6 +1742,9 @@ pub const CHIEF_STEER_SENDS_MAX: usize = 30;
 
 /// The most choices of one `ask_owner` (section 7).
 pub const CHIEF_CHOICES_MAX: usize = 6;
+
+/// A visible Chief choice must be stable before accepting input (part 30 §10.4).
+pub const CHIEF_ANSWER_ARM_DELAY: Duration = Duration::from_millis(800);
 
 /// The voice agent's `ask_chief` waits this long for the end of the turn
 /// (section 9).

@@ -39,7 +39,9 @@ struct SentenceBar: StatusBarDrawing {
         case .usage: return ("", item.text, " of 5 hours")
         case .fable: return ("", item.text, " of Fable")
         case .reset: return ("Resets at ", item.text, "")
-        case .cost: return ("", item.text, " this week")
+        case .cost:
+            let period = detail?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+            return ("", item.text, period.isEmpty ? "" : " \(period)")
         case .notifications: return ("", item.text, " new")
         case .terminals, .needsYou, .working, .retry, .cursor, .indent, .encoding, .language, .update: return ("", item.text, "")
         }

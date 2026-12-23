@@ -779,7 +779,9 @@ mod tests {
 
     #[tokio::test]
     async fn e36_a_stop_kills_a_member_of_the_group_that_ignores_sigterm() {
-        let script = "(trap '' TERM; while :; do sleep 1; done) > /dev/null 2>&1 & echo $!; cat > /dev/null";
+        // The background shell says its process ID itself, after its trap is
+        // set: a stop that comes before the trap ends it at SIGTERM.
+        let script = "sh -c 'trap \"\" TERM; echo $$; exec > /dev/null 2>&1; while :; do sleep 1; done' & cat > /dev/null";
         let (mut process, mut output) = AgentProcess::start(&spec(script), "chat").expect("start");
         let background = first_number(&mut output).await;
         let started = std::time::Instant::now();

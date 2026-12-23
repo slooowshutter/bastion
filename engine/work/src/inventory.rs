@@ -14,6 +14,7 @@
 //! "Give to every agent" copies the values inside the engine.
 
 mod claude;
+mod copy_review;
 mod files;
 mod others;
 mod session;
@@ -24,7 +25,7 @@ use std::sync::{Arc, Mutex, Weak};
 use std::time::Instant;
 
 use bastion_agent::claude::inventory::{PluginParts, ServerConfig, url_host_path};
-use bastion_core::limits::{INVENTORY_FRESH, INVENTORY_IDLE, INVENTORY_ITEMS_MAX, MCP_SERVER_NAME_MAX, SECRET_MAX_BYTES};
+use bastion_core::limits::{DEVICES_MAX, INVENTORY_FRESH, INVENTORY_IDLE, INVENTORY_ITEMS_MAX, MCP_SERVER_NAME_MAX, SECRET_MAX_BYTES};
 use bastion_core::{EngineError, Secret};
 use bastion_protocol::ids::new_id;
 use bastion_protocol::pb;
@@ -117,11 +118,12 @@ struct Flow {
 struct Inventories {
     sessions: session::Sessions,
     /// The last inventory of each four keys, and when it was read.
-    kept: Mutex<HashMap<Keys, (Instant, pb::AgentInventory)>>,
+    kept: Mutex<Listings>,
     /// The parts of each plugin (`claude plugin details`), by the config
     /// folder of the account, the plugin ID and its version.
     details: Mutex<HashMap<(PathBuf, String, String), PluginParts>>,
     flows: Mutex<HashMap<String, Flow>>,
+    reviews: Mutex<HashMap<String, copy_review::Ticket>>,
 }
 
 /// The state of this card for each engine. `Inner` has no field for it, and
@@ -131,18 +133,19 @@ static ALL: Mutex<Vec<(Weak<Inner>, Arc<Inventories>)>> = Mutex::new(Vec::new())
 
 impl Engine {
     /// `list_agent_inventory` (9.2).
-    pub(crate) async fn list_agent_inventory(&self, list: pb::ListAgentInventory) -> Result<pb::AgentInventory, EngineError> {
+    pub(crate) async fn list_agent_inventory(&self, list: pb::ListAgentInventory, device: &str) -> Result<pb::AgentInventory, EngineError> {
         let target = self
             .inv_target(&list.agent, &list.account, &list.organization_id, &list.workspace_id)
             .await?;
         let state = self.inv_state();
         if !list.refresh
-            && let Some((read, inventory)) = lock(&state.kept).get(&target.keys)
-            && read.elapsed() < INVENTORY_FRESH
+            && let Some(inventory) = lock(&state.kept).cached(&target.keys, device)
         {
-            return Ok(inventory.clone());
+            return Ok(inventory);
         }
-        self.inv_read(&target, &state).await
+        let inventory = self.inv_fresh(&target, &state).await?;
+        lock(&state.kept).replace(&target.keys, &inventory, Some(device));
+        Ok(inventory)
     }
 
     /// `agent_inventory_action` (9.3): `agent_inventory`, `agent_sign_in` for
@@ -417,6 +420,12 @@ impl Engine {
 
     /// Reads the inventory of `target` now, and keeps it (9.2).
     async fn inv_read(&self, target: &Target, state: &Arc<Inventories>) -> Result<pb::AgentInventory, EngineError> {
+        let inventory = self.inv_fresh(target, state).await?;
+        keep(state, &target.keys, &inventory);
+        Ok(inventory)
+    }
+
+    async fn inv_fresh(&self, target: &Target, state: &Arc<Inventories>) -> Result<pb::AgentInventory, EngineError> {
         let mut inventory = match target.kind {
             Kind::Claude => self.inv_claude_inventory(target, state).await?,
             Kind::Codex => self.inv_codex_inventory(target).await?,
@@ -434,7 +443,6 @@ impl Engine {
         inventory.plugins.truncate(INVENTORY_ITEMS_MAX);
         inventory.skills.truncate(INVENTORY_ITEMS_MAX);
         inventory.hooks.truncate(INVENTORY_ITEMS_MAX);
-        keep(state, &target.keys, &inventory);
         Ok(inventory)
     }
 
@@ -487,12 +495,7 @@ impl Engine {
             }
             Kind::Acp => Vec::new(),
         };
-        // A server that left the config can still be turned back on.
-        for (name, _) in self.server_choices(&target.keys.agent)? {
-            if row_name(&name) == server && !names.contains(&name) {
-                names.push(name);
-            }
-        }
+        add_saved_names(target.kind, server, &mut names, self.server_choices(&target.keys.agent)?);
         if names.is_empty() {
             return Err(EngineError::not_found(format!("{} has no server {server}", target.entry.name)));
         }
@@ -586,12 +589,77 @@ impl Engine {
     }
 }
 
-/// Keeps an inventory for its keys (9.2). One older than `INVENTORY_FRESH`
-/// is never given again: it goes.
+// The latest home listing belongs to its receiving device. Retire its
+// receipt under the same lock that replaces or clears the shared inventory.
+#[derive(Default)]
+struct Listings {
+    rows: HashMap<Keys, (Instant, pb::AgentInventory)>,
+    home: HashMap<String, Receipt>,
+}
+
+struct Receipt {
+    keys: Keys,
+    listed: Instant,
+    generation: String,
+}
+
+impl Listings {
+    fn cached(&mut self, keys: &Keys, device: &str) -> Option<pb::AgentInventory> {
+        let (listed, inventory) = self.rows.get(keys)?;
+        if listed.elapsed() >= INVENTORY_FRESH {
+            return None;
+        }
+        let inventory = inventory.clone();
+        self.returned(keys, *listed, device);
+        Some(inventory)
+    }
+
+    fn replace(&mut self, keys: &Keys, inventory: &pb::AgentInventory, device: Option<&str>) {
+        let listed = Instant::now();
+        self.rows.retain(|_, (read, _)| read.elapsed() < INVENTORY_FRESH);
+        self.home
+            .retain(|_, receipt| receipt.keys != *keys && receipt.listed.elapsed() < INVENTORY_FRESH);
+        self.rows.insert(keys.clone(), (listed, inventory.clone()));
+        if let Some(device) = device {
+            self.returned(keys, listed, device);
+        }
+    }
+
+    fn returned(&mut self, keys: &Keys, listed: Instant, device: &str) {
+        if !keys.workspace_id.is_empty() || device.is_empty() {
+            return;
+        }
+        reserve_device(&mut self.home, device, |receipt| receipt.listed);
+        self.home.insert(
+            device.to_owned(),
+            Receipt {
+                keys: keys.clone(),
+                listed,
+                generation: new_id(),
+            },
+        );
+    }
+
+    fn clear(&mut self) {
+        self.rows.clear();
+        self.home.clear();
+    }
+}
+
+fn reserve_device<T>(records: &mut HashMap<String, T>, device: &str, listed: fn(&T) -> Instant) {
+    records.retain(|key, record| key != device && listed(record).elapsed() < INVENTORY_FRESH);
+    if records.len() >= DEVICES_MAX
+        && let Some((oldest, _)) = records.iter().min_by_key(|(_, record)| listed(record))
+    {
+        let oldest = oldest.clone();
+        records.remove(&oldest);
+    }
+}
+
+/// A list returned by an agent action can replace the cache, but only
+/// list_agent_inventory authorizes a checked copy.
 fn keep(state: &Inventories, keys: &Keys, inventory: &pb::AgentInventory) {
-    let mut kept = lock(&state.kept);
-    kept.retain(|_, (read, _)| read.elapsed() < INVENTORY_FRESH);
-    kept.insert(keys.clone(), (Instant::now(), inventory.clone()));
+    lock(&state.kept).replace(keys, inventory, None);
 }
 
 /// The port of a URL: its own, else that of its scheme.
@@ -614,6 +682,17 @@ fn url_port(url: &str) -> Option<u16> {
 /// six plugins is one row.
 fn row_name(name: &str) -> &str {
     bastion_agent::claude::inventory::plugin_server(name).map_or(name, |(_, server)| server)
+}
+
+/// A server removed from the config can still be switched. Only Claude
+/// groups plugin names. The same spelling is a literal name in other agents.
+fn add_saved_names(kind: Kind, server: &str, names: &mut Vec<String>, choices: Vec<(String, bool)>) {
+    for (name, _) in choices {
+        let row = if kind == Kind::Claude { row_name(&name) } else { name.as_str() };
+        if row == server && !names.contains(&name) {
+            names.push(name);
+        }
+    }
 }
 
 /// The name of a server in Bastion's own list: lower case, every other
@@ -722,6 +801,42 @@ fn copy_of(name: &str, config: &ServerConfig, status: &str) -> Option<Copy> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn e4505_literal_names_do_not_switch_with_their_suffix() -> bastion_store::Result<()> {
+        let store = bastion_store::Store::open_in_memory(1_000)?;
+        let literal = "plugin:sales:gmail";
+        store.set_server_choice("claude", "gmail", false, 2_000)?;
+        for (kind, agent) in [(Kind::Codex, "codex"), (Kind::OpenCode, "opencode")] {
+            store.set_server_choice(agent, literal, true, 2_000)?;
+            let mut names = Vec::new();
+            add_saved_names(kind, "gmail", &mut names, store.server_choices(agent)?);
+            assert!(names.is_empty());
+            names.push("gmail".to_owned());
+            add_saved_names(kind, "gmail", &mut names, store.server_choices(agent)?);
+            assert_eq!(names, ["gmail"]);
+
+            store.set_server_choice(agent, "gmail", false, 3_000)?;
+            let mut removed = Vec::new();
+            add_saved_names(kind, literal, &mut removed, store.server_choices(agent)?);
+            assert_eq!(removed, [literal]);
+            add_saved_names(kind, "gmail", &mut names, store.server_choices(agent)?);
+            assert_eq!(names, ["gmail"]);
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn e4505_claude_includes_removed_plugin_members_only_once() {
+        let mut names = vec!["plugin:sales:gmail".to_owned()];
+        let choices = vec![
+            ("plugin:sales:gmail".to_owned(), false),
+            ("plugin:other:gmail".to_owned(), true),
+            ("plugin:other:calendar".to_owned(), true),
+        ];
+        add_saved_names(Kind::Claude, "gmail", &mut names, choices);
+        assert_eq!(names, ["plugin:sales:gmail", "plugin:other:gmail"]);
+    }
 
     fn bastion(name: &str, url: &str) -> McpServerRow {
         McpServerRow {

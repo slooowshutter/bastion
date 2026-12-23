@@ -1,5 +1,20 @@
 import BastionKit
 
+extension WorkspaceTurnReport.Record {
+    @MainActor var feedMeasurements: String {
+        var detail = ["Recorded turn"]
+        if let time = durationMs {
+            let span = ChatRows.duration(time)
+            detail.append(span == ChatRows.duration(0) ? "\(time) ms" : span)
+        }
+        if let tokens {
+            detail.append("\(UsageBoard.tokensText(tokens)) tokens" + (partialTokens ? " (partial)" : ""))
+        }
+        if detail.count == 1 && costUSD == nil { detail.append("Usage amounts unavailable") }
+        return detail.joined(separator: " · ")
+    }
+}
+
 extension WorkspaceFeed {
     /// A position belongs to just this report. Never label a historical record
     /// with the current model, approval, or outcome of its chat.
@@ -16,16 +31,7 @@ extension WorkspaceFeed {
             let agent = chat.agent.flatMap {
                 $0.hostID == key.hostID && $0.workspaceID == key.workspaceID && $0.id == record.chatID ? $0 : nil
             }
-            var detail = ["Recorded turn"]
-            if let time = record.durationMs {
-                let span = ChatRows.duration(time)
-                detail.append(span == ChatRows.duration(0) ? "\(time) ms" : span)
-            }
-            if let tokens = record.tokens {
-                detail.append("\(UsageBoard.tokensText(tokens)) tokens" + (record.partialTokens ? " (partial)" : ""))
-            }
-            if let cost = record.costUSD { detail.append(WorkspaceSpend.dollars(cost)) }
-            if detail.count == 1 { detail.append("Usage amounts unavailable") }
+            let detail = [record.feedMeasurements, record.costUSD.map(WorkspaceSpend.dollars)].compactMap { $0 }
             events.append(Event(id: "recorded/\(record.id)", ms: record.endMs, filter: .agents, symbol: "chart.bar",
                                 title: chat.title, detail: detail.joined(separator: " · "), agent: agent, chatID: record.chatID, turn: record))
             endings[record.chatID, default: []].insert(record.endMs)

@@ -28,6 +28,7 @@ struct DashboardOverviewPage: View {
     @ObservedObject var model: DashboardModel
     @State private var curve = DashboardCurveHover()
     @State private var history = OverviewTurnHistory()
+    @State private var branch = OverviewBranchUsage()
     @State private var reviews = OverviewReviews()
 
     /// Explanation for hosts without per-turn reports.
@@ -47,6 +48,11 @@ struct DashboardOverviewPage: View {
                             guard let visit else { return }
                             reader.scrollTo(visit, anchor: .top)
                             reviews.reveal = nil
+                        }
+                        .onChange(of: reviews.revealFailure) { _, key in
+                            guard let key else { return }
+                            if reviews.failure?.key == key { reader.scrollTo(key, anchor: .top) }
+                            reviews.revealFailure = nil
                         }
                 }
             }
@@ -86,6 +92,7 @@ struct DashboardOverviewPage: View {
                         Fleet(model: model, visit: model.overviewVisit, turns: turns, width: inner)
                         Inbox(model: model)
                     }
+                    HomeAgendaView(model: model)
                     if model.filter == .all, !model.isFixture, let controller = model.owner?.work,
                        let work = NeedsYouWork.of(model) {
                         OverviewShipping(model: model, work: work, controller: controller, wide: inner >= DashboardMetrics.rowFrom)
@@ -110,9 +117,12 @@ struct DashboardOverviewPage: View {
         }
         .environment(curve)
         .environment(history)
-        .background(NeedsYouCoverWatch(model: model, onRestart: { [weak curve, weak history] in
+        .environment(branch)
+        .background(NeedsYouCoverWatch(model: model, onRestart: { [weak curve, weak history, weak branch, weak reviews] in
             curve?.clear()
             history?.clear()
+            branch?.clear()
+            reviews?.failure = nil
         }))
         .onChange(of: model.forward) { model.restartNeedsYouDelays() }
         .accessibilityElement(children: .contain)
@@ -423,6 +433,7 @@ extension DashboardRunningTurn {
 }
 
 private struct Fleet: View {
+    @Environment(OverviewBranchUsage.self) private var usage
     @ObservedObject var model: DashboardModel
     let visit: UUID
     let turns: [String: DashboardRunningTurn]
@@ -433,6 +444,9 @@ private struct Fleet: View {
         let look = model.look
         let leads = model.shownLeads
         let open = model.openLead
+        let revision = usage.revision
+        let target = usage.displayed(in: model)
+        let report = target == nil ? nil : usage.report
         let stopped = DashboardLastTurn.stoppedOnOverview(in: model, visit: visit)
         let subs = leads.flatMap { model.subAgents(of: $0) }
         // Card A955c. One kind of count: the agents this view shows.
@@ -472,14 +486,18 @@ private struct Fleet: View {
             } else if side, !leads.contains(where: { !model.subAgents(of: $0).isEmpty }) {
                 // No lead here started a sub-agent: the leads fill both columns, none of them dimmed.
                 LazyVGrid(columns: [GridItem(.flexible(), spacing: 8, alignment: .top), GridItem(.flexible(), spacing: 8, alignment: .top)], spacing: 8) {
-                    ForEach(leads) { lead in LeadCard(model: model, agent: lead, stopped: stopped.contains(lead.id), turn: turns[lead.id], isOpen: true) }
+                    ForEach(leads) { lead in
+                        LeadCard(model: model, agent: lead, stopped: stopped.contains(lead.id), turn: turns[lead.id],
+                                 isOpen: true, usage: target, report: report)
+                    }
                 }
                 .padding(16)
             } else if side {
                 HStack(alignment: .top, spacing: DashboardMetrics.treeGap) {
                     VStack(spacing: 8) {
                         ForEach(leads) { lead in
-                            LeadCard(model: model, agent: lead, stopped: stopped.contains(lead.id), turn: turns[lead.id], isOpen: lead.id == open?.id)
+                            LeadCard(model: model, agent: lead, stopped: stopped.contains(lead.id), turn: turns[lead.id],
+                                     isOpen: lead.id == open?.id, usage: target, report: report)
                                 .anchorPreference(key: CardFrames.self, value: .bounds) { ["lead:\(lead.id)": $0] }
                         }
                     }
@@ -493,7 +511,7 @@ private struct Fleet: View {
                                 .frame(maxWidth: .infinity).padding(.vertical, 24)
                         } else {
                             ForEach(kids) { kid in
-                                SubCard(model: model, agent: kid, stopped: stopped.contains(kid.id), turn: turns[kid.id])
+                                SubCard(model: model, agent: kid, stopped: stopped.contains(kid.id), turn: turns[kid.id], report: report)
                                     .anchorPreference(key: CardFrames.self, value: .bounds) { ["sub:\(kid.id)": $0] }
                             }
                         }
@@ -513,11 +531,12 @@ private struct Fleet: View {
             } else {
                 VStack(spacing: 8) {
                     ForEach(leads) { lead in
-                        LeadCard(model: model, agent: lead, stopped: stopped.contains(lead.id), turn: turns[lead.id], isOpen: lead.id == open?.id)
+                        LeadCard(model: model, agent: lead, stopped: stopped.contains(lead.id), turn: turns[lead.id],
+                                 isOpen: lead.id == open?.id, usage: target, report: report)
                         let kids = model.subAgents(of: lead)
                         if lead.id == open?.id, !kids.isEmpty {
                             VStack(spacing: 8) {
-                                ForEach(kids) { SubCard(model: model, agent: $0, stopped: stopped.contains($0.id), turn: turns[$0.id]) }
+                                ForEach(kids) { SubCard(model: model, agent: $0, stopped: stopped.contains($0.id), turn: turns[$0.id], report: report) }
                             }
                             .padding(.leading, 20)
                             .overlay(alignment: .leading) { Rectangle().fill(look.accent).frame(width: 1.5) }
@@ -529,6 +548,24 @@ private struct Fleet: View {
             }
         }
         .dashboardCard(look)
+        .onChange(of: target == nil) { _, unavailable in
+            if unavailable, usage.revision == revision, usage.target != nil { usage.clear() }
+        }
+        .onAppear { usage.refresh(target, in: model) }
+        .onReceive(model.owner?.work?.objectWillChange ?? model.objectWillChange) {
+            // A child's cursor can change without changing any visible labels.
+            usage.refresh(target, in: model)
+        }
+        .onReceive(model.objectWillChange) {
+            if model.needsYou.windowHidden { usage.clear() }
+        }
+        .onReceive(model.$chosenLead) { selection in
+            if let selection, let target, target.request.rootID != selection,
+               model.shownLeads.contains(where: { $0.id == selection }) { usage.clear() }
+        }
+        .onReceive(NotificationCenter.default.publisher(for: NSApplication.didResignActiveNotification)) { _ in usage.setBackground(true) }
+        .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in usage.setBackground(false) }
+        .onDisappear { usage.clear() }
     }
 }
 
@@ -669,7 +706,7 @@ private extension DashboardAgentBody {
 /// Selecting the lead and pressing its Open button are separate keyboard destinations.
 @MainActor
 struct OverviewLeadKeys {
-    enum Focus: Hashable { case card, open }
+    enum Focus: Hashable { case card, open, usage }
 
     let target: DashboardAgentTarget?
     private let model: DashboardModel
@@ -680,6 +717,7 @@ struct OverviewLeadKeys {
     private let generation: Int?
     private let epoch: UInt32?
     private let project: AgentsProject.ID?
+    private let chosenLead: String?
 
     init(_ lead: DashboardAgent, in model: DashboardModel) {
         self.lead = lead
@@ -692,6 +730,7 @@ struct OverviewLeadKeys {
         generation = app?.dashboardGeneration(lead.hostID)
         epoch = app?.hosts[lead.hostID]?.state.epoch
         project = model.needsYou.projectID
+        chosenLead = model.chosenLead
     }
 
     func handle(_ key: KeyEquivalent, modifiers: EventModifiers, phase: KeyPress.Phases,
@@ -709,8 +748,39 @@ struct OverviewLeadKeys {
     }
 
     func canReview(_ follow: NeedsYouFollow, visible: Bool) -> Bool {
+        canReview(lead, follow: follow, visible: visible)
+    }
+
+    func canReviewChild(_ child: DashboardAgent, parent: DashboardAgentTarget,
+                        follow: NeedsYouFollow, visible: Bool) -> Bool {
+        matchesChild(child, parent: parent, route: follow.source.route, visible: visible)
+            && canReview(child, follow: follow, visible: visible)
+    }
+
+    fileprivate func canReviewChild(_ child: DashboardAgent, parent: DashboardAgentTarget,
+                                    failure: OverviewFailure, visible: Bool) -> Bool {
+        matchesChild(child, parent: parent, route: failure.target, visible: visible)
+            && current(visible: visible) != nil && failure.current(child, in: model)
+    }
+
+    private func matchesChild(_ child: DashboardAgent, parent: DashboardAgentTarget,
+                              route: DashboardAgentTarget, visible: Bool) -> Bool {
+        // The fleet flattens nested children under the lead. The immediate caller
+        // can be another child, including one hidden by the current filter.
+        guard visible, model.chosenLead == chosenLead, model.openLead == lead,
+              model.subAgents(of: lead).filter({ $0.id == child.id }) == [child],
+              let caller = child.parentID, caller.utf8.elementsEqual(parent.shown.chatID.utf8),
+              child.hostID == lead.hostID, child.workspaceID == lead.workspaceID,
+              parent.shown.hostID == lead.hostID, parent.shown.workspaceID == lead.workspaceID,
+              model.destination(for: child) == route,
+              model.agentTargets[caller] == parent else { return false }
+        let live = model.agentDestinations()
+        return live[caller] == parent && live[child.id] == route
+    }
+
+    private func canReview(_ agent: DashboardAgent, follow: NeedsYouFollow, visible: Bool) -> Bool {
         guard !model.isFixture, model.artifacts == nil, model.needsYou.projectID == project,
-              let item = model.inboxApproval(for: lead), item.follow == follow,
+              let item = model.inboxApproval(for: agent), item.follow == follow,
               let key = item.frontKey, !model.needsYouAnswer(key).sending,
               let state = current(visible: visible) else { return false }
         return state.asks.filter { $0.id == item.id } == [item]
@@ -738,6 +808,8 @@ private struct LeadCard: View {
     let stopped: Bool
     let turn: DashboardRunningTurn?
     let isOpen: Bool
+    let usage: OverviewBranchTarget?
+    let report: AgentBranchReport?
     @State private var hovering = false
     @State private var visible = false
     @FocusState private var focus: OverviewLeadKeys.Focus?
@@ -764,6 +836,11 @@ private struct LeadCard: View {
             .padding(.trailing, 8)
             .padding(.bottom, 2)
             .frame(minHeight: DashboardMetrics.footHeight)
+            if let usage, usage.request.rootID == agent.id {
+                OverviewBranchButton(model: model, target: usage, agent: agent)
+                    .focused($focus, equals: .usage)
+                if let report { OverviewBranchAmount(agent: agent, report: report, look: look) }
+            }
         }
         .dashboardCard(look, radius: look.innerRadius, lifted: isOpen || hovering)
         .opacity(isOpen || hovering || focus == .card ? 1 : 0.76)
@@ -835,6 +912,9 @@ private struct SubCard: View {
     let agent: DashboardAgent
     let stopped: Bool
     let turn: DashboardRunningTurn?
+    let report: AgentBranchReport?
+    @Environment(OverviewReviews.self) private var reviews
+    @State private var reviewVisible = false
 
     var body: some View {
         let look = model.look
@@ -844,21 +924,63 @@ private struct SubCard: View {
             HStack(spacing: 8) {
                 header.timing(turn, in: model)
                 Spacer(minLength: 0)
-                if agent.status.needsOwner {
-                    DashboardSmallButton(title: agent.status == .needsYou ? "Answer" : "Resolve", look: look) { [visit = model.overviewVisit] in
-                        if model.acceptsOverviewAction(visit) { model.openChat(agent) }
+                if !model.isFixture, let caller = agent.parentID, let parent = model.agentTargets[caller],
+                   let lead = model.openLead, model.destination(for: lead) != nil,
+                   let item = model.inboxApproval(for: agent), let follow = item.follow,
+                   let key = item.frontKey, !model.needsYouAnswer(key).sending {
+                    let keys = OverviewLeadKeys(lead, in: model)
+                    review {
+                        guard keys.canReviewChild(agent, parent: parent, follow: follow, visible: reviewVisible) else { return }
+                        reviews.expanded.insert(follow.visit)
+                        reviews.reveal = follow.visit
                     }
+                    .accessibilityLabel("Review request from \(agent.name)")
+                    .accessibilityIdentifier("dashboard.sub.review.\(agent.id)")
+                    .help("Review request in Needs you")
+                    openChat("Open chat")
+                } else if agent.status == .failed, let caller = agent.parentID,
+                          let parent = model.agentTargets[caller], let lead = model.openLead,
+                          model.destination(for: lead) != nil, let failure = OverviewFailure(agent, in: model) {
+                    let keys = OverviewLeadKeys(lead, in: model)
+                    review {
+                        guard keys.canReviewChild(agent, parent: parent, failure: failure, visible: reviewVisible) else { return }
+                        reviews.failure = failure
+                        reviews.revealFailure = agent.chatKey
+                    }
+                    .accessibilityLabel("Review failure in \(agent.name)")
+                    .accessibilityIdentifier("dashboard.sub.failure.\(agent.id)")
+                    openChat("Open chat", failure: failure)
+                } else if agent.status.needsOwner {
+                    openChat(agent.status == .needsYou ? "Answer" : "Resolve")
                 }
             }
             .padding(.leading, 10)
             .padding(.trailing, 8)
             .padding(.bottom, 2)
             .frame(minHeight: DashboardMetrics.footHeight)
+            if let report { OverviewBranchAmount(agent: agent, report: report, look: look) }
         }
         .dashboardCard(look, radius: look.innerRadius)
         .overlay { DashboardCurveAccent(agent: agent, look: look) }
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier("dashboard.sub.\(agent.id)")
+    }
+
+    private func review(_ action: @escaping () -> Void) -> some View {
+        let viewport = NeedsYouScroll<EmptyView>.viewport
+        return DashboardSmallButton(title: "Review", look: model.look, action: action)
+            .onGeometryChange(for: Bool.self) { proxy in
+                guard let page = proxy.bounds(of: .named(viewport)) else { return false }
+                return page.intersects(CGRect(origin: .zero, size: proxy.size))
+            } action: { reviewVisible = $0 }
+            .onDisappear { reviewVisible = false }
+    }
+
+    private func openChat(_ title: String, failure: OverviewFailure? = nil) -> some View {
+        DashboardSmallButton(title: title, look: model.look) { [visit = model.overviewVisit] in
+            if let failure, !failure.current(agent, in: model) { return }
+            if model.acceptsOverviewAction(visit) { model.openChat(agent) }
+        }
     }
 }
 
@@ -891,7 +1013,7 @@ private struct Inbox: View {
                 if !failed.isEmpty {
                     head("Failed", failed.count, look).padding(.top, waiting.isEmpty ? 0 : 4)
                     VStack(spacing: 4) {
-                        ForEach(failed) { agent in InboxItem(model: model, agent: agent) }
+                        ForEach(failed) { agent in InboxItem(model: model, agent: agent).id(agent.chatKey) }
                     }
                 }
                 if !missed.isEmpty {
@@ -950,6 +1072,85 @@ extension DashboardModel {
 @MainActor @Observable private final class OverviewReviews {
     var expanded = Set<UUID>()
     var reveal: UUID?
+    var failure: OverviewFailure?
+    var revealFailure: ChatKey?
+}
+
+/// The inbox can contain a queued start or a completed turn. Neither can
+/// authorize an action on a later failure in the same chat.
+struct OverviewFailure: Equatable {
+    private enum Source: Equatable {
+        case start(AgentsAction, AgentsCall.Visit)
+        case turn(AtWorkFailure)
+    }
+    private let source: Source
+    let target: DashboardAgentTarget
+    let key: ChatKey
+    private let selection: UUID
+    private let lead: String?
+    private let forward: Int
+    private let visit: UUID
+    private let parent: DashboardAgentTarget?
+    let reason: String
+    let time: String
+
+    @MainActor init?(_ agent: DashboardAgent, in model: DashboardModel) {
+        guard model.page == .overview, model.layout() == .classic, !model.showingProjects, !model.isFixture,
+              model.artifacts == nil, model.filter.matches(.failed), !model.needsYou.windowHidden, !model.needsYou.cover.covered,
+              model.needsYou.projectID == nil || model.needsYou.projectID == agent.project?.id,
+              let app = model.registeredApp(), let chat = model.owner?.chat, app.chat === chat,
+              let route = model.destination(for: agent), let host = app.hosts[agent.hostID] else { return nil }
+        target = route
+        key = agent.chatKey
+        selection = model.needsYou.failureVisit
+        forward = model.forward
+        visit = model.overviewVisit
+        lead = model.chosenLead
+        parent = agent.parentID.flatMap { model.agentTargets[$0] }
+        guard agent.parentID == nil || parent != nil else { return nil }
+        let at: UInt64
+        if let start = model.inboxStarts[agent.chatKey] {
+            guard let notice = start.failure, start.target == route, start.inbox?.visit == model.overviewVisit,
+                  let held = chat.heldState(ofChat: agent.id, onHost: agent.hostID),
+                  let row = held.entries.last(where: { $0.id == notice.noticeID }),
+                  case .notice(let value) = row.body, value == notice.notice else { return nil }
+            source = .start(start, AgentsCall.Visit(start, link: AgentsLink.of(model), in: model))
+            reason = "The agent couldn’t start. Your message is still queued."
+            at = row.tsMs
+        } else {
+            guard let failure = AtWorkFailure(agent, in: model, duringDraw: true) else { return nil }
+            source = .turn(failure)
+            at = failure.record.lastTurn.completedMs
+            // Error messages and notices can contain prompts, paths or credentials.
+            if let held = chat.heldState(ofChat: agent.id, onHost: agent.hostID),
+               held.lastSeq == failure.record.lastSeq, held.chat == failure.record,
+               let row = held.entries.last(where: { if case .turn = $0.body { true } else { false } }),
+               case .turn(let turn) = row.body, let end = turn.completed, end.status == .failed {
+                if end.limit { reason = "The agent reached its usage limit." }
+                else if end.errorCategory == "process_exit" { reason = "The agent exited before finishing." }
+                else if end.errorCategory == "agent" { reason = "The agent reported an error." }
+                else { reason = "The last turn failed." }
+            } else {
+                reason = "The last turn failed."
+            }
+        }
+        if let offset = host.verifiedClockOffset, offset.isFinite, at >= DashboardState.knownFrom,
+           at >= route.chatCreated, at <= chat.hostNowMs(agent.hostID) {
+            time = model.clock(of: Date(timeIntervalSince1970: Double(at) / 1000 - offset))
+        } else {
+            time = "Time unavailable"
+        }
+    }
+
+    @MainActor func current(_ agent: DashboardAgent, in model: DashboardModel) -> Bool {
+        guard model.acceptsOverviewAction(visit), Self(agent, in: model) == self,
+              let (_, drawn, live, _) = model.currentAgent(agent, target: target), drawn == agent, live == agent,
+              parent == agent.parentID.flatMap({ model.agentDestinations()[$0] }) else { return false }
+        switch source {
+        case .turn(let failure): return AtWorkFailure(agent, in: model) == failure && model.inbox.contains(agent)
+        case .start(let start, _): return AgentsLink.of(model).inboxRetry(for: agent, in: model) == start
+        }
+    }
 }
 
 /// What waits, as a card: what the agent works on, why it waits or what failed, and since when. A click opens
@@ -961,8 +1162,32 @@ private struct InboxItem: View {
     @Environment(OverviewReviews.self) private var reviews
 
     var body: some View {
+        let failure = agent.status == .needsYou ? nil : OverviewFailure(agent, in: model)
+        let showingFailure = failure != nil && reviews.failure == failure
         VStack(alignment: .leading, spacing: 0) {
-            openChat
+            openChat(failure, expanded: showingFailure)
+            if let failure {
+                Button {
+                    guard failure.current(agent, in: model) else { return }
+                    reviews.failure = showingFailure ? nil : failure
+                } label: {
+                    Label(showingFailure ? "Hide details" : "Review failure", systemImage: showingFailure ? "chevron.down" : "chevron.right")
+                        .font(model.look.ui(DashboardMetrics.bodyFont, .medium))
+                        .foregroundStyle(model.look.accent)
+                        .padding(.horizontal, 14)
+                        .padding(.bottom, 10)
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel("Review failure in \(agent.name)")
+                .accessibilityValue(showingFailure ? "Expanded" : "Collapsed")
+                .accessibilityIdentifier("dashboard.needs.\(agent.id).failure")
+                .onKeyPress(.escape) {
+                    guard reviews.failure == failure else { return .ignored }
+                    reviews.failure = nil
+                    return .handled
+                }
+            }
             if let action = model.inboxStarts[agent.chatKey] {
                 AgentsActionButton(model: model, link: AgentsLink.of(model), action: action)
                     .padding(.horizontal, 14)
@@ -1007,29 +1232,37 @@ private struct InboxItem: View {
         }
         .dashboardCard(model.look, radius: model.look.innerRadius, lifted: hovering)
         .overlay { DashboardCurveAccent(agent: agent, look: model.look) }
+        .onChange(of: failure) { previous, _ in
+            if previous != nil && reviews.failure == previous { reviews.failure = nil }
+        }
+        .onDisappear { if showingFailure && reviews.failure == failure { reviews.failure = nil } }
     }
 
-    private var openChat: some View {
+    private func openChat(_ failure: OverviewFailure?, expanded: Bool) -> some View {
         let look = model.look
         let start = model.inboxStarts[agent.chatKey] != nil
         let failed = agent.status == .failed || start
         let ask = failed ? "\(agent.ask) in \(agent.name)" : "\(agent.ask), in \(agent.name)"
         let detail = start ? (agent.taskIsCode ? "Open the chat" : agent.name) : ask
         return Button { [visit = model.overviewVisit] in
+            if let failure, !failure.current(agent, in: model) { return }
             if model.acceptsOverviewAction(visit) { model.openChat(agent) }
         } label: {
             HStack(alignment: .top, spacing: 12) {
                 DashboardGlyph(icon: .sparkle, size: 14, color: failed ? look.red : look.amber).padding(.top, 3)
                 VStack(alignment: .leading, spacing: 3) {
-                    Text(agent.taskIsCode ? agent.name : agent.task)
+                    Text(expanded ? "Stopped in \(agent.name)" : agent.taskIsCode ? agent.name : agent.task)
                         .font(look.ui(DashboardMetrics.nameFont, .medium)).foregroundStyle(look.strong)
                         .fixedSize(horizontal: false, vertical: true)
-                    Text(detail)
+                    Text(expanded ? failure?.reason ?? detail : detail)
                         .font(look.ui(DashboardMetrics.bodyFont)).foregroundStyle(look.body)
                         .fixedSize(horizontal: false, vertical: true)
                     HStack(spacing: 8) {
                         DashboardGlyph(icon: failed ? .fail : .warn, size: 12, color: failed ? look.red : look.amber, mark: look.onStatus)
-                        if failed {
+                        if expanded, let failure {
+                            Text(failure.time)
+                            Text("Open chat").foregroundStyle(look.accent)
+                        } else if failed {
                             Text(start ? "Couldn’t start" : "Failed")
                         } else if let at = agent.waitsSinceMs {
                             // Card A955c: only when the app knows when the wait began.
@@ -1187,6 +1420,7 @@ private struct Timeline: View {
 struct OverviewLaneMoment: Equatable {
     let date: Date
     let title: String
+    private let failedTurn: DashboardLastTurn?
 
     init?(agent: DashboardAgent, offset: TimeInterval? = nil, result: DashboardLastTurn? = nil, wait: UInt64? = nil) {
         guard agent.status != .running, let activity = agent.changedMs else { return nil }
@@ -1196,18 +1430,41 @@ struct OverviewLaneMoment: Equatable {
            wait >= DashboardState.knownFrom, wait <= activity {
             millis = wait
             title = "Waiting since"
+            failedTurn = nil
         } else if correction != nil, let result, result == agent.lastTurn, !result.setAside,
                   result.outcome.completedMs >= DashboardState.knownFrom, result.outcome.completedMs <= activity,
                   (agent.status == .done && result.outcome.status == .completed) ||
                   (agent.status == .failed && result.outcome.status == .failed) {
             millis = result.outcome.completedMs
             title = agent.status == .done ? "Finished at" : "Failed at"
+            failedTurn = agent.status == .failed ? result : nil
         } else {
             millis = activity
             title = "Last change"
+            failedTurn = nil
         }
         let seconds = Double(millis) / 1000
         date = Date(timeIntervalSince1970: seconds - (correction ?? 0))
+    }
+
+    /// A queued start can occupy the inbox row for a previously failed turn.
+    @MainActor private func marksFailure(_ agent: DashboardAgent, in model: DashboardModel) -> Bool {
+        guard let failedTurn, failedTurn == agent.lastTurn, agent.parentID == nil,
+              model.overviewMoments[agent.id] == self, model.inboxStarts[agent.chatKey] == nil else { return false }
+        return model.inbox.filter { $0.chatKey == agent.chatKey } == [agent]
+    }
+
+    @MainActor func failure(for agent: DashboardAgent, in model: DashboardModel) -> OverviewFailure? {
+        marksFailure(agent, in: model) ? OverviewFailure(agent, in: model) : nil
+    }
+
+    @MainActor func canReveal(_ failure: OverviewFailure, for agent: DashboardAgent, in model: DashboardModel,
+                              lane: CGFloat, visible: Bool) -> Bool {
+        guard visible, marksFailure(agent, in: model), position(in: model, lane: lane) != nil,
+              model.shownLeads.contains(agent),
+              let board = model.owner?.dashboard, board.view.window === board.presentationWindow,
+              failure.current(agent, in: model) else { return false }
+        return Self.readings([agent], in: model)[agent.id] == self
     }
 
     @MainActor func position(in model: DashboardModel, lane: CGFloat) -> (x: CGFloat, label: String, atEnd: Bool)? {
@@ -1310,6 +1567,13 @@ private struct LaneRow: View {
                         if !model.isFixture, let item = model.inboxApproval(for: agent),
                            let follow = item.follow, let key = item.frontKey, !model.needsYouAnswer(key).sending {
                             review(follow, label: mark.label)
+                        } else if let moment, let failure = moment.failure(for: agent, in: model) {
+                            reviewButton(mark.label, failure: true) {
+                                guard moment.canReveal(failure, for: agent, in: model, lane: lane, visible: visible) else { return }
+                                reviews.failure = failure
+                                reviews.revealFailure = failure.key
+                            }
+                            .focusable()
                         } else {
                             HStack(spacing: 6) {
                                 if agent.status == .running { DashboardGlyph(icon: .spinner, size: 12, color: tone.text, line: 1.5) }
@@ -1362,17 +1626,21 @@ private struct LaneRow: View {
 
     private func review(_ follow: NeedsYouFollow, label: String) -> some View {
         let keys = OverviewLeadKeys(agent, in: model)
-        let look = model.look
-        return Button {
+        return reviewButton(label, failure: false) {
             guard mark() != nil, moment == (model.overviewMoments[agent.id] ?? OverviewLaneMoment(agent: agent)),
                   keys.canReview(follow, visible: visible) else { return }
             reviews.expanded.insert(follow.visit)
             reviews.reveal = follow.visit
-        } label: {
+        }
+    }
+
+    private func reviewButton(_ label: String, failure: Bool, action: @escaping () -> Void) -> some View {
+        let look = model.look
+        return Button(action: action) {
             ViewThatFits(in: .horizontal) {
                 Text("Review · \(label)").fixedSize()
                 Text("Review").fixedSize()
-                Image(systemName: "hand.raised")
+                Image(systemName: failure ? "exclamationmark.triangle" : "hand.raised")
             }
             .font(look.ui(12.5, .medium)).monospacedDigit()
             .foregroundStyle(look.tone(agent.status).text)
@@ -1381,9 +1649,9 @@ private struct LaneRow: View {
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
-        .accessibilityIdentifier("overview.review." + agent.id)
-        .accessibilityLabel("Review request from \(agent.name) · \(label)")
-        .help("Review request in Needs you · \(label)")
+        .accessibilityIdentifier((failure ? "overview.failure." : "overview.review.") + agent.id)
+        .accessibilityLabel(failure ? "Review failure in \(agent.name) · \(label)" : "Review request from \(agent.name) · \(label)")
+        .help(failure ? "Review failure in Needs you · \(label)" : "Review request in Needs you · \(label)")
         .onAppear { visible = true }
         .onDisappear { visible = false }
     }

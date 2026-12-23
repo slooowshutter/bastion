@@ -6,7 +6,16 @@ struct RedisMeasurementView: View {
     let count: Int
     let measured: Int
     let loaded: Int
+    let oversized: Int
     let measure: @MainActor () -> Void
+
+    var coverage: String {
+        let remaining = loaded - oversized - measured
+        var text = "Measured \(measured.formatted()) of \(loaded.formatted()) loaded"
+        if remaining > 0 { text += " · \(remaining.formatted()) left to measure" }
+        if oversized > 0 { text += " · \(oversized.formatted()) too long to measure" }
+        return text
+    }
 
     var body: some View {
         HStack(spacing: 8) {
@@ -17,7 +26,7 @@ struct RedisMeasurementView: View {
                     .help("Read type, memory and lifetime for the next loaded keys in scan order, without their values.")
                     .accessibilityIdentifier("data.redis.measure")
             }
-            Text("Measured \(measured) of \(loaded) loaded")
+            Text(verbatim: coverage)
                 .foregroundStyle(DataLook.soft)
                 .fixedSize(horizontal: false, vertical: true)
                 .accessibilityIdentifier("data.redis.measured")

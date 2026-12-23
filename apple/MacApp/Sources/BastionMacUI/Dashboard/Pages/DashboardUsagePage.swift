@@ -62,7 +62,7 @@ private struct DashboardUsageBody: View {
 
     /// What the page leaves out, and why.
     static let leftOut =
-        "Bastion can’t attribute an account limit to a workspace. Review waiting chats here or in Needs you. New Claude chats try the first eligible account in their organization."
+        "Bastion can’t attribute an account limit to a workspace. Review waiting chats here or in Needs you. New Claude chats use the first eligible account unless you turn on Automatic."
 
     var body: some View {
         if usage.data.notConnected {

@@ -21,16 +21,111 @@ enum VaultServiceName: String, CaseIterable {
         facts.keys.contains { $0.name.caseInsensitiveCompare(rawValue) == .orderedSame }
     }
 
+    @MainActor static func available(in feed: VaultFeed, shown: VaultPageFacts) -> [Self] {
+        let current = feed.facts
+        guard shown.phase == .shown, !shown.adding, shown.poolEnabled,
+              current.visit == shown.visit, current.listing == shown.listing,
+              let host = shown.host, host.isReady, !host.needsReview, current.host == host,
+              feed.source.hosts().filter({ $0.id == host.id }) == [host],
+              feed.source.live?.accepts(host.id) != false, feed.source.live?.hasSnapshot(host.id) != false,
+              feed.canCheckKey(on: host.id), current.keys == shown.keys, current.pools == shown.pools,
+              current.inactivePools == shown.inactivePools,
+              current.keys.allSatisfy({ $0.hostID == host.id && feed.canRemove($0.id, hostID: host.id) }),
+              current.pools.allSatisfy({ pool in
+                  !BastionID.isValid(pool.providerID) || current.keys.contains {
+                      $0.id == pool.providerID && $0.name.utf8.elementsEqual(pool.name.utf8)
+                  }
+              })
+        else { return [] }
+        // The host counts owner keys and every alternative, including dormant ones.
+        let stored = (current.pools + current.inactivePools).reduce(current.keys.count) { count, pool in
+            count + pool.keys.count(where: { $0.keyID != "primary" })
+        }
+        guard stored < Limits.vaultKeysMax else { return [] }
+        return allCases.filter { !$0.taken(in: current) }
+    }
+
+    @MainActor func start(in feed: VaultFeed, shown: VaultPageFacts) {
+        guard Self.available(in: feed, shown: shown).contains(self) else { return }
+        feed.add()
+        guard feed.facts.visit == shown.visit, feed.facts.listing == shown.listing else { return }
+        choose(in: feed, shown: feed.facts)
+    }
+
     @MainActor func choose(in feed: VaultFeed, shown: VaultPageFacts) {
         feed.during(shown.visit) {
             let current = feed.facts
             guard shown.adding, shown.host?.isReady == true, let id = shown.hostID,
                   id == current.hostID, current.host?.isReady == true,
+                  current.listing == shown.listing, current.poolEnabled,
                   current.adding, current.addBusy == nil, current.poolBusy == nil,
                   !taken(in: current), !taken(in: shown),
                   feed.draft(VaultFeed.newName).isEmpty, feed.draft(VaultFeed.newValue).isEmpty else { return }
             feed.type(rawValue, row: VaultFeed.newName, hostID: id)
         }
+    }
+}
+
+struct VaultAvailableServices: View {
+    let tokens: StyleTokens
+    let facts: VaultPageFacts
+    @ObservedObject var feed: VaultFeed
+    @ObservedObject private var providers: VoiceProvidersFeed
+    @State private var visit: UUID?
+
+    init(tokens: StyleTokens, facts: VaultPageFacts, feed: VaultFeed) {
+        self.tokens = tokens
+        self.facts = facts
+        self.feed = feed
+        providers = feed.providers
+    }
+
+    var body: some View {
+        let available = VaultServiceName.available(in: feed, shown: facts)
+        if !available.isEmpty {
+            VStack(alignment: .leading, spacing: 0) {
+                Text("These shortcuts only name stored keys. Bastion won’t connect the services or use these keys automatically.")
+                    .foregroundStyle(AgentsMetrics.mute(tokens))
+                    .text(tokens, VaultMetrics.useFont, leading: VaultMetrics.useLeading)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .padding(.vertical, VaultMetrics.underSpacing)
+                ForEach(available, id: \.self) { service in
+                    row(service, visit: visit)
+                }
+            }
+            .onAppear { visit = UUID() }
+            .onDisappear { visit = nil }
+        }
+    }
+
+    private func row(_ service: VaultServiceName, visit shown: UUID?) -> some View {
+        let detail = service.detail
+        let mute = AgentsMetrics.mute(tokens)
+        return HStack(spacing: VaultMetrics.rowSpacing) {
+            Image(systemName: detail.symbol)
+                .foregroundStyle(Color(tokens.soft))
+                .frame(width: VaultMetrics.tile, height: VaultMetrics.tile)
+                .background(RoundedRectangle(cornerRadius: VaultMetrics.tileRadius).fill(tokens.pressShade))
+                .accessibilityHidden(true)
+            VStack(alignment: .leading, spacing: 0) {
+                Text(service.rawValue).foregroundStyle(Color(tokens.text))
+                    .text(tokens, SettingsMetrics.labelFont, leading: SettingsMetrics.labelLeading)
+                Text(detail.purpose).foregroundStyle(mute)
+                    .text(tokens, VaultMetrics.useFont, leading: VaultMetrics.useLeading)
+            }
+            .fixedSize(horizontal: false, vertical: true)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .accessibilityElement(children: .combine)
+            Text("Not set").foregroundStyle(mute).text(tokens, SettingsMetrics.noteFont)
+            AgentsButton(title: "Add", small: true, isEnabled: shown != nil, tokens: tokens) {
+                guard let shown, visit == shown else { return }
+                service.start(in: feed, shown: facts)
+                if feed.facts.adding { visit = nil }
+            }
+            .accessibilityLabel("Add \(service.rawValue) key")
+            .accessibilityHint("Opens Add a key with this name. Saving does not connect the service.")
+        }
+        .frame(minHeight: VaultMetrics.rowHeight)
     }
 }
 

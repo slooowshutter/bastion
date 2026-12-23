@@ -2174,10 +2174,17 @@ for line in sys.stdin:
             thread.chat_id
         }
 
-        /// Every line that waits for the thread of a plan, oldest first. The
-        /// turns and the stages of the workspaces of its lanes wake nobody
-        /// while the plan runs (section 6 rule 1b): these are the runner's.
-        fn plan_lines(&self, plan: &pb::Plan) -> Vec<String> {
+        /// Every line that waits for the thread of a plan, oldest first, once
+        /// there are `count`: the runner stores a plan before it writes its
+        /// line. The turns and the stages of the workspaces of its lanes wake
+        /// nobody while the plan runs (section 6 rule 1b): these are the
+        /// runner's.
+        async fn plan_lines(&self, plan: &pb::Plan, count: usize) -> Vec<String> {
+            let waiting = || {
+                let wakes = lock(&self.engine().inner.chief.wakes);
+                wakes.get(&plan.thread_id).map_or(0, |waiting| waiting.lines.len())
+            };
+            self.until("the lines of the plan", || (waiting() >= count).then_some(())).await;
             self.engine().chief_wake_take(&plan.thread_id)
         }
     }
@@ -2506,7 +2513,7 @@ for line in sys.stdin:
         w.until("the driver ended", || lock(&engine.inner.chief.run.driven).is_empty().then_some(()))
             .await;
         assert_eq!(
-            w.plan_lines(&plan),
+            w.plan_lines(&plan, 1).await,
             ["Plan \"Two things\" ended. Merged: \"the button\", \"the badge\"."]
         );
         assert!(
@@ -2590,7 +2597,7 @@ for line in sys.stdin:
         let states: Vec<LaneState> = done.lanes.iter().map(pb::PlanLane::state).collect();
         assert_eq!(states, [LaneState::Merged, LaneState::Merged]);
         assert_eq!(
-            w.plan_lines(&plan),
+            w.plan_lines(&plan, 1).await,
             ["Plan \"Two things\" ended. Merged: \"the button\", \"the badge\"."]
         );
         assert_eq!(w.workspaces_of(&plan.thread_id).len(), 2);
@@ -2646,7 +2653,7 @@ for line in sys.stdin:
         let workspace = w.c.w.stored_workspace(&stopped.lanes[0].workspace_id);
         assert_eq!(workspace.state(), pb::WorkspaceState::Ready);
         assert_eq!(w.prompts().len(), 1);
-        assert!(w.plan_lines(&plan).is_empty(), "who stopped it knows");
+        assert!(w.plan_lines(&plan, 0).await.is_empty(), "who stopped it knows");
         let _ = a;
         w.c.w.registry.shutdown().await;
     }
@@ -2686,7 +2693,7 @@ for line in sys.stdin:
             .await;
         assert_ne!(done.ended_ms, 0);
         assert_eq!(
-            w.plan_lines(&plan),
+            w.plan_lines(&plan, 2).await,
             [
                 "Plan \"Two things\": the lane \"the button\" failed: the reviewer changed files: sneaky.txt",
                 "Plan \"Two things\" ended. Failed: \"the button\" (the reviewer changed files: sneaky.txt).",
@@ -3390,7 +3397,7 @@ for line in sys.stdin:
         assert_eq!(failed.problem, "the reviewer's changes could not be checked");
         assert_eq!(failed.steps[0].state(), StepState::Failed);
         assert_eq!(
-            w.plan_lines(&plan),
+            w.plan_lines(&plan, 2).await,
             [
                 "Plan \"Two things\": the lane \"the button\" failed: the reviewer's changes could not be checked",
                 "Plan \"Two things\" ended. Failed: \"the button\" (the reviewer's changes could not be checked).",

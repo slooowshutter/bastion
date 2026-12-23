@@ -54,6 +54,9 @@ final class DockRootView: NSView {
     let commandCenter: DockCommandCenter
     let settingsButton: DockTitleAction
     let resetButton: DockTitleAction
+    let sidebarButton: DockTitleAction
+    let terminalButton: DockTitleAction
+    let toolsButton: DockTitleAction
     /// Part 22, card A2206 (CONTRACTS-22.md 6.2 rule 4). While Home is on, the
     /// title bar says "Home" with the house in place of the workspace's name
     /// and branch; what belongs to the workspace (the review's state, the
@@ -123,6 +126,9 @@ final class DockRootView: NSView {
         commandCenter = DockCommandCenter(style: style)
         settingsButton = DockTitleAction(.settings, style: style)
         resetButton = DockTitleAction(.reset, style: style)
+        sidebarButton = DockTitleAction(.sidebar, style: style)
+        terminalButton = DockTitleAction(.terminal, style: style)
+        toolsButton = DockTitleAction(.tools, style: style)
         super.init(frame: .zero)
         addSubview(dock)
         hostChip.isHidden = true
@@ -133,7 +139,11 @@ final class DockRootView: NSView {
         addSubview(commandCenter, positioned: .above, relativeTo: dock)
         addSubview(settingsButton, positioned: .above, relativeTo: dock)
         addSubview(resetButton, positioned: .above, relativeTo: dock)
+        addSubview(sidebarButton, positioned: .above, relativeTo: dock)
+        addSubview(terminalButton, positioned: .above, relativeTo: dock)
+        addSubview(toolsButton, positioned: .above, relativeTo: dock)
         NotificationCenter.default.addObserver(self, selector: #selector(styleChanged(_:)), name: StyleModel.didChange, object: style)
+        NotificationCenter.default.addObserver(self, selector: #selector(styleChanged(_:)), name: AppearanceSettings.layoutDidChange, object: nil)
     }
 
     @available(*, unavailable)
@@ -145,6 +155,29 @@ final class DockRootView: NSView {
         super.didAddSubview(subview)
         if subview is PaletteCardView || hasSheet || commandCenter.linkHighlight?.superview.map({ PageCover.isCovered($0) }) == true {
             commandCenter.endLink()
+            refreshFileTitle()
+        }
+    }
+
+    override func willRemoveSubview(_ subview: NSView) {
+        if subview is PaletteCardView || hasSheet { refreshFileTitle() }
+        super.willRemoveSubview(subview)
+    }
+
+    override func viewWillMove(toWindow newWindow: NSWindow?) {
+        super.viewWillMove(toWindow: newWindow)
+        let center = NotificationCenter.default
+        for name in [NSWindow.willBeginSheetNotification, NSWindow.didEndSheetNotification] {
+            if let window { center.removeObserver(self, name: name, object: window) }
+            if let newWindow { center.addObserver(self, selector: #selector(sheetChanged(_:)), name: name, object: newWindow) }
+        }
+    }
+
+    @objc private func sheetChanged(_ note: Notification) { refreshFileTitle() }
+
+    func refreshFileTitle() {
+        if AppearanceSettings.current.layout == .notion {
+            setNeedsDisplay(CGRect(x: 0, y: 0, width: bounds.width, height: DockMetrics.titleBar))
         }
     }
 
@@ -154,6 +187,9 @@ final class DockRootView: NSView {
         commandCenter.linkHighlight?.update(accent: style.tokens.accent)
         settingsButton.needsDisplay = true
         resetButton.needsDisplay = true
+        sidebarButton.needsDisplay = true
+        terminalButton.needsDisplay = true
+        toolsButton.needsDisplay = true
         needsLayout = true
         needsDisplay = true
     }
@@ -166,7 +202,10 @@ final class DockRootView: NSView {
         feed?.follow()
         data?.follow()
         // A different host or workspace may have exactly the same title, branch and project name.
-        defer { projectButton.follow(self) }
+        defer {
+            projectButton.follow(self)
+            if AppearanceSettings.current.layout == .notion { needsLayout = true }
+        }
         guard title != self.title || branch != self.branch || isBranch != self.isBranch || detail != self.detail else { return }
         commandCenter.endLink()
         self.title = title
@@ -291,8 +330,167 @@ final class DockRootView: NSView {
         return controller.sidebarKey(event) || controller.toolsKey(event)
     }
 
+    // MARK: The quiet design
+
+    /// The buttons of the top row, made at the first layout of the quiet design.
+    @MainActor
+    private struct QuietButtons {
+        let sidebar = QuietIcon("sidebar.left", id: "quiet.sidebar", help: "Show or hide the Sidebar (⌘B)")
+        let search = QuietIcon("magnifyingglass", id: "quiet.search", help: "Search files, commands and settings (⌘P)")
+        let new = QuietIcon("plus", id: "quiet.new", help: "New chat, terminal or tab")
+        let panel = QuietIcon("sidebar.right", id: "quiet.panel", help: "Show or hide the workspace panel (⌥⌘B)")
+        let blocks = QuietIcon("slider.horizontal.3", id: "quiet.blocks", help: "Choose what this panel shows")
+        let settings = QuietIcon("gearshape", id: "quiet.settings", help: "Settings (⌘,)")
+        var all: [QuietIcon] { [sidebar, search, new, panel, blocks, settings] }
+    }
+
+    private lazy var quiet: QuietButtons = {
+        let buttons = QuietButtons()
+        for button in buttons.all { addSubview(button, positioned: .above, relativeTo: dock) }
+        buttons.sidebar.onPress = { [weak self] in _ = self?.dock.toggleGroup(holding: DockWorkShell.panelID) }
+        buttons.search.onPress = { [weak self] in (self?.window?.windowController as? DockWindowController)?.openPalette() }
+        buttons.panel.onPress = { [weak self] in _ = self?.dock.toggleGroup(holding: DockReviewHost.panelID(.changes)) }
+        buttons.new.onPress = { [weak self, weak button = buttons.new] in
+            guard let self, let button, let group = self.quietMainGroup, let view = self.dock.groupView(group) else { return }
+            view.plusMenu().popUp(positioning: nil, at: NSPoint(x: 0, y: button.bounds.maxY + 4), in: button)
+        }
+        buttons.settings.onPress = { [weak self] in
+            guard let self else { return }
+            SettingsWindowController.show(style: self.style)
+        }
+        buttons.blocks.onPress = { [weak self, weak button = buttons.blocks] in
+            guard let self, let button else { return }
+            (self.dock.overviewView as? WorkspaceOverview)?.showBlocks(from: button)
+        }
+        return buttons
+    }()
+
+    /// The groups whose bar lies in the top row, from left to right.
+    private var quietTopGroups: [(id: String, rect: CGRect)] {
+        dock.placement.groups.map { ($0.id, $0.rect) }.filter { $0.rect.minY < 1 }.sorted { $0.rect.minX < $1.rect.minX }
+    }
+
+    /// The group whose bar ends with the state of the workspace: the one left of the tools, else the last.
+    private var quietMainGroup: String? {
+        let top = quietTopGroups
+        let tools = dock.overviewGroup?.id
+        let sidebar = dock.model.group(holding: DockWorkShell.panelID)?.id
+        return top.last { $0.id != tools && $0.id != sidebar }?.id ?? top.last?.id
+    }
+
+    /// The quiet design has no title bar: the bars of the top groups are the window's top row. The Sidebar's
+    /// holds the lights and three buttons, the chats' ends with the state of the workspace, and the banners
+    /// of a host lie under the dock.
+    private func layoutQuiet() {
+        let bar = statusBar?.height ?? 0
+        let banner = newerHost == nil ? 0 : DockNewerHostView.height
+        let retry = retryBanner == nil ? 0 : DockRetryBannerView.height
+        let height = max(0, bounds.height - bar - banner - retry)
+        dock.frame = CGRect(x: 0, y: 0, width: bounds.width, height: height)
+        newerHost?.frame = CGRect(x: 0, y: height, width: bounds.width, height: banner)
+        retryBanner?.frame = CGRect(x: 0, y: height + banner, width: bounds.width, height: retry)
+        statusBar?.frame = CGRect(x: 0, y: bounds.height - bar, width: bounds.width, height: bar)
+        for case let overlay as any DockRootOverlay in subviews { overlay.place(in: bounds) }
+        // What the title bar held that has a place elsewhere now: the Sidebar names the workspace, the
+        // search is a button, Settings is in the Sidebar's foot.
+        for view in [projectButton, commandCenter, resetButton, settingsButton, sidebarButton, terminalButton, toolsButton] as [NSView] {
+            view.isHidden = true
+            view.frame = .zero
+        }
+        let side = Quiet.button
+        let y = ((Quiet.bar - DockMetrics.line - side) / 2).rounded()
+        let top = quietTopGroups
+        let sidebarGroup = dock.model.group(holding: DockWorkShell.panelID)?.id
+        let sidebarRect = top.first { $0.id == sidebarGroup }?.rect
+        let sidebarLeads = sidebarRect.map { $0.minX < 1 } ?? false
+        let owner = window?.windowController as? DockWindowController
+
+        // The left end: the lights, the Sidebar's button, the search, and Home when no Sidebar offers it.
+        var x = Quiet.lights
+        quiet.sidebar.isHidden = sidebarGroup == nil || dock.model.groups.count < 2
+        quiet.sidebar.isOn = false
+        if !quiet.sidebar.isHidden {
+            quiet.sidebar.frame = CGRect(x: x, y: y, width: side, height: side)
+            x += side + 2
+        }
+        quiet.search.frame = CGRect(x: x, y: y, width: side, height: side)
+        x += side + 2
+        homeButton.isHidden = owner?.dashboard == nil || sidebarLeads
+        if !homeButton.isHidden {
+            homeButton.frame = CGRect(x: x, y: y, width: side, height: side)
+            x += side + 2
+        }
+        let lead = x + 4
+        quiet.new.isHidden = !sidebarLeads
+        if let sidebarRect, sidebarLeads {
+            quiet.new.frame = CGRect(x: sidebarRect.maxX - side - 8, y: y, width: side, height: side)
+        }
+        // Settings: at the end of the Sidebar's foot.
+        quiet.settings.isHidden = sidebarRect == nil
+        if let sidebarRect {
+            let foot = SidebarMetrics.footerHeight
+            quiet.settings.frame = CGRect(
+                x: sidebarRect.maxX - side - 8, y: (height - SidebarMetrics.inset - foot + (foot - side) / 2).rounded(), width: side, height: side)
+        }
+
+        // The right end of the chats' bar: the state of the workspace, its machine, its data, and the
+        // button of the workspace panel.
+        let tools = dock.overviewGroup
+        let toolsRect = tools.flatMap { dock.placement.rect(of: $0.id) }
+        let main = quietMainGroup
+        let mainRect = top.first { $0.id == main }?.rect
+        var right = (mainRect?.maxX ?? bounds.width) - 8
+        let start = right
+        quiet.panel.isHidden = isPlace || tools == nil || dock.model.groups.count < 2
+        quiet.panel.isOn = false
+        if !quiet.panel.isHidden {
+            quiet.panel.frame = CGRect(x: right - side, y: y, width: side, height: side)
+            right = quiet.panel.frame.minX - 4
+        }
+        if let button = data?.button, !button.isHidden {
+            let width = button.fittingSize.width + DockMetrics.hostPaddingX
+            button.frame = CGRect(x: right - width, y: y, width: width, height: side)
+            right = button.frame.minX - 4
+        }
+        if !hostChip.isHidden {
+            let size = hostChip.intrinsicContentSize
+            hostChip.frame = CGRect(x: right - size.width, y: ((Quiet.bar - DockMetrics.line - size.height) / 2).rounded(), width: size.width, height: size.height)
+            right = hostChip.frame.minX - 4
+        }
+        // The overview keeps the review's state in its foot while it shows: the bar is for the tabs.
+        let overview = dock.overviewView as? WorkspaceOverview
+        // A layout follows each change of the window's parts (the status bar, the review's state): read again.
+        overview?.refresh()
+        let covers = !isPlace && toolsRect != nil && tools.map { dock.coversWithOverview($0.id) } == true
+        if let headerRight, covers, overview?.hosts(headerRight, width: headerRightWidth) == true {
+            overview?.needsLayout = true
+        } else if let headerRight {
+            if headerRight.superview !== self { addSubview(headerRight, positioned: .above, relativeTo: dock) }
+            // It never takes more than half of its bar: the tabs keep the rest.
+            let room = max(0, (mainRect?.width ?? bounds.width) / 2)
+            let width = min(headerRightWidth, room)
+            let tall = min(max(headerRight.fittingSize.height, side), Quiet.bar - DockMetrics.line)
+            headerRight.frame = CGRect(x: right - width, y: ((Quiet.bar - DockMetrics.line - tall) / 2).rounded(), width: width, height: tall)
+            if width > 0, !isPlace, !headerRight.isHidden { right = headerRight.frame.minX - 4 }
+        }
+        let trail = main.map { (group: $0, width: start - right + 8 + 4) }
+
+        // The overview's bar: what it shows, and at its end the choice of its blocks.
+        quiet.blocks.isHidden = isPlace || toolsRect == nil || tools.map { dock.coversWithOverview($0.id) } != true || toolsRect.map { $0.minY < 1 } != true
+        if let toolsRect, !quiet.blocks.isHidden {
+            quiet.blocks.frame = CGRect(x: toolsRect.maxX - side - 8, y: y, width: side, height: side)
+        }
+        let name = isPlace ? "" : title
+        dock.setTopRow(lead: lead, trail: trail, title: (name, isPlace ? "" : detail))
+        onLayout?()
+    }
+
     override func layout() {
         super.layout()
+        if Quiet.on {
+            layoutQuiet()
+            return
+        }
         let bar = statusBar?.height ?? 0
         let banner = newerHost == nil ? 0 : DockNewerHostView.height
         newerHost?.frame = CGRect(x: 0, y: DockMetrics.titleBar, width: bounds.width, height: banner)
@@ -334,6 +532,7 @@ final class DockRootView: NSView {
         let afterSearch = commandCenter.isHidden ? bounds.midX : commandCenter.frame.maxX
         settingsButton.place(after: afterSearch, before: controlsStart)
         resetButton.place(after: afterSearch, before: settingsButton.frame.minX, allowed: !isPlace && !settingsButton.isHidden)
+        (window?.windowController as? DockWindowController)?.placeGroupActions()
         projectButton.place(detail: trailingDetailRect, end: titleTextEnd)
         if previous != commandCenter.frame { needsDisplay = true }
         onLayout?()
@@ -355,18 +554,26 @@ final class DockRootView: NSView {
         let tokens = style.tokens
         tokens.window.color().setFill()
         bounds.fill()
+        // The quiet design: the dock's bars are the top row, and they draw the lights of a picture.
+        if Quiet.on { return }
         // A window on the screen has its own buttons there. A picture of it
         // has none: it gets the web's three lights.
-        if window?.isVisible != true {
-            for (index, color) in DockMetrics.lights.enumerated() {
-                let x = DockMetrics.lightsLead + CGFloat(index) * DockMetrics.lightsSpacing
-                color.color().setFill()
-                NSBezierPath(
-                    ovalIn: CGRect(
-                        x: x, y: (DockMetrics.titleBar - DockMetrics.lightsSize) / 2, width: DockMetrics.lightsSize, height: DockMetrics.lightsSize)
-                ).fill()
-            }
+        if window?.isVisible != true { Self.drawWindowButtons() }
+        drawWindowTitle(tokens)
+    }
+
+    static func drawWindowButtons(bar: CGFloat = DockMetrics.titleBar) {
+        for (index, color) in DockMetrics.lights.enumerated() {
+            let x = DockMetrics.lightsLead + CGFloat(index) * DockMetrics.lightsSpacing
+            color.color().setFill()
+            NSBezierPath(
+                ovalIn: CGRect(
+                    x: x, y: (bar - DockMetrics.lightsSize) / 2, width: DockMetrics.lightsSize, height: DockMetrics.lightsSize)
+            ).fill()
         }
+    }
+
+    private func drawWindowTitle(_ tokens: StyleTokens) {
         if isHome {
             drawHome(tokens)
             return
@@ -380,8 +587,19 @@ final class DockRootView: NSView {
         let end = titleTextEnd
         let start = DockMetrics.titleLead + projectButton.leadingWidth
         drawTitlePart(name, x: start, end: end)
+        let file = fileTitle
+        let offset = file?.width ?? 0
+        if let file {
+            let gap = DockMetrics.branchSpacing
+            let slash = start + ceil(nameSize.width) + gap
+            let side = DockMetrics.fileGlyph
+            let box = CGRect(x: slash + ceil(file.slash.size().width) + gap, y: (DockMetrics.titleBar - side) / 2, width: side, height: side)
+            drawTitlePart(file.slash, x: slash, end: end)
+            ReviewGlyph.file(file.name.string).draw(in: box, size: side, stroke: DockMetrics.fileGlyphStroke, color: tokens.soft.color())
+            drawTitlePart(file.name, x: box.maxX + gap, end: end)
+        }
         if !branch.isEmpty {
-            var x = start + ceil(nameSize.width) + DockMetrics.titleSpacing
+            var x = start + ceil(nameSize.width) + offset + DockMetrics.titleSpacing
             if isBranch {
                 guard x + DockMetrics.branchGlyph + DockMetrics.branchSpacing + DockMetrics.branchFont <= end else { return }
                 let glyph = CGRect(
@@ -392,8 +610,8 @@ final class DockRootView: NSView {
             drawTitlePart(branchText(tokens), x: x, end: end)
         }
         if !projectButton.isHidden {
-            projectButton.drawSeparators()
-        } else if let rect = detailRect {
+            projectButton.drawSeparators(portOffset: offset)
+        } else if let rect = trailingDetailRect?.offsetBy(dx: offset, dy: 0) {
             // A long one is cut with "…" before the chips at the right.
             let paragraph = NSMutableParagraphStyle()
             paragraph.lineBreakMode = .byTruncatingTail
@@ -408,6 +626,32 @@ final class DockRootView: NSView {
         return NSAttributedString(
             string: text ?? title,
             attributes: [.font: tokens.font(size, .semibold), .foregroundColor: tokens.text.color(), .kern: DockMetrics.titleTracking * size])
+    }
+
+    // Resolve the same visible file for drawing and VoiceOver. A split, tab or
+    // workspace can change without changing the workspace title.
+    private var fileTitle: (name: NSAttributedString, slash: NSAttributedString, width: CGFloat)? {
+        guard AppearanceSettings.current.layout == .notion, !isPlace, isBranch,
+              projectButton.isHidden || projectButton.leadingWidth > 0,
+              let window, let owner = window.windowController as? DockWindowController,
+              owner.root === self, owner.window === window, window.contentView === self,
+              !owner.palette.isOpen, let current = owner.work?.selected, current.workspace.state == .ready,
+              title.utf8.elementsEqual(WorkspaceHeader.title(current.workspace).utf8),
+              branch.utf8.elementsEqual(current.workspace.branch.utf8),
+              detail.utf8.elementsEqual(Self.detail(of: current).utf8),
+              let host = owner.reviewHost, let file = owner.review?.titleFilename(for: current, in: host) else { return nil }
+        let tokens = style.tokens
+        let slash = PaletteText.line("/", tokens.font(DockMetrics.branchFont), Theme.List.mute)
+        let name = nameText(tokens, file)
+        let width = ceil(slash.size().width) + DockMetrics.fileGlyph + ceil(name.size().width) + 3 * DockMetrics.branchSpacing
+        let suffix = projectButton.isHidden ? ceil(detailTextSize.width) : projectButton.portWidth
+        guard afterBranchX + projectButton.leadingWidth + width + suffix <= titleTextEnd else { return nil }
+        return (name, slash, width)
+    }
+
+    override func accessibilityHelp() -> String? {
+        guard let file = fileTitle else { return super.accessibilityHelp() }
+        return [title, file.name.string, branch, detail].filter { !$0.isEmpty }.joined(separator: " · ")
     }
 
     /// Card A2206. The title of Home: the house in `soft`, then "Home" as a workspace's name is drawn (the web's 1643).
@@ -448,7 +692,8 @@ final class DockRootView: NSView {
 
     /// The leftmost visible control takes priority over all workspace labels.
     var titleTextEnd: CGFloat {
-        let right = commandCenter.isHidden ? controlsStart : commandCenter.frame.minX
+        let buttons: [NSView] = [commandCenter, sidebarButton, terminalButton, toolsButton]
+        let right = buttons.first { !$0.isHidden }?.frame.minX ?? controlsStart
         return max(DockMetrics.titleLead, right - DockMetrics.titleSpacing)
     }
 
@@ -471,22 +716,28 @@ final class DockRootView: NSView {
 
     var detailRect: CGRect? {
         guard !isPlace, !detail.isEmpty else { return nil }
-        return projectButton.leadingWidth > 0 ? projectButton.frame : trailingDetailRect
+        return projectButton.leadingWidth > 0 ? projectButton.frame : trailingDetailRect?.offsetBy(dx: fileTitle?.width ?? 0, dy: 0)
     }
 
-    /// Card A919. Where the project and the port go: `titleSpacing` after
-    /// the branch (after the title with no branch), as the web's header
-    /// spaces its parts, and no further than `titleSpacing` before the
-    /// chips at the right. `nil` with no detail, or no room for it.
-    private var trailingDetailRect: CGRect? {
-        guard !detail.isEmpty, !isPlace else { return nil }
+    private var afterBranchX: CGFloat {
         let tokens = style.tokens
         var x = DockMetrics.titleLead + ceil(nameText(tokens).size().width) + DockMetrics.titleSpacing
         if !branch.isEmpty {
             if isBranch { x += DockMetrics.branchGlyph + DockMetrics.branchSpacing }
             x += ceil(branchText(tokens).size().width) + DockMetrics.titleSpacing
         }
-        let size = NSAttributedString(string: detail, attributes: [.font: tokens.font(DockMetrics.branchFont)]).size()
+        return x
+    }
+
+    private var detailTextSize: CGSize {
+        NSAttributedString(string: detail, attributes: [.font: style.tokens.font(DockMetrics.branchFont)]).size()
+    }
+
+    /// Reserve the full branch and detail before fitting any file breadcrumb.
+    private var trailingDetailRect: CGRect? {
+        guard !detail.isEmpty, !isPlace else { return nil }
+        let x = afterBranchX
+        let size = detailTextSize
         let width = min(ceil(size.width), titleTextEnd - x)
         guard width > 0 else { return nil }
         return CGRect(x: x, y: ((DockMetrics.titleBar - size.height) / 2).rounded(), width: width, height: ceil(size.height))
@@ -699,7 +950,9 @@ public final class DockWindowController: NSWindowController {
         dock.onPlace.append { [weak self] in
             self?.home.placed()
             self?.chief.placed()
+            self?.placeGroupActions()
         }
+        if Quiet.on { dock.overviewView = WorkspaceOverview(owner: self) }
         root.layoutSubtreeIfNeeded()
         NotificationCenter.default.addObserver(self, selector: #selector(styleChanged(_:)), name: StyleModel.didChange, object: style)
     }
@@ -784,6 +1037,7 @@ public final class DockWindowController: NSWindowController {
         home.leave()
         chief.leave()
         dock.setGroup(holding: SearchController.panelID, visible: true)
+        dock.setOverview(false)
         search.show()
     }
 
@@ -822,9 +1076,10 @@ public final class DockWindowController: NSWindowController {
         guard let window, !window.styleMask.contains(.fullScreen), let close = window.standardWindowButton(.closeButton),
             let container = close.superview?.superview
         else { return }
+        let bar = Quiet.on ? Quiet.bar - DockMetrics.line : DockMetrics.titleBar
         var frame = container.frame
-        frame.size.height = DockMetrics.titleBar
-        frame.origin.y = window.frame.height - DockMetrics.titleBar
+        frame.size.height = bar
+        frame.origin.y = window.frame.height - bar
         container.frame = frame
         let kinds: [NSWindow.ButtonType] = [.closeButton, .miniaturizeButton, .zoomButton]
         for (index, kind) in kinds.enumerated() {
@@ -832,7 +1087,7 @@ public final class DockWindowController: NSWindowController {
             // The middle of the web's light, in the window's coordinates (y from the bottom).
             let middle = CGPoint(
                 x: DockMetrics.lightsLead + DockMetrics.lightsSize / 2 + CGFloat(index) * DockMetrics.lightsSpacing,
-                y: window.frame.height - DockMetrics.titleBar / 2)
+                y: window.frame.height - bar / 2)
             let local = parent.convert(middle, from: nil)
             let size = button.frame.size
             button.setFrameOrigin(CGPoint(x: (local.x - size.width / 2).rounded(), y: (local.y - size.height / 2).rounded()))
@@ -842,11 +1097,39 @@ public final class DockWindowController: NSWindowController {
 
 /// Part 22, card A2206 (CONTRACTS-22.md 6.1). The window answers what its
 /// views ask about Home, through the responder chain.
-extension DockWindowController: HomeActions {
+extension DockWindowController: HomeActions, HomePageActions {
     @objc func showHome(_ sender: Any?) {
         // Card A3000. Home and Chief's place share their room.
         chief.leave()
         home.show(page: .overview)
+        // The quiet design has no word "Overview" to leave Projects or Artifacts with: Home's row does it.
+        if Quiet.on, let model = dashboard?.model { DashboardPageFocus.page(.overview).open(in: model) { model.page = $0 } }
+    }
+
+    /// The quiet design: every page of Home but Overview and Needs you, which have their own rows, in a menu beside
+    /// the Sidebar's "More".
+    @objc func showHomePages(_ sender: Any?) {
+        guard let row = sender as? NSView, let model = dashboard?.model else { return }
+        let menu = NSMenu()
+        let front = home.isOn ? DashboardPageFocus.selected(in: model) : nil
+        for (index, word) in DashboardPageFocus.words.enumerated() {
+            guard let id = word.pageID, word != .page(.overview), word != .page(.needsYou) else { continue }
+            let item = NSMenuItem(title: word.title ?? DashboardPage.of(id).title, action: #selector(openHomePage(_:)), keyEquivalent: "")
+            item.target = self
+            item.tag = index
+            item.state = word == front ? .on : .off
+            menu.addItem(item)
+        }
+        menu.popUp(positioning: nil, at: NSPoint(x: row.bounds.maxX + 6, y: 0), in: row)
+    }
+
+    @objc private func openHomePage(_ item: NSMenuItem) {
+        let words = DashboardPageFocus.words
+        guard words.indices.contains(item.tag), let model = dashboard?.model else { return }
+        let word = words[item.tag]
+        chief.leave()
+        home.show(page: word.pageID)
+        word.open(in: model) { model.page = $0 }
     }
 
     @objc func showNeedsYou(_ sender: Any?) {

@@ -58,7 +58,8 @@ final class XStore {
     /// The account of X on the host, as the last answer gave it.
     private(set) var account: BNXAccount? {
         didSet {
-            if oldValue?.userID != account?.userID || oldValue?.username != account?.username
+            if !(oldValue?.userID ?? "").utf8.elementsEqual((account?.userID ?? "").utf8)
+                || !(oldValue?.username ?? "").utf8.elementsEqual((account?.username ?? "").utf8)
                 || oldValue?.signedIn != account?.signedIn || oldValue?.clientIDSet != account?.clientIDSet {
                 buildVersion += 1
                 sourcePosts.removeAll()
@@ -113,7 +114,8 @@ final class XStore {
     private var sourceList: UUID?
     private var sourceVersion: Int?
     private var postsMachine: PhoneMachineLink.ID?
-    private var sourcePosts = Set<String>()
+    private var postList = UUID()
+    private var sourcePosts: [String: UUID] = [:]
 
     func sourceList(on machine: PhoneMachineLink.ID) -> UUID? {
         guard !olderHost, asksList == .loaded, asksMachine == machine,
@@ -123,10 +125,14 @@ final class XStore {
     }
 
     func sourcePost(_ id: String, on machine: PhoneMachineLink.ID) -> Bool {
+        currentPosts(on: machine) && sourcePosts[id] != nil
+    }
+
+    private func currentPosts(on machine: PhoneMachineLink.ID) -> Bool {
         guard !listing, !loadingMore, !syncing, list == .loaded, reportsAccount,
               let account, account.signedIn, account.clientIDSet, !account.userID.isEmpty,
               account.problem.isEmpty, syncFailure == nil else { return false }
-        return postsMachine == machine && sourcePosts.contains(id)
+        return postsMachine == machine
     }
     @ObservationIgnored private var askUpdates = 0
     private(set) var loadingMore = false
@@ -348,8 +354,27 @@ final class XStore {
     /// of the newest posts, and the older pages read before stay (a post
     /// may be on screen). Later pages can fill a gap above those older posts.
     private func take(_ page: BNXPosts, after seq: Int64?, machine: PhoneMachineLink.ID?) {
-        if seq == nil { reportsAccount = page.hasAccount }
-        let read = page.posts.compactMap(PhoneXPost.init)
+        if seq == nil {
+            reportsAccount = page.hasAccount
+            postList = UUID()
+        }
+        var seen = Set<String>()
+        var ambiguous = Set<String>()
+        let read = page.posts.compactMap { row -> PhoneXPost? in
+            guard let post = PhoneXPost(row) else {
+                ambiguous.insert(row.postID)
+                return nil
+            }
+            if host.retryMachine != nil, !row.postID.isEmpty, !row.postID.utf8.elementsEqual(post.id.utf8) {
+                ambiguous.insert(row.postID)
+                ambiguous.insert(post.id)
+                return nil
+            }
+            if !seen.insert(post.id).inserted || (seq != nil && sourcePosts[post.id] == postList) {
+                ambiguous.insert(post.id)
+            }
+            return post
+        }
         if read.count < page.posts.count {
             ideasLog.error("\(page.posts.count - read.count, privacy: .public) posts of X do not read as posts")
         }
@@ -361,7 +386,8 @@ final class XStore {
             // except those whose marks took them out of the filter (11.5).
             let disjoint = if let end, let newest = posts.first { end > newest.seq } else { false }
             let kept = page.more ? posts.filter { $0.seq < (end ?? .max) && filter.keeps($0) } : []
-            sourcePosts.formIntersection(kept.map(\.id))
+            let retained = Set(kept.map(\.id))
+            sourcePosts = sourcePosts.filter { retained.contains($0.key) }
             added = read
             posts = read + kept
             if kept.isEmpty || disjoint {
@@ -384,8 +410,9 @@ final class XStore {
         if machine != postsMachine { sourcePosts.removeAll() }
         postsMachine = machine
         if let machine, machine == host.retryMachine?(), page.hasAccount, page.account.signedIn {
-            sourcePosts.formUnion(added.map(\.id))
+            for post in added { sourcePosts[post.id] = postList }
         }
+        for id in ambiguous { sourcePosts[id] = nil }
     }
 
     /// The folders, the categories, the count of unread posts and the
@@ -664,13 +691,18 @@ final class XStore {
         if let version = request.version {
             guard version == buildVersion else { throw Self.hostChanged }
             let current = buildChoices
+            if let bookmark = request.bookmark {
+                guard case .xPost(let id) = request.source, current.bookmark(id: id) == bookmark else {
+                    throw IdeasError.refused("The bookmark changed. Reopen Build it.")
+                }
+            }
             guard BuildItSheet.canStart(current, project: request.projectID, agent: request.agent),
                   let name = request.projectName,
                   current.projects.contains(where: {
                       $0.id.utf8.elementsEqual(request.projectID.utf8) && $0.name.utf8.elementsEqual(name.utf8)
                   }) else { throw IdeasError.refused("The project or agent changed. Reopen Build it.") }
         }
-        return try await submit(Self.build(request, askID: askID), destination: request.destination)
+        return try await submit(Self.build(request, askID: askID), destination: request.destination, bookmark: request.bookmark)
     }
 
     private static func build(_ request: BuildRequest, askID: String) -> BNStartBuild {
@@ -691,7 +723,9 @@ final class XStore {
         return BuildReview(host.work(), machine: machine).destination(project: start.projectID, agent: start.agent)
     }
 
-    private func submit(_ start: BNStartBuild, destination: BuildReview.Destination?) async throws -> BNAsk {
+    private func submit(
+        _ start: BNStartBuild, destination: BuildReview.Destination?, bookmark: BuildBookmark? = nil
+    ) async throws -> BNAsk {
         guard host.isReady() else { throw IdeasError.notConnected(host: host.name()) }
         let machine = host.retryMachine?()
         if let destination, currentDestination(start, on: machine) != destination {
@@ -712,6 +746,7 @@ final class XStore {
         }
         guard owner == hostVersion else { throw Self.hostChanged }
         if destination != nil, version != buildVersion || machine != host.retryMachine?() { throw IdeasError.unexpected }
+        if let bookmark, buildChoices.bookmark(id: start.xPostID) != bookmark { throw IdeasError.unexpected }
         switch result.result {
         case .ask(let ask)? where ask.askID == start.askID:
             if destination != nil {
@@ -747,7 +782,20 @@ final class XStore {
         if keys != nil { choices.review = BuildReview(work, machine: machine) }
         if !olderHost {
             choices.sourceProjects = work.projects
-            if list == .loaded { choices.sourcePosts = posts }
+            if list == .loaded {
+                if host.retryMachine == nil {
+                    choices.sourcePosts = posts
+                } else {
+                    choices.postList = postList
+                    if keys != nil, let machine, currentPosts(on: machine) {
+                        // Cached older pages may stay visible across a refresh. They
+                        // do not prove that this list returned the same saved copy.
+                        choices.sourcePosts = posts.filter {
+                            sourcePosts[$0.id] == postList && filter.keeps($0)
+                        }
+                    }
+                }
+            }
         }
         return choices
     }

@@ -25,7 +25,7 @@ extension BNGitState {
         return ChatRows.duration(ms)
     }
 
-    private static func checkDate(_ value: String) -> Date? {
+    static func checkDate(_ value: String) -> Date? {
         guard let match = value.wholeMatch(of: /([0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2})(\.[0-9]+)?Z/),
               !value.hasPrefix("0000"), !value.hasPrefix("0001") else { return nil }
         // Reject calendar overflow even if Foundation normalizes it to the next day.

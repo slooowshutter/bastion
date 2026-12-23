@@ -36,17 +36,6 @@ struct HomeProjectTools: View {
                 }
                 if rows.isEmpty {
                     Text("This Mac reports no MCP servers.")
-                    if let setup = source.hub?.setupServers(item, visit: visit) {
-                        Button {
-                            if current() { setup() }
-                        } label: {
-                            Text(verbatim: "Set up MCP servers on \(item.project.machine)…")
-                                .font(look.ui(M.quietFont, .medium)).foregroundStyle(look.accent)
-                                .fixedSize(horizontal: false, vertical: true)
-                        }
-                        .buttonStyle(.plain)
-                        .accessibilityIdentifier("home.project.tools.setup")
-                    }
                 } else {
                     ForEach(rows) { row in
                         DashboardFlow(spacing: M.lineGap, lineSpacing: M.sideGap) {
@@ -76,6 +65,20 @@ struct HomeProjectTools: View {
                         }
                         .accessibilityElement(children: .contain)
                     }
+                }
+                let configure = rows.isEmpty ? source.hub?.setupServers(item, visit: visit) : source.hub?.addAnotherServer(item, visit: visit)
+                if let configure {
+                    let action = rows.isEmpty ? "Set up MCP servers" : "Add another server"
+                    Button {
+                        if current() { configure() }
+                    } label: {
+                        Text(verbatim: "\(action) on \(item.project.machine)…")
+                            .font(look.ui(M.quietFont, .medium)).foregroundStyle(look.accent)
+                            .fixedSize(horizontal: false, vertical: true)
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityHint("Opens MCP settings for this Mac. Access depends on the organization and workspace.")
+                    .accessibilityIdentifier(rows.isEmpty ? "home.project.tools.setup" : "home.project.tools.add")
                 }
             } else {
                 Text("This Mac’s tool status is unavailable.")

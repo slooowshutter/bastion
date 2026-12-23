@@ -75,8 +75,8 @@ extension PaletteController {
     }
 }
 
-/// Keep a private comparison separate from the strings the command bar may show.
-@MainActor private struct LocalCommand {
+/// Keep the exact grant separate from what the command bar and Machines may show.
+@MainActor struct LocalCommand {
     let record: HostRecord
     let entry: DeviceAllowList.Entry
     let label: String
@@ -103,8 +103,11 @@ extension PaletteController {
     }
 
     func matches(_ other: LocalCommand) -> Bool {
-        record == other.record && entry.addedMs == other.entry.addedMs
-            && entry.hostRecord.utf8.elementsEqual(other.entry.hostRecord.utf8)
+        record == other.record && entry.addedMs == other.entry.addedMs && sameRequest(other)
+    }
+
+    func sameRequest(_ other: LocalCommand) -> Bool {
+        entry.hostRecord.utf8.elementsEqual(other.entry.hostRecord.utf8)
             && entry.command.utf8.elementsEqual(other.entry.command.utf8)
             && entry.cwd.utf8.elementsEqual(other.entry.cwd.utf8)
     }

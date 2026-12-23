@@ -132,6 +132,12 @@ final class AgentLoadsState: ObservableObject {
     @Published private(set) var busy: [String: String] = [:]
     /// Why the host refused the last action of a row.
     @Published private(set) var rowErrors: [String: String] = [:]
+    @Published private(set) var confirmedSwitches: [String: String] = [:]
+    var announceSwitch: (String) -> Void = { message in
+        guard let window = NSApp?.keyWindow, NSWorkspace.shared.isVoiceOverEnabled else { return }
+        NSAccessibility.post(element: window, notification: .announcementRequested,
+                             userInfo: [.announcement: message, .priority: NSAccessibilityPriorityLevel.low.rawValue])
+    }
     /// The plugins whose skills, hooks and servers are open to their names, by ID.
     @Published private(set) var openParts: Set<String> = []
     @Published private(set) var signIn: SignIn?
@@ -148,6 +154,31 @@ final class AgentLoadsState: ObservableObject {
     private var readingNumber: Int?
     /// A copy belongs to one displayed inventory, even if the same keys appear again.
     private var copies: [String: UUID] = [:]
+    private struct Source {
+        let mac: LiveMachineTarget
+        let link: Int
+        let generation: Int
+        var copySource: AgentServerCopySource?
+    }
+    private var source: Source?
+    @Published private(set) var copyVisit = UUID()
+    @Published private(set) var copyReview: AgentServerCopyReview?
+    @Published private(set) var copyReceipt: (row: String, message: String)?
+    private var reviewedHost = false
+    private var checkedRows = Set<String>()
+    private var reviewableRows = Set<String>()
+    private var copyTask: Task<Void, Never>?
+    private var copyFlight: (row: String, confirming: Bool)?
+    var copyVisible: @MainActor (AppModel) -> Bool = { app in
+        guard app.appIsActive(), let window = NSApp?.keyWindow,
+              let model = (window.windowController as? SettingsWindowController)?.model else { return false }
+        return model.app === app && model.page == .agents && model.query.isEmpty && !model.confirmingRestore
+            && window.isVisible && !window.isMiniaturized && window.attachedSheet == nil && !app.stopping
+    }
+    /// Captured by each menu, including menus still open across a refresh or a new visit.
+    private(set) var switchRevision = UUID()
+    private var switches: [String: UUID] = [:]
+    private var batches: [UUID: Task<Void, Never>] = [:]
     private var signIns = 0
     private var catcher: OAuthCatcher?
 
@@ -172,6 +203,14 @@ final class AgentLoadsState: ObservableObject {
         let now = hostID.flatMap { Self.choices(app, hostID: $0) }
         let wasConnected = choices?.connected ?? false
         if wasConnected, now?.connected != true { endCopies() }
+        if let source, !live(source) {
+            self.source = nil
+            endSwitches()
+            endCopies()
+        } else if let scope = source?.copySource, let keys, scope != AgentServerCopySource(keys, in: app) {
+            source?.copySource = nil
+            endCopies()
+        }
         if now != choices { choices = now }
         guard let now else {
             if keys != nil { reset(to: nil) }
@@ -226,8 +265,14 @@ final class AgentLoadsState: ObservableObject {
     /// Other keys: what the section showed of the keys before goes, a sign-in that ran stops, and what was
     /// pasted is dropped, unsent. A reply of the keys before is dropped when it comes.
     private func reset(to next: Keys?) {
+        endSwitches()
+        endCopies()
+        source = nil
         stopSignIn()
         keys = next
+        reviewedHost = false
+        checkedRows.removeAll()
+        reviewableRows.removeAll()
         inventory = nil
         reading = false
         readingNumber = nil
@@ -254,6 +299,7 @@ final class AgentLoadsState: ObservableObject {
 
     func disappeared() {
         shown = false
+        endSwitches()
         endCopies()
     }
 
@@ -265,6 +311,7 @@ final class AgentLoadsState: ObservableObject {
     /// "Refresh": the host reads the agent again (`refresh` true), however young its last inventory.
     func refresh() {
         guard keys != nil, !reading else { return }
+        retireCopy()
         read(refresh: true)
     }
 
@@ -275,22 +322,32 @@ final class AgentLoadsState: ObservableObject {
         readingNumber = number
         reading = true
         readError = ""
+        let mac = LiveMachineTarget.resolve(keys.hostID, in: app)
+        let link = app?.dashboardGeneration(keys.hostID)
+        let copySource = AgentServerCopySource(keys, in: app)
         Task { [weak self] in
             do {
+                let generation = await connection.chatActionGeneration
                 let inventory = try await connection.listAgentInventory(keys.inventory, refresh: refresh)
-                self?.read(inventory, for: keys, number: number)
+                var source: Source?
+                if let mac, let link, let generation, await connection.chatActionGeneration == generation {
+                    source = Source(mac: mac, link: link, generation: generation, copySource: copySource)
+                }
+                self?.read(inventory, for: keys, number: number, source: source)
             } catch {
                 self?.readFailed(error, for: keys, number: number)
             }
         }
     }
 
-    private func read(_ inventory: BNAgentInventory, for shown: Keys, number: Int) {
-        guard shown == keys else { return }
-        if readingNumber == number {
-            readingNumber = nil
-            reading = false
-        }
+    private func read(_ inventory: BNAgentInventory, for shown: Keys, number: Int, source: Source?) {
+        guard shown == keys, readingNumber == number else { return }
+        readingNumber = nil
+        reading = false
+        guard number >= taken else { return }
+        self.source = source.flatMap { live($0) ? $0 : nil }
+        reviewedHost = checkedHost
+        if self.source?.copySource != AgentServerCopySource(shown, in: app) { self.source?.copySource = nil }
         take(inventory, number: number)
     }
 
@@ -305,18 +362,138 @@ final class AgentLoadsState: ObservableObject {
     }
 
     /// An inventory of the keys shown, unless a newer one is shown already.
-    private func take(_ inventory: BNAgentInventory, number: Int) {
+    private func take(_ inventory: BNAgentInventory, number: Int, switching: Bool = false) {
         guard number >= taken else { return }
         taken = number
         endCopies()
+        if switching {
+            switchRevision = UUID()
+            // A later reply can also change another row in the same batch.
+            if !confirmedSwitches.isEmpty, let previous = self.inventory {
+                let old = Dictionary(previous.servers.map { (Data($0.name.utf8), $0.off) }, uniquingKeysWith: { first, _ in first })
+                let unchanged = Set(inventory.servers.compactMap { server -> String? in
+                    guard old[Data(server.name.utf8)] == server.off else { return nil }
+                    return "server:\(server.name)"
+                })
+                confirmedSwitches = confirmedSwitches.filter { unchanged.contains($0.key) }
+            }
+        } else {
+            endSwitches()
+        }
+        checkedRows = Set(inventory.servers.filter { $0.transport == "http" }.map(\.name))
+        reviewableRows.removeAll()
+        if let keys, source?.copySource != nil, let owner = app?.hosts[keys.hostID]?.work.organizations.first,
+           let first = inventory.servers.first(where: { checkedRows.contains($0.name) && $0.copyable && !$0.inBastion && !$0.off }),
+           keys.inventory.containsServer(first.name, off: false, in: inventory) {
+            reviewableRows = Set(inventory.servers.compactMap {
+                CheckedServerCopy.request(keys.inventory, server: $0, organization: owner)?.name
+            })
+        }
         self.inventory = inventory
     }
 
     // MARK: The actions of the rows
 
     private func endCopies() {
+        retireCopy()
         for row in copies.keys { busy[row] = nil }
         copies.removeAll()
+    }
+
+    private func live(_ source: Source) -> Bool {
+        let id = source.mac.record.id
+        return app?.dashboardGeneration(id) == source.link && LiveMachineTarget.resolve(id, in: app) == source.mac
+    }
+
+    private func endSwitches() {
+        switchRevision = UUID()
+        for batch in batches.values { batch.cancel() }
+        batches.removeAll()
+        for row in switches.keys { busy[row] = nil }
+        switches.removeAll()
+        if !confirmedSwitches.isEmpty { confirmedSwitches = [:] }
+    }
+
+    private static func change(_ action: BNAgentInventoryAction.OneOf_Action) -> (name: String, off: Bool)? {
+        switch action {
+        case .serverOff(let name): (name, true)
+        case .serverOn(let name): (name, false)
+        default: nil
+        }
+    }
+
+    /// Resolve the default account once, to the account the host actually read.
+    private func switchTarget(_ shown: Keys, source: Source) -> AgentInventoryKeys? {
+        guard self.shown, keys == shown, source.mac.record.id.utf8.elementsEqual(shown.hostID.utf8), live(source),
+              let app, let choices = Self.choices(app, hostID: shown.hostID), choices.connected,
+              choices.agent(shown.inventory.agent) != nil, let inventory else { return nil }
+        let selected = shown.inventory
+        let current = choices.keys(agent: selected.agent, account: selected.account, workspaceID: selected.workspaceID)
+        guard current == shown, current.inventory.organizationID.utf8.elementsEqual(selected.organizationID.utf8),
+              choices.agent(selected.agent)?.id.utf8.elementsEqual(selected.agent.utf8) == true else { return nil }
+        var target = selected
+        if target.account.isEmpty { target.account = inventory.account }
+        return target
+    }
+
+    func switchServers(_ actions: [BNAgentInventoryAction.OneOf_Action], shown: Keys, revision: UUID) {
+        guard revision == switchRevision, self.shown, shown == keys, let inventory else { return }
+        guard copyTask == nil else { return }
+        if copyReview != nil { retireCopy() }
+        let target = source.flatMap { switchTarget(shown, source: $0) }
+        let batch = UUID()
+        var pending: [(name: String, off: Bool)] = []
+        for action in actions {
+            guard let change = Self.change(action) else { continue }
+            let row = Self.row(of: action)
+            guard busy[row] == nil, !Self.isSigningIn(row, signIn) else { continue }
+            confirmedSwitches[row] = nil
+            guard let target, target.containsServer(change.name, off: !change.off, in: inventory) else {
+                rowErrors[row] = "Refresh to check this server before changing it."
+                continue
+            }
+            switches[row] = batch
+            busy[row] = Self.busyText(of: action)
+            rowErrors[row] = nil
+            pending.append(change)
+        }
+        guard !pending.isEmpty, let source, let target else { return }
+        batches[batch] = Task { [weak self, pending] in
+            defer {
+                if let self {
+                    for row in self.switches.keys where self.switches[row] == batch {
+                        self.switches[row] = nil
+                        self.busy[row] = nil
+                    }
+                    self.batches[batch] = nil
+                }
+            }
+            let host = source.mac.record.isLocal ? nil : source.mac.welcome
+            for (name, off) in pending {
+                let row = "server:\(name)"
+                guard let self, self.switches[row] == batch,
+                      self.switchTarget(shown, source: source) == target,
+                      let before = self.inventory, target.containsServer(name, off: !off, in: before) else { return }
+                self.sent += 1
+                let number = self.sent
+                do {
+                    let updated = try await source.mac.connection.switchAgentServer(
+                        target, name: name, off: off, generation: source.generation, expectedHostID: host)
+                    guard self.switches[row] == batch, number >= self.taken,
+                          self.switchTarget(shown, source: source) == target,
+                          let choices = self.choices, let agent = choices.agent(target.agent) else { return }
+                    self.take(updated, number: number, switching: true)
+                    let state = off ? "off" : "on"
+                    let message = "\(name) is \(state) for \(agent.name) on \(choices.hostName) from the next prompt, across all accounts and folders."
+                    self.confirmedSwitches[row] = message
+                    self.announceSwitch(message)
+                } catch {
+                    guard self.switches[row] == batch, self.live(source) else { return }
+                    self.rowErrors[row] = "Couldn’t confirm this change. Refresh to check the server."
+                    return
+                }
+            }
+        }
     }
 
     private func copyIndex(_ name: String, for keys: AgentInventoryKeys) -> Int? {
@@ -329,6 +506,115 @@ final class AgentLoadsState: ObservableObject {
         guard matches.count == 1, let index = matches.first,
               inventory.servers[index].name.utf8.elementsEqual(name.utf8) else { return nil }
         return index
+    }
+
+    // MARK: Checked hub copies
+
+    private var checkedHost: Bool {
+        guard let id = keys?.hostID else { return false }
+        return app?.hosts[id]?.work.supportsCheckedServerCopy == true
+    }
+
+    /// A checked home row must never fall back to the old name-only command.
+    func needsCheckedCopy(_ name: String, shown: Keys) -> Bool {
+        shown.inventory.workspaceID.isEmpty && checkedRows.contains(name) && (reviewedHost || checkedHost)
+    }
+
+    private func copyRequest(_ name: String, shown: Keys, visit: UUID) -> BNCheckAgentServerCopy? {
+        guard visit == copyVisit, !reading, readError.isEmpty, let source, let scope = source.copySource,
+              let app, AgentsFeed.read(app).hostID == shown.hostID,
+              let target = switchTarget(shown, source: source), let inventory,
+              target.containsServer(name, off: false, in: inventory),
+              let at = copyIndex(name, for: target), let owner = app.hosts[shown.hostID]?.work.organizations.first,
+              scope == AgentServerCopySource(shown, in: app)
+        else { return nil }
+        return CheckedServerCopy.request(target, server: inventory.servers[at], organization: owner)
+    }
+
+    func canReviewCopy(_ name: String, shown: Keys, visit: UUID) -> Bool {
+        visit == copyVisit && shown == keys && source?.copySource != nil && checkedHost && reviewableRows.contains(name)
+            && !reading && readError.isEmpty && copyTask == nil && copyReview == nil && busy.isEmpty && signIn == nil
+    }
+
+    func reviewCopy(_ name: String, shown: Keys, visit: UUID) {
+        guard canReviewCopy(name, shown: shown, visit: visit) else { return }
+        submitCopy(name, shown: shown, visit: visit, review: nil)
+    }
+
+    func cancelCopy(_ review: AgentServerCopyReview) {
+        guard copyReview?.id == review.id else { return }
+        retireCopy()
+    }
+
+    func confirmCopy(_ review: AgentServerCopyReview) {
+        guard let current = copyReview, current.id == review.id, let keys else { return }
+        submitCopy(current.checked.request.name, shown: keys, visit: current.id, review: current.checked)
+    }
+
+    private func submitCopy(_ name: String, shown: Keys, visit: UUID, review: CheckedServerCopy.Review?) {
+        guard let app, copyVisible(app), let source, let scope = source.copySource,
+              let request = copyRequest(name, shown: shown, visit: visit), review == nil || review?.request == request
+        else {
+            retireCopy()
+            return
+        }
+        let row = "server:\(name)"
+        copyReview = nil
+        rowErrors[row] = nil
+        busy[row] = review == nil ? "Checking the server…" : "Adding to the hub…"
+        copyFlight = (row, review != nil)
+        copyTask = Task { [weak self] in
+            guard let self, self.copyVisit == visit else { return }
+            @MainActor func current() -> Bool {
+                self.copyVisible(app) && self.copyRequest(name, shown: shown, visit: visit) == request
+            }
+            guard current() else { self.retireCopy(); return }
+            let mac = source.mac
+            do {
+                if let review {
+                    _ = try await mac.connection.confirmServerCopy(review, generation: source.generation, expectedHostID: mac.welcome)
+                    guard self.copyVisit == visit else { return }
+                    guard current() else { self.retireCopy(); return }
+                    self.copyFlight = nil
+                    self.busy[row] = nil
+                    self.reviewableRows.removeAll()
+                    self.retireCopy()
+                    let message = "Added \(review.hubName) to the hub on \(scope.machine). Refresh to check the list and sign in on Mac."
+                    self.copyReceipt = (row, message)
+                    self.announceSwitch(message)
+                } else {
+                    let checked = try await mac.connection.reviewServerCopy(request, generation: source.generation, expectedHostID: mac.welcome)
+                    guard self.copyVisit == visit else { return }
+                    guard current() else { self.retireCopy(); return }
+                    self.copyFlight = nil
+                    self.copyTask = nil
+                    self.busy[row] = nil
+                    self.copyReview = AgentServerCopyReview(id: visit, source: scope, checked: checked)
+                }
+            } catch {
+                guard self.copyVisit == visit else { return }
+                self.retireCopy()
+                if review == nil {
+                    self.rowErrors[row] = "Couldn’t verify this server. Refresh to check its status and eligibility."
+                }
+            }
+        }
+    }
+
+    func retireCopy() {
+        copyVisit = UUID()
+        copyTask?.cancel()
+        copyTask = nil
+        copyReview = nil
+        copyReceipt = nil
+        if let flight = copyFlight {
+            copyFlight = nil
+            busy[flight.row] = nil
+            if flight.confirming {
+                reviewableRows.removeAll()
+                rowErrors[flight.row] = "Bastion couldn’t confirm the copy. Check the hub and refresh before trying again."
+            }
+        }
     }
 
     /// The row of an action: "server:<name>" or "plugin:<id>".
@@ -361,14 +647,18 @@ final class AgentLoadsState: ObservableObject {
     /// Several actions, one after the other ("Turn off the <n> that need sign-in or failed", "Turn off all
     /// synced plugins"). Each reply is taken as it comes; the rest stops when the keys change.
     func perform(_ actions: [BNAgentInventoryAction.OneOf_Action], shown: Keys) {
-        guard shown == keys, let connection = app?.chat.connection(shown.hostID) else { return }
+        if actions.contains(where: { Self.change($0) != nil }) {
+            switchServers(actions, shown: shown, revision: switchRevision)
+            return
+        }
+        guard shown == keys, copyTask == nil, let connection = app?.chat.connection(shown.hostID) else { return }
         let batch = UUID()
         var pending: [BNAgentInventoryAction.OneOf_Action] = []
         for action in actions {
             let row = Self.row(of: action)
             guard busy[row] == nil, !Self.isSigningIn(row, signIn) else { continue }
             if case .giveToEveryAgent(let name) = action {
-                guard self.shown, choices?.connected == true else { continue }
+                guard self.shown, choices?.connected == true, !needsCheckedCopy(name, shown: shown) else { continue }
                 guard copyIndex(name, for: shown.inventory) != nil else {
                     rowErrors[row] = "Bastion could not identify this server. Refresh to check."
                     continue
@@ -380,13 +670,14 @@ final class AgentLoadsState: ObservableObject {
             pending.append(action)
         }
         guard !pending.isEmpty else { return }
+        if copyReview != nil { retireCopy() }
         Task { [weak self, pending] in
             for action in pending {
                 guard let self, self.keys == shown else { return }
                 let row = Self.row(of: action)
                 @MainActor func current() -> Bool {
-                    guard case .giveToEveryAgent = action else { return true }
-                    guard self.copies[row] == batch else { return false }
+                    guard case .giveToEveryAgent(let name) = action else { return true }
+                    guard self.copies[row] == batch, !self.needsCheckedCopy(name, shown: shown) else { return false }
                     return self.app?.chat.connection(shown.hostID) === connection
                 }
                 defer {
@@ -457,6 +748,8 @@ final class AgentLoadsState: ObservableObject {
     /// catcher could not listen, the section asks for the address of the page that did not load.
     func beginSignIn(server: String, urlHost: String, shown: Keys) {
         guard shown == keys, signIn == nil, busy["server:\(server)"] == nil, let connection = app?.chat.connection(shown.hostID) else { return }
+        guard copyTask == nil else { return }
+        if copyReview != nil { retireCopy() }
         signIns += 1
         let number = signIns
         signIn = SignIn(keys: shown, server: server, number: number)
@@ -601,6 +894,7 @@ final class AgentLoadsState: ObservableObject {
 
     /// The Settings window closes: a sign-in stops and the pasted address goes (card A948b's rule for typed secrets).
     func windowWillClose() {
+        endSwitches()
         endCopies()
         stopSignIn()
     }

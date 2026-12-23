@@ -27,8 +27,20 @@ fn malformed() -> EngineError {
     failed(ErrorCode::ToolFailed, "Git returned incomplete or invalid branch history.")
 }
 
+pub(super) fn check_target(ask: &pb::ReadBranchCommits) -> Result<(), EngineError> {
+    if !is_valid_id(&ask.workspace_id)
+        || !is_valid_id(&ask.project_id)
+        || ask.workspace_created_ms == 0
+        || check_branch_name(&ask.branch).is_err()
+        || check_branch_name(&ask.base_branch).is_err()
+    {
+        return Err(EngineError::invalid("Choose a workspace and its current branch."));
+    }
+    Ok(())
+}
+
 impl Engine {
-    async fn history_workspace(&self, ask: &pb::ReadBranchCommits) -> Result<Ready, EngineError> {
+    pub(super) async fn history_workspace(&self, ask: &pb::ReadBranchCommits) -> Result<Ready, EngineError> {
         let ask = ask.clone();
         self.store_blocking(move |engine| {
             let ready = engine.ready_git(&ask.workspace_id).map_err(|_| changed())?;
@@ -52,22 +64,19 @@ impl Engine {
         .await
     }
 
-    pub(crate) async fn read_branch_commits(&self, ask: pb::ReadBranchCommits) -> Result<pb::BranchCommits, EngineError> {
-        if !is_valid_id(&ask.workspace_id)
-            || !is_valid_id(&ask.project_id)
-            || ask.workspace_created_ms == 0
-            || check_branch_name(&ask.branch).is_err()
-            || check_branch_name(&ask.base_branch).is_err()
-        {
-            return Err(EngineError::invalid("Choose a workspace and its current branch."));
-        }
-        let ready = self.history_workspace(&ask).await?;
+    pub(super) async fn branch_source(&self, ready: &Ready) -> Result<Source, EngineError> {
         check_folder_access(&ready.folder, &self.inner.options.home).await?;
         check_folder_access(Path::new(&ready.project.main_path), &self.inner.options.home).await?;
         regular(&ready.folder.join(".git")).await?;
         self.look_before_git(&ready.folder, &ready.project).await?;
+        Source::read(self.tools().map_err(|_| unreadable())?, ready).await
+    }
+
+    pub(crate) async fn read_branch_commits(&self, ask: pb::ReadBranchCommits) -> Result<pb::BranchCommits, EngineError> {
+        check_target(&ask)?;
+        let ready = self.history_workspace(&ask).await?;
+        let before = self.branch_source(&ready).await?;
         let tools = self.tools().map_err(|_| unreadable())?;
-        let before = Source::read(tools, &ready).await?;
         let main = Path::new(&ready.project.main_path);
         let common = local(tools, main, &["merge-base", &before.head, &before.base]).await?;
         let empty = oid(line(&common)?)? == before.head;
@@ -118,14 +127,18 @@ impl Engine {
     }
 }
 
-async fn local(tools: &Tools, cwd: &Path, args: &[&str]) -> Result<Vec<u8>, EngineError> {
-    let env = [
+pub(super) fn local_env() -> [(String, String); 5] {
+    [
         ("GIT_CONFIG_GLOBAL".into(), "/dev/null".into()),
         ("GIT_CONFIG_NOSYSTEM".into(), "1".into()),
         ("GIT_NO_LAZY_FETCH".into(), "1".into()),
         ("GIT_ALLOW_PROTOCOL".into(), String::new()),
         ("GIT_GRAFT_FILE".into(), "/dev/null".into()),
-    ];
+    ]
+}
+
+async fn local(tools: &Tools, cwd: &Path, args: &[&str]) -> Result<Vec<u8>, EngineError> {
+    let env = local_env();
     let mut command = vec!["--no-optional-locks", "-c", "core.fsmonitor=", "-c", "core.hooksPath=/dev/null"];
     command.extend_from_slice(args);
     let (ran, bytes) = run_to_vec(&tools.git, &command, cwd, &env, TOOL_TIMEOUT).await.map_err(|error| {
@@ -141,6 +154,32 @@ async fn local(tools: &Tools, cwd: &Path, args: &[&str]) -> Result<Vec<u8>, Engi
     Ok(bytes)
 }
 
+/// Tracking refs can survive an origin change. The worktree can also have
+/// its own Git configuration, so verify both views before a reviewed Run.
+pub(super) async fn check_run_origin(tools: &Tools, ready: &Ready) -> Result<(), EngineError> {
+    let expected = &ready.project.origin_url;
+    for cwd in [Path::new(&ready.project.main_path), &ready.folder] {
+        if expected.is_empty() {
+            let names = local(tools, cwd, &["remote"]).await?;
+            if !names.is_empty()
+                && line(&names)?
+                    .split('\n')
+                    .any(|name| name.is_empty() || name == "origin" || name.chars().any(line_control))
+            {
+                return Err(changed());
+            }
+        } else {
+            let output = local(tools, cwd, &["remote", "get-url", "--all", "origin"]).await?;
+            let url = line(&output)?;
+            // A second URL or an embedded newline makes the target ambiguous.
+            if url.trim() != url || url.chars().any(line_control) || git::strip_credentials(url) != *expected {
+                return Err(changed());
+            }
+        }
+    }
+    Ok(())
+}
+
 async fn regular(path: &Path) -> Result<(), EngineError> {
     let meta = fs::symlink_metadata(path).await.map_err(|_| changed())?;
     if !meta.is_file() || meta.len() > TOOL_WHOLE_OUTPUT_MAX_BYTES as u64 {
@@ -149,7 +188,7 @@ async fn regular(path: &Path) -> Result<(), EngineError> {
     Ok(())
 }
 
-async fn directory(path: &Path) -> Result<(u64, u64), EngineError> {
+pub(super) async fn directory(path: &Path) -> Result<(u64, u64), EngineError> {
     let meta = fs::symlink_metadata(path).await.map_err(|_| changed())?;
     if !meta.is_dir() {
         return Err(changed());
@@ -162,7 +201,7 @@ fn line(bytes: &[u8]) -> Result<&str, EngineError> {
     text.strip_suffix('\n').ok_or_else(malformed)
 }
 
-fn oid(text: &str) -> Result<&str, EngineError> {
+pub(super) fn oid(text: &str) -> Result<&str, EngineError> {
     if !matches!(text.len(), 40 | 64) || !text.bytes().all(|b| b.is_ascii_hexdigit() && !b.is_ascii_uppercase()) {
         return Err(malformed());
     }
@@ -170,7 +209,7 @@ fn oid(text: &str) -> Result<&str, EngineError> {
 }
 
 #[derive(PartialEq)]
-struct Source {
+pub(super) struct Source {
     folder: (u64, u64),
     common: (u64, u64),
     admin: (u64, u64),
@@ -179,6 +218,10 @@ struct Source {
 }
 
 impl Source {
+    pub(super) fn matches(&self, check: &pb::CheckWorkspaceCommand) -> bool {
+        self.head == check.head && self.base == check.base
+    }
+
     async fn read(tools: &Tools, ready: &Ready) -> Result<Self, EngineError> {
         let main = Path::new(&ready.project.main_path);
         let worktree = &ready.folder;
@@ -251,15 +294,15 @@ impl Source {
     }
 }
 
+pub(super) fn line_control(c: char) -> bool {
+    c.is_control() || matches!(c, '\u{061c}' | '\u{200e}' | '\u{200f}' | '\u{2028}'..='\u{202e}' | '\u{2066}'..='\u{2069}')
+}
+
 fn subject(bytes: &[u8]) -> (String, bool) {
     let Ok(raw) = std::str::from_utf8(bytes) else {
         return (String::new(), true);
     };
-    if raw.is_empty()
-        || raw.chars().any(|c| {
-            c.is_control() || matches!(c, '\u{061c}' | '\u{200e}' | '\u{200f}' | '\u{2028}'..='\u{202e}' | '\u{2066}'..='\u{2069}')
-        })
-    {
+    if raw.is_empty() || raw.chars().any(line_control) {
         return (String::new(), true);
     }
     let mut value = crate::logs::redact::hide(raw);

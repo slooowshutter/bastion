@@ -16,6 +16,13 @@ extension SwiftTermSurface {
         setCursor(settings.cursor, blinks: settings.blinks)
         copiesOnSelect = settings.copiesOnSelect
     }
+
+    /// Both web layouts put the terminal on the dock frame. Notion uses
+    /// the secondary text color for its caret, independent of the theme.
+    fileprivate func useDockColors(_ tokens: StyleTokens) {
+        let cursor = AppearanceSettings.current.layout == .notion ? tokens.soft : tokens.accent
+        setColors(background: tokens.frame.color(), text: tokens.text.color(), cursor: cursor.color())
+    }
 }
 
 /// The view of a terminal's tab: its `SwiftTermSurface` in the web's look,
@@ -48,6 +55,7 @@ final class DockTerminalView: NSView {
         follow(settings)
         applyColors()
         NotificationCenter.default.addObserver(self, selector: #selector(styleChanged(_:)), name: StyleModel.didChange, object: style)
+        NotificationCenter.default.addObserver(self, selector: #selector(styleChanged(_:)), name: AppearanceSettings.layoutDidChange, object: nil)
     }
 
     @available(*, unavailable)
@@ -69,11 +77,8 @@ final class DockTerminalView: NSView {
         surface.useTheWebsLook(settings)
     }
 
-    /// The theme's `frame` behind the text, `text` for the text that has no
-    /// color of its own, and `accent` for the cursor.
     private func applyColors() {
-        let tokens = style.tokens
-        surface.setColors(background: tokens.frame.color(), text: tokens.text.color(), cursor: tokens.accent.color())
+        surface.useDockColors(style.tokens)
         needsDisplay = true
     }
 
@@ -135,6 +140,7 @@ final class DockSurfaceView: NSView {
         self.style = style
         super.init(frame: .zero)
         NotificationCenter.default.addObserver(self, selector: #selector(styleChanged(_:)), name: StyleModel.didChange, object: style)
+        NotificationCenter.default.addObserver(self, selector: #selector(styleChanged(_:)), name: AppearanceSettings.layoutDidChange, object: nil)
         follow(settings)
     }
 
@@ -174,11 +180,8 @@ final class DockSurfaceView: NSView {
         applyColors()
     }
 
-    /// The colors of the theme, as the terminals of the fixture take them
-    /// (`DockTerminalView`).
     private func applyColors() {
-        let tokens = style.tokens
-        surface?.setColors(background: tokens.frame.color(), text: tokens.text.color(), cursor: tokens.accent.color())
+        surface?.useDockColors(style.tokens)
         needsDisplay = true
     }
 

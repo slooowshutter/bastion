@@ -77,7 +77,7 @@ extension NeedsYouWorkSource {
             run: { [weak app] hostID, command in
                 switch command {
                 case .answerCurrentTest(let check): return await NeedsYouCurrentTest.send(check, to: hostID, in: app)
-                case .answerTestItem: return NeedsYouWork.changed
+                case .answerTestItem, .answerChiefItem, .answerCurrentChiefItem: return NeedsYouWork.changed
                 default: return await NeedsYouWorkSource.run(command, on: app?.work.connection(hostID))
                 }
             },
@@ -238,6 +238,7 @@ final class NeedsYouWork: ObservableObject {
         let at: Date
         let tag: Int
         var localTest: NeedsYouTestReceipt?
+        var checkingChief = false
     }
 
     /// The words of a click that sends nothing: those of the A959 blocker.
@@ -260,7 +261,9 @@ final class NeedsYouWork: ObservableObject {
     /// What was answered from here, the newest first.
     @Published private(set) var done: [NeedsYouDone] = []
     // A disconnect or a new clock can invalidate receipts without changing any progress.
-    @Published private var receiptSources: [NeedsYouTestReceipt.Source] = []
+    @Published private(set) var receiptSources: [NeedsYouTestReceipt.Source] = []
+    lazy var reopen = NeedsYouReopen(model: model, work: self)
+    lazy var chiefHistory = NeedsYouChiefHistory(model: model, work: self)
     /// Why a test's link did not open or its dev server did not start, by key.
     @Published private(set) var linkError: [String: String] = [:]
     /// The tests whose dev server is being started, by key.
@@ -272,7 +275,7 @@ final class NeedsYouWork: ObservableObject {
     /// Card A3003. Chief's items answered from here and taken by the host: they stay out of the list, also while the
     /// host still lists them (its event may come after its answer), until it does not list them any more. An item is
     /// answered once (CONTRACTS-30.md 7 rule 1), so it never comes back.
-    private var answeredChief: Set<String> = []
+    private var answeredChief: [String: NeedsYouChiefCard] = [:]
     /// A test answered and taken by the host, with its workspace and the `updated_ms` of that workspace's progress
     /// then: it stays out of the list until a newer progress of that workspace says what became of it (the host may
     /// answer `done` before its new progress comes, CONTRACTS-17.md 6.2 `PROGRESS_EVERY`).
@@ -310,7 +313,11 @@ final class NeedsYouWork: ObservableObject {
     var chief: [NeedsYouChief] {
         var items = state.chief
         for sent in sending.values.sorted(by: { $0.place < $1.place }) {
-            guard case .chief(let item) = sent.entry, !items.contains(where: { $0.id == item.id }) else { continue }
+            guard case .chief(let item) = sent.entry else { continue }
+            if let index = items.firstIndex(where: { $0.id == item.id }) {
+                if item.current != nil { items[index] = item }
+                continue
+            }
             items.insert(item, at: min(sent.place, items.count))
         }
         return items
@@ -375,6 +382,10 @@ final class NeedsYouWork: ObservableObject {
     /// Reads the hosts: true when what the page shows changed.
     @discardableResult
     private func read(hosts: [WorkHost]? = nil) -> Bool {
+        defer {
+            reopen.refresh()
+            chiefHistory.refresh()
+        }
         var ports: [String: PortsState] = [:]
         if let app = source.testApp?(), model?.registeredApp() === app {
             for (id, host) in app.hosts where !host.ports.byWorkspace.isEmpty {
@@ -394,8 +405,17 @@ final class NeedsYouWork: ObservableObject {
             return next.progress[mark.workspace]?.updatedMs == mark.updatedMs
         }
         next.tests.removeAll { answered[$0.id] != nil }
-        answeredChief = answeredChief.filter { key in next.chief.contains { $0.id == key } }
-        next.chief.removeAll { answeredChief.contains($0.id) }
+        if let app = source.testApp?(), model?.registeredApp() === app {
+            for index in next.chief.indices {
+                let chief = next.chief[index]
+                next.chief[index].current = NeedsYouCurrentChief(chief, in: app)
+            }
+        }
+        answeredChief = answeredChief.filter { key, card in next.chief.contains { $0.id == key && $0.card == card } }
+        next.chief.removeAll { answeredChief[$0.id] != nil }
+        for old in state.chief where source.testApp != nil && notes[old.id] != nil && !next.chief.contains(old) {
+            notes[old.id] = nil
+        }
         let now = model.map { UInt64(max(0, $0.clock().timeIntervalSince1970 * 1000)) } ?? 0
         let open = Set(next.tests.map(\.id))
         firstSeen = firstSeen.filter { open.contains($0.key) || sending[$0.key] != nil }
@@ -509,7 +529,7 @@ final class NeedsYouWork: ObservableObject {
     /// its answer needs, and only if the host, read again now, lists that very item, open, with the same words. True:
     /// it was sent.
     @discardableResult
-    func answer(_ drawn: NeedsYouChief, choiceID: String, note: String = "") -> Bool {
+    func answer(_ drawn: NeedsYouChief, choiceID: String, note: String = "", homeToken: UUID? = nil) -> Bool {
         let key = drawn.id
         guard let model, sending[key] == nil else { return false }
         guard model.needsYouArmed(key, card: .chief(drawn.card)) else {
@@ -522,16 +542,32 @@ final class NeedsYouWork: ObservableObject {
             return false
         }
         read()
-        guard let live = state.chief.first(where: { $0.id == key }), live.card == drawn.card else {
+        guard let live = state.chief.first(where: { $0.id == key }), live == drawn else {
             refuse(key, Self.changed)
             model.objectWillChange.send()
             return false
         }
+        let how = NeedsYouChiefWords.how(live.item, choiceID: choiceID, note: words)
+        if source.testApp != nil {
+            let pending = sending.values.contains { sent in
+                if case .chief = sent.entry { return true }
+                return false
+            }
+            guard !pending,
+                  let call = NeedsYouChiefSubmission(live, choice: choiceID, note: note, homeToken: homeToken, in: model),
+                  call.current(in: model, work: self) else {
+                refuse(key, Self.changed)
+                return false
+            }
+            send(.chief(live), how: how, to: live.hostID, call.command, chiefCall: call)
+            return true
+        }
+        guard homeToken == nil, model.page == .needsYou else { return false }
         var command = BNAnswerChiefItem()
         command.itemID = live.item.itemID
         command.choiceID = choiceID
         command.note = words
-        send(.chief(live), how: NeedsYouChiefWords.how(live.item, choiceID: choiceID, note: words), to: live.hostID, .answerChiefItem(command))
+        send(.chief(live), how: how, to: live.hostID, .answerChiefItem(command))
         return true
     }
 
@@ -571,7 +607,8 @@ final class NeedsYouWork: ObservableObject {
     }
 
     /// The line goes to the host: pinned in front with "Sending…" until the host answers.
-    private func send(_ entry: NeedsYouEntry, how: String, to hostID: String, _ command: BNCommand.OneOf_Body) {
+    private func send(_ entry: NeedsYouEntry, how: String, to hostID: String, _ command: BNCommand.OneOf_Body,
+                      chiefCall: NeedsYouChiefSubmission? = nil) {
         guard let model else { return }
         tag += 1
         let mine = tag
@@ -580,20 +617,53 @@ final class NeedsYouWork: ObservableObject {
         if case .test(let test) = entry, let current = test.current, case .answerCurrentTest(let check) = command {
             send.localTest = NeedsYouTestReceipt(current, answer: check.answer.answer)
         }
+        // Reserve the click immediately. Changing the status above the buttons before
+        // the final visibility check would move them and restart the safety delay.
+        send.checkingChief = chiefCall != nil
         sending[key] = send
-        failed[key] = nil
-        model.needsYou.refusal = nil
+        if !send.checkingChief {
+            failed[key] = nil
+            model.needsYou.refusal = nil
+        }
         model.needsYou.pendingWork = nil
         if model.needsYou.picked == key, let position = model.needsYou.workPosition, position.id == key,
            let placement = answerPlacement(in: model) {
             model.needsYou.pendingWork = (position, mine, placement, hostID, model.registeredApp()?.dashboardGeneration(hostID))
         }
-        model.needsYou.picked = key
+        if chiefCall == nil || model.page != .overview || model.needsYou.projectID == nil {
+            model.needsYou.picked = key
+        }
         model.objectWillChange.send()
         let source = source
         let receipt = model.announcements.receipt(for: entry, in: model)
         let page = model.page
         Task { [weak self, weak model] in
+            if let call = chiefCall {
+                do {
+                    guard let self, let model, self.sending[key]?.tag == mine,
+                          call.current(in: model, work: self) else {
+                        self?.finish(key, tag: mine, error: Self.changed, receipt: nil)
+                        return
+                    }
+                    self.failed[key] = nil
+                    if model.needsYou.refusal?.key == key { model.needsYou.refusal = nil }
+                    self.sending[key]?.checkingChief = false
+                }
+                let result = await call.send()
+                guard let self, let model, self.sending[key]?.tag == mine else { return }
+                let error = call.current(in: model, work: self, afterReply: true)
+                    ? result : NeedsYouChiefSubmission.unconfirmed
+                let visible = call.visible(in: model, work: self)
+                if visible, let window = model.owner?.dashboard?.presentationWindow, model.announcements.receiptWindow(window) {
+                    if let error {
+                        model.announcements.showReceipt(model, error)
+                    } else if page == .overview {
+                        model.announcements.showReceipt(model, "Answer sent to Chief")
+                    }
+                }
+                self.finish(key, tag: mine, error: error, receipt: visible ? receipt : nil)
+                return
+            }
             if case .test(let test) = entry, let target = test.current {
                 guard let model, model.page == page, let app = source.testApp?(), app === model.registeredApp(),
                       NeedsYouCurrentTest(hostID, test.workspaceID, test.item.id, in: app) == target else {
@@ -628,7 +698,12 @@ final class NeedsYouWork: ObservableObject {
                     return
                 }
             }
-            failed[key] = error
+            if case .chief(let chief) = sent.entry, chief.current != nil {
+                // A lost reply does not prove the answer was never sent.
+                refuse(key, error)
+            } else {
+                failed[key] = error
+            }
             model.restartNeedsYouDelays()
         } else {
             sending[key] = nil
@@ -638,7 +713,7 @@ final class NeedsYouWork: ObservableObject {
                 let workspace = NeedsYouStageRow.key(test.hostID, test.workspaceID)
                 answered[key] = (workspace, state.progress[workspace]?.updatedMs ?? 0, test.current)
             }
-            if case .chief = sent.entry { answeredChief.insert(key) }
+            if case .chief(let chief) = sent.entry { answeredChief[key] = chief.card }
             // One line for each answer: an item answered twice today ("Does not work", then "Works") has two.
             done.insert(NeedsYouDone(id: "\(key)#\(sent.tag)", title: sent.entry.title, how: sent.how, at: sent.at,
                                      localTest: sent.localTest), at: 0)
@@ -649,12 +724,19 @@ final class NeedsYouWork: ObservableObject {
         model.objectWillChange.send()
     }
 
-    private func answerPlacement(in model: DashboardModel) -> UUID? {
+    // Drawing a disclosure must not hit-test the hosting view while SwiftUI is laying it out.
+    // The page's cover watcher supplies the passive state. Actions also check the live hit targets.
+    func visibleDashboard(in model: DashboardModel) -> DashboardController? {
         guard model.page == .needsYou, !model.needsYou.windowHidden, !model.needsYou.cover.covered,
               let owner = model.owner, !owner.root.hasSheet, !owner.palette.isOpen, !owner.chief.isOn,
               let dashboard = owner.dashboard, dashboard.isInHome || dashboard.isInFront, dashboard.allowsPresentationAction,
               let window = dashboard.presentationWindow, window.attachedSheet == nil,
-              !dashboard.view.isHiddenOrHasHiddenAncestor, !PageCover.isCovered(dashboard.view) else { return nil }
+              !dashboard.view.isHiddenOrHasHiddenAncestor else { return nil }
+        return dashboard
+    }
+
+    func answerPlacement(in model: DashboardModel) -> UUID? {
+        guard let dashboard = visibleDashboard(in: model), !PageCover.isCovered(dashboard.view) else { return nil }
         return dashboard.placement
     }
 

@@ -86,18 +86,26 @@ struct PhoneHomeOrganizations: Equatable, Sendable {
                     firstClaude: verified ? Self.firstClaude(org, in: work) : nil))
             }
             let known = Dictionary(grouping: work.projects, by: \.projectID)
-            let spaces = Dictionary(grouping: byHost[host.id] ?? [], by: \.projectID)
-            for project in work.projects where !project.chief && !project.projectID.isEmpty && known[project.projectID]?.count == 1 {
+            let workspaces = Dictionary(grouping: work.workspaces, by: \.workspaceID)
+            let listed = (byHost[host.id] ?? []).filter { row in
+                !row.workspace.id.isEmpty && workspaces[row.workspace.id]?.count == 1
+                    && workspaces[row.workspace.id]?.first?.projectID == row.projectID
+            }
+            let spaces = Dictionary(grouping: listed, by: \.projectID)
+            for project in work.projects where !project.chief && project.projectID != work.chief.home?.projectID
+                && !project.projectID.isEmpty && known[project.projectID]?.count == 1 {
                 let index = positions[project.organizationID]
                 let folder = project.kind == .folder
-                let repository = online && project.kind == .git ? GitHubOrigin.repository(project.originURL) : nil
+                let git = project.kind == .git
+                let repository = online && git ? GitHubOrigin.repository(project.originURL) : nil
                 projects[host.id, default: [:]][project.projectID] = Project(
                     owner: index.map { choices[$0].id }, created: project.createdMs,
-                    label: repository ?? (folder ? "Folder" : "Repository"), machine: machine, online: online,
-                    verifiedName: verified && BastionID.isValid(project.projectID) && (folder || project.kind == .git)
+                    label: repository ?? (folder ? "Folder" : git ? "Repository" : "Project"), machine: machine, online: online,
+                    verifiedName: verified && BastionID.isValid(project.projectID) && (folder || git)
                         ? OrganizationAccounts.display(project.name) : nil)
                 if let index {
-                    if folder { choices[index].folders += 1 } else { choices[index].repositories += 1 }
+                    if folder { choices[index].folders += 1 }
+                    if git { choices[index].repositories += 1 }
                     choices[index].workspaces += Set((spaces[project.projectID] ?? []).map(\.workspace.id)).count
                 }
             }
@@ -176,12 +184,18 @@ struct PhoneHomeOrganizationPicker: View {
     private func item(_ choice: PhoneHomeOrganizations.Choice?, id: String) -> some View {
         let selected = selection == choice?.id
         let name = choice?.name ?? "All projects"
+        let summary = choice.map { $0.online ? $0.summary : "Last known · " + $0.summary } ?? ""
         return Button {
             selection = choice?.id
         } label: {
             VStack(alignment: .leading) {
                 Text(verbatim: name).font(.subheadline.weight(.medium))
-                if let choice { Text(verbatim: choice.machine).font(.caption).foregroundStyle(.secondary) }
+                if let choice {
+                    Text(verbatim: choice.machine).font(.caption).foregroundStyle(.secondary)
+                    if !searchingProjects {
+                        Text(verbatim: summary).font(.caption).foregroundStyle(.secondary)
+                    }
+                }
             }
             .padding(.horizontal, PhoneTheme.Home.gap)
             .frame(minHeight: PhoneTheme.Metric.tap)
@@ -190,6 +204,7 @@ struct PhoneHomeOrganizationPicker: View {
         }
         .buttonStyle(.plain)
         .accessibilityLabel(Text(verbatim: choice.map { name + ", " + $0.machine } ?? name))
+        .accessibilityValue(Text(verbatim: summary))
         .accessibilityAddTraits(selected ? .isSelected : [])
         .accessibilityIdentifier("projects." + id)
     }

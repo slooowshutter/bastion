@@ -104,6 +104,7 @@ final class DashboardMemory {
         guard let next else { return }
         visit = next
         let reading = DashboardMemoryReading()
+        reading.machineName = macs.first { $0.id.utf8.elementsEqual(next.machine.record.id.utf8) }?.name
         self.reading = reading
         reading.book.show { [weak self, weak reading] in
             guard let self, let reading, self.reading === reading, let visit = self.visit,
@@ -129,7 +130,11 @@ final class DashboardMemoryReading {
 
     let book = OwnerMemoryBook()
     var guessed = false
-    var query = ""
+    var machineName: String?
+    var query = "" {
+        didSet { search = OwnerMemoryBook.Search(query) }
+    }
+    private(set) var search = OwnerMemoryBook.Search("")
     var folded = Set<BNOwnerMemoryKind>()
     var cursor: Row?
     var sheet = false
@@ -137,9 +142,19 @@ final class DashboardMemoryReading {
     private var submitted = false
 
     var groups: [(kind: BNOwnerMemoryKind, entries: [BNOwnerMemory])] {
-        let key = query.trimmingCharacters(in: .whitespacesAndNewlines)
-        let source = !key.isEmpty && "You said it".localizedStandardContains(key)
-        return book.groups(matching: source ? "" : key)
+        search.groups(in: book.entries)
+    }
+
+    func enterList() -> Bool {
+        let visible = groups
+        if let first = visible.first(where: { !collapsed($0.kind) })?.entries.first {
+            cursor = .note(first.memoryID)
+        } else if let first = visible.first {
+            cursor = .group(first.kind)
+        } else {
+            return false
+        }
+        return true
     }
 
     var selected: BNOwnerMemory? {
@@ -151,10 +166,11 @@ final class DashboardMemoryReading {
     }
 
     func collapsed(_ kind: BNOwnerMemoryKind) -> Bool {
-        query.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty && folded.contains(kind)
+        !search.active && folded.contains(kind)
     }
 
     func close() {
+        machineName = nil
         draft = nil
         submitted = false
         query = ""
@@ -231,7 +247,7 @@ final class DashboardMemoryReading {
         guard draft == nil, !book.busy, !guessed else { return }
         switch row {
         case .group(let kind):
-            guard query.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return }
+            guard !search.active else { return }
             if !folded.insert(kind).inserted { folded.remove(kind) }
         case .note(let id):
             guard groups.contains(where: { !collapsed($0.kind) && $0.entries.contains { $0.memoryID == id } }) else { return }

@@ -1,5 +1,18 @@
 import Foundation
 
+extension BNVaultKey {
+    /// Only long values are distinctive enough to reject as part of a longer public name.
+    public static func isExposed(_ value: String, in names: [String]) -> Bool {
+        guard !value.isEmpty else { return false }
+        let credential = value.lowercased()
+        let embedded = value.unicodeScalars.count >= Limits.vaultMaskMinChars
+        return names.contains { name in
+            let label = name.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+            return label == credential || (embedded && label.range(of: credential, options: .literal) != nil)
+        }
+    }
+}
+
 extension BNMcpHeaderKey {
     public static func validName(_ name: String) -> Bool {
         guard !name.isEmpty, name.utf8.count <= Limits.vaultNameMaxBytes,
@@ -27,6 +40,31 @@ extension BNMcpHeaderKey {
 }
 
 extension BNMcpHeaderTarget {
+    public func exposesCredential(_ value: String, in labels: [String]) -> Bool {
+        if labels.contains(value) || BNVaultKey.isExposed(value, in: labels) { return true }
+
+        func parts(_ text: String) -> (String, String)? {
+            let pair = text.unicodeScalars.split(separator: " ", maxSplits: 1, omittingEmptySubsequences: false)
+            guard pair.count == 2 else { return nil }
+            return (BNMcpHeaderKey.foldedName(String(pair[0])), String(pair[1].drop(while: { $0 == " " })))
+        }
+        guard let (scheme, key) = parts(value) else { return false }
+        // A custom header stays opaque unless its value uses a known scheme.
+        switch headerName.lowercased() {
+        case "authorization", "proxy-authorization":
+            guard !scheme.isEmpty, scheme.utf8.allSatisfy(\.isASCIIHeaderToken) else { return false }
+        default:
+            guard ["bearer", "basic", "token", "apikey", "api-key", "key"].contains(scheme) else { return false }
+        }
+        if BNVaultKey.isExposed(key, in: labels) { return true }
+        // The scheme and a short credential can be separated by more than one space.
+        let sameScheme = labels.compactMap { label -> String? in
+            guard let (prefix, rest) = parts(label), prefix == scheme else { return nil }
+            return rest
+        }
+        return BNVaultKey.isExposed(key, in: sameScheme)
+    }
+
     var eligible: Bool {
         guard unknownFields.data.isEmpty, BastionID.isValid(serverID), createdMs > 0, createdMs <= Int64.max,
               url.utf8.count <= Limits.mcpUrlMaxBytes, !url.contains(where: { $0.isWhitespace || $0.isNewline }),
@@ -59,7 +97,7 @@ extension BNMcpHeaderKeys {
         case .read: return false
         case .add(let add):
             return add.unknownFields.data.isEmpty && add.keyID.isEmpty && BNMcpHeaderKey.validName(add.name)
-                && BNMcpHeaderKey.validValue(add.value) && add.name != add.value
+                && BNMcpHeaderKey.validValue(add.value) && !target.exposesCredential(add.value, in: [add.name])
         case .replace(let value):
             return value.unknownFields.data.isEmpty && BNMcpHeaderKey.validID(value.keyID)
                 && value.name.isEmpty && BNMcpHeaderKey.validValue(value.value)
@@ -101,6 +139,6 @@ extension BNMcpHeaderKeys {
 
 private extension BNMcpHeaderList {
     func exposes(_ value: String) -> Bool {
-        revision == value || keys.contains { $0.keyID == value || $0.name == value }
+        revision == value || keys.contains { $0.keyID == value } || target.exposesCredential(value, in: keys.map(\.name))
     }
 }

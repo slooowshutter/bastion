@@ -18,10 +18,21 @@ import AppKit
     func leaveHome(_ sender: Any?)
 }
 
+/// The quiet design's own ask, apart from `HomeActions` so that what answers those three need not answer this one.
+@MainActor
+@objc protocol HomePageActions {
+    /// Home's other pages as a menu beside `sender`, the Sidebar's row "More".
+    func showHomePages(_ sender: Any?)
+}
+
 /// What the window tells its views about Home.
 enum HomeEvents {
     /// Posted by the window after Home turns on or off, with the `NSWindow` as its object and `userInfo[onKey]` a
     /// `Bool`. The Sidebar lights its Home row and draws the selected workspace lighter while it is on.
     static let didChange = Notification.Name("bastion.home.didChange")
     static let onKey = "on"
+    /// Posted by Home's page when the page in front changes, with the `NSWindow` as its object and `userInfo[pageKey]`
+    /// a `DashboardPageFocus`. The quiet design's Sidebar lights Home, Needs you or More by it.
+    static let pageDidChange = Notification.Name("bastion.home.pageDidChange")
+    static let pageKey = "page"
 }

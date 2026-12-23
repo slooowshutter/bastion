@@ -792,7 +792,7 @@ public enum ChatBlockViews {
         title.frame = NSRect(x: titleX, y: (height - title.fittingSize.height) / 2, width: titleWidth, height: title.fittingSize.height)
         toggle.addSubview(title)
 
-        if !open {
+        if !open && !reasoning.redacted {
             let preview = oneLineLabel(reasoning.preview, font: font, color: Theme.Color.mute, truncating: true)
             let previewX = title.frame.maxX + Theme.Chat.reasoningGap
             preview.frame = NSRect(x: previewX, y: (height - preview.fittingSize.height) / 2, width: max(0, width - previewX), height: preview.fittingSize.height)
@@ -878,7 +878,7 @@ public enum ChatBlockViews {
         // The row is as wide as the column; the card sits at its left.
         let row = BlockFlipView(frame: NSRect(x: 0, y: 0, width: width, height: height))
         let card = BlockFlipView(frame: NSRect(x: 0, y: 0, width: cardWidth, height: height))
-        let warm = notion ? NotionTone.orange.dot.rgb.color() : Theme.Chat.approvalWarm
+        let warm = Quiet.on ? Quiet.ask : notion ? NotionTone.orange.dot.rgb.color() : Theme.Chat.approvalWarm
         let radius = Theme.Chat.approvalRadius
         card.wantsLayer = true
         card.layer?.cornerRadius = radius
@@ -890,6 +890,12 @@ public enum ChatBlockViews {
         let top = Theme.mix(warm, Theme.Color.bg, notion ? NotionTone.orange.wash.alpha : 0.105)
         let wash = WashView(frame: card.bounds, top: top, bottom: notion ? top : Theme.mix(warm, Theme.Color.bg, 0.06), radius: radius)
         card.addSubview(wash)
+        if Quiet.on {
+            // The quiet design: a plain card, and only its dot has the color of what waits.
+            wash.isHidden = true
+            card.layer?.borderColor = Theme.Color.line.cgColor
+            card.layer?.backgroundColor = Theme.mix(Theme.Color.text, Theme.Color.bg, 0.03).cgColor
+        }
         row.addSubview(card)
 
         let inset = 1 + Theme.Chat.approvalPadding
@@ -903,7 +909,7 @@ public enum ChatBlockViews {
         let halo = BlockFlipView(frame: NSRect(x: inset - ring, y: y + (titleHeight - dotSize) / 2 - ring, width: dotSize + 2 * ring, height: dotSize + 2 * ring))
         halo.wantsLayer = true
         halo.layer?.cornerRadius = halo.frame.width / 2
-        halo.layer?.backgroundColor = warm.withAlphaComponent(0.18).cgColor
+        halo.layer?.backgroundColor = warm.withAlphaComponent(Quiet.on ? 0 : 0.18).cgColor
         let dot = BlockFlipView(frame: NSRect(x: ring, y: ring, width: dotSize, height: dotSize))
         dot.wantsLayer = true
         dot.layer?.cornerRadius = dotSize / 2
