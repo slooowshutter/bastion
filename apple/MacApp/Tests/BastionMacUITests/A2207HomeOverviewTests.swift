@@ -717,6 +717,20 @@ func a2207Own(_ chips: [HostChip], _ box: A959States) -> [WorkHost] {
     watch.cancel()
 }
 
+/// The notice of a layout goes to every window. Only a page whose own layout changed starts a new visit.
+@MainActor @Test func a2207_aLayoutThatChangesElsewhereKeepsTheVisitOfThisPage() throws {
+    let model = try A2207Bench(A959States()).model
+    let layout = Shared(PageLayout.notion)
+    model.layout = { layout.value }
+    let elsewhere = AppearanceSettings(defaults: MemoryDefaults())
+    let visit = model.overviewVisit
+    elsewhere.layout = .notion
+    #expect(model.overviewVisit == visit)
+    layout.value = .classic
+    elsewhere.layout = .classic
+    #expect(model.overviewVisit != visit)
+}
+
 /// Catches what a view asks of its window about Home, behind the window's controller.
 @MainActor
 final class A2207HomeCatcher: NSResponder {

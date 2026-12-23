@@ -51,6 +51,10 @@ fn last_step(out: &[u8]) -> (String, String) {
     )
 }
 
+/// The wait of a step. The good steps before the one that hangs have it too:
+/// with one second they went past it on a busy Mac.
+const STEP_WAIT: Duration = Duration::from_secs(5);
+
 #[tokio::test]
 async fn e803a_step_timeout() {
     assert!(MACHINE_STEP_TIMEOUT > MACHINE_TURN_WAIT, "one step holds the wait for the turns");
@@ -75,7 +79,7 @@ async fn e803a_step_timeout() {
         std::slice::from_ref(&fake.tailscale),
         &tool,
         &args(dir.path()),
-        Duration::from_secs(1),
+        STEP_WAIT,
         &mut out,
         &mut log,
     )
@@ -98,7 +102,7 @@ async fn e803a_step_timeout() {
         std::slice::from_ref(&fake.tailscale),
         &tool,
         &args(dir.path()),
-        Duration::from_secs(1),
+        STEP_WAIT,
         &mut out,
         &mut log,
     )

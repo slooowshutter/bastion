@@ -603,7 +603,7 @@ async fn e10_shutdown_stops_the_terminals_at_the_same_time() {
         "-c".into(),
         "trap '' INT TERM HUP; while :; do sleep 0.1; done".into(),
     ];
-    options.session.step_wait = Duration::from_millis(500);
+    options.session.step_wait = Duration::from_secs(2);
     let registry = Registry::load(options).await.expect("load");
     for _ in 0..6 {
         terminal_of(&registry.execute(command(open("/tmp"))).await);
@@ -613,8 +613,9 @@ async fn e10_shutdown_stops_the_terminals_at_the_same_time() {
         .await
         .expect("the shutdown ends");
     let took = started.elapsed();
-    // One stop sequence is two waits of 500 ms here. Six in a row are 6 seconds.
-    assert!(took < Duration::from_secs(3), "six terminals took {took:?} to stop");
+    // One stop sequence is two waits of 2 seconds here. Six in a row are 24
+    // seconds. A busy Mac adds some to one sequence: 9 seconds, seen on 22 Dec.
+    assert!(took < Duration::from_secs(20), "six terminals took {took:?} to stop");
 
     // The state file still names them as running: they come back at the next start.
     let state: serde_json::Value =

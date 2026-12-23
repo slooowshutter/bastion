@@ -337,9 +337,11 @@ fn e48_a_process_table_with_a_loop_ends() {
 // ------------------------------------------------------ the whole engine
 
 /// A Python program that listens on a loopback port that the system picks,
-/// writes the number into `file`, and waits, for five minutes at most (a
-/// test that fails leaves no listener behind for longer). `fork`: the listener is a
-/// child of the program, so a grandchild of what started it.
+/// writes the number into `file`, and waits until `file` is gone: the folder
+/// of a test goes when the test ends, also when it fails, so no listener is
+/// left behind. A test that is killed leaves it for five minutes at most.
+/// `fork`: the listener is a child of the program, so a grandchild of what
+/// started it.
 fn listen_script(file: &Path, family: &str, fork: bool) -> String {
     let (kind, address) = match family {
         "v6" => ("socket.AF_INET6", "::1"),
@@ -349,7 +351,7 @@ fn listen_script(file: &Path, family: &str, fork: bool) -> String {
     format!(
         "import os, socket, time\n{wait}\ns = socket.socket({kind})\ns.bind(('{address}', 0))\ns.listen()\n\
          open('{file}.part', 'w').write(str(s.getsockname()[1]))\nos.rename('{file}.part', '{file}')\n\
-         s.settimeout(1)\nend = time.time() + 300\nwhile time.time() < end:\n    try:\n        c, _ = s.accept()\n    except socket.timeout:\n        continue\n    \
+         s.settimeout(1)\nend = time.time() + 300\nwhile time.time() < end and os.path.exists('{file}'):\n    try:\n        c, _ = s.accept()\n    except socket.timeout:\n        continue\n    \
          c.sendall(b'hello from the workspace')\n    c.close()\n",
         file = file.display()
     )
@@ -824,7 +826,7 @@ async fn e48_check_a_forward_never_reaches_a_program_outside_that_listens_on_the
         &format!(
             "import os, socket, time\ns = socket.socket(socket.AF_INET)\ns.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)\n\
              s.bind(('0.0.0.0', {port}))\ns.listen()\nopen('{file}.part', 'w').write('{port}')\nos.rename('{file}.part', '{file}')\n\
-             s.settimeout(1)\nend = time.time() + 300\nwhile time.time() < end:\n    try:\n        c, _ = s.accept()\n    except socket.timeout:\n        continue\n    \
+             s.settimeout(1)\nend = time.time() + 300\nwhile time.time() < end and os.path.exists('{file}'):\n    try:\n        c, _ = s.accept()\n    except socket.timeout:\n        continue\n    \
              c.sendall(b'hello from the workspace')\n    c.close()\n",
             file = file.display()
         ),

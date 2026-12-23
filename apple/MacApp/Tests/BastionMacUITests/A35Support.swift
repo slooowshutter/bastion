@@ -53,6 +53,8 @@ actor A35Host {
 
     func hold(_ which: @escaping @Sendable (BNCommand) -> Bool) { holds = which }
 
+    var heldCount: Int { held.count }
+
     func release() {
         holds = { _ in false }
         for item in held { reply(to: item.command, on: item.link) }

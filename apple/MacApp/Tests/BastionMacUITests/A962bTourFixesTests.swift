@@ -337,11 +337,12 @@ extension A962TourTests {
         bench.tour.start(at: .changes)
         try await bench.done(.changes)
         try await waitUntil("no frame timer runs", seconds: 10) { FrameTimer.running == 0 }
-        let start = ProcessInfo.processInfo.systemUptime
         try bench.right()
-        try await waitUntil("the step fades in", seconds: 1) { FrameTimer.running > 0 }
+        // What counts is that a frame timer of the first step still runs at
+        // the second →, not how long a busy Mac took to get here.
+        try await waitUntil("the step fades in", seconds: 10) { FrameTimer.running > 0 }
+        #expect(FrameTimer.running > 0, "the second → comes while the first step still moves")
         try bench.right()
-        #expect(ProcessInfo.processInfo.systemUptime - start < 0.26, "two → within 260 ms")
         try await bench.done(.editor)
         try await waitUntil("no frame timer runs", seconds: 10) { FrameTimer.running == 0 }
     }

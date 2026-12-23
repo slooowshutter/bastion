@@ -86,12 +86,13 @@ fn calls(c: &CodexWorld) -> Vec<Value> {
         .collect()
 }
 
-/// Waits until the stored workspace has a title, and returns it.
+/// Waits until the workspace has a title, stored and sent to the clients
+/// (the engine stores it first), and returns it.
 async fn titled(c: &CodexWorld, what: &str) -> String {
     let deadline = Instant::now() + PATIENCE;
     loop {
         let workspace = c.w.stored_workspace(&c.workspace.workspace_id);
-        if !workspace.title.is_empty() {
+        if !workspace.title.is_empty() && shown(c) == workspace.title {
             return workspace.title;
         }
         assert!(Instant::now() < deadline, "no title came: {what}");
@@ -104,6 +105,15 @@ fn shown(c: &CodexWorld) -> String {
     let snapshot = c.w.registry.host_snapshot();
     let workspace = snapshot.workspaces.iter().find(|w| w.workspace_id == c.workspace.workspace_id);
     workspace.expect("the workspace in the snapshot").title.clone()
+}
+
+/// Waits until each small call asked for before now has ended and its title
+/// is stored. They run one at a time and in order (docs/TODO.md 83.6), so the
+/// next one names its chat only after them. That is one call more.
+async fn settled(c: &CodexWorld) {
+    let next = first_message(c, "a later message").await;
+    c.wait_listed(&next.chat_id, "the later chat named", |chat| chat.title != "a later message")
+        .await;
 }
 
 async fn rename(c: &CodexWorld, workspace_id: &str, title: &str) -> Result<pb::Workspace, pb::Error> {
@@ -202,11 +212,7 @@ async fn e19_the_owner_title_is_never_overwritten() {
     assert_eq!(renamed.title, "Safari bug");
     assert_eq!(shown(&c), "Safari bug");
     write(&c.bin.join("go"), "");
-    while !c.bin.join("title-ends").exists() {
-        assert!(Instant::now() < deadline, "the small call never ended");
-        tokio::time::sleep(Duration::from_millis(20)).await;
-    }
-    tokio::time::sleep(Duration::from_millis(500)).await;
+    settled(&c).await;
     assert_eq!(c.w.stored_workspace(&id).title, "Safari bug", "the made title never wins");
     assert_eq!(shown(&c), "Safari bug");
 
@@ -294,6 +300,7 @@ async fn e19_a_codex_chat_asks_its_lightest_model() {
 #[tokio::test(flavor = "multi_thread")]
 async fn e19_a_folder_project_keeps_its_name() {
     let c = world().await;
+    write(&c.bin.join("title"), "Fix FitFight Safari Login");
     let main = c.w.top.join("home/Code/notes");
     write(&main.join("notes.txt"), "plain\n");
     let project = c.w.open(&main).await;
@@ -308,8 +315,13 @@ async fn e19_a_folder_project_keeps_its_name() {
         panic!("a chat in the folder");
     };
     c.send(&chat.chat_id, FIRST).await;
-    tokio::time::sleep(Duration::from_millis(1500)).await;
-    assert_eq!(calls(&c).len(), 1, "one small call, for the chat only (rule 8)");
+    settled(&c).await;
+    assert_eq!(c.listed(&chat.chat_id).title, "Fix FitFight Safari Login");
+    assert_eq!(
+        calls(&c).len(),
+        2,
+        "one small call for the folder's chat only (rule 8), one of `settled`"
+    );
     assert_eq!(c.w.stored_workspace(&folder.workspace_id).title, "");
 }
 

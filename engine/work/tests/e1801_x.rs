@@ -1177,8 +1177,9 @@ async fn e1801_folders_are_read_in_pages_then_one_at_a_time() {
     t.sync().await;
     let counts = t
         .until("the folders", async || {
+            // The folders are read one after the other: Reading last.
             let counts = folder_counts(&t).await;
-            (counts.len() == 2 && counts[0].2 == 150).then_some(counts)
+            (counts.len() == 2 && counts[1].2 == 1).then_some(counts)
         })
         .await;
     assert_eq!(counts, [("7001".into(), "Apps".into(), 150), ("7002".into(), "Reading".into(), 1)]);
