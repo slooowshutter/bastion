@@ -375,6 +375,11 @@ struct MachinesSheetList: View {
                     machineVisit = UUID()
                     selected = selected == target ? nil : target
                 }
+                if let target, let health = actions.machineHealth, let terminalModel {
+                    PhoneScreenButton(mac: mac, health: health, model: terminalModel, selection: target) {
+                        visible() && inspecting == nil && artifacts == nil && choice(mac) == target
+                    }
+                }
                 if let terminalModel, let visit = workspaceVisit, let target, let preference,
                    let option = preference.machines.first(where: { $0.link == target.link }),
                    machines.count > 1 || option == preference.selected {
