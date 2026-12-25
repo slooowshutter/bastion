@@ -92,6 +92,7 @@ struct DashboardOverviewPage: View {
                         Fleet(model: model, visit: model.overviewVisit, turns: turns, width: inner)
                         Inbox(model: model)
                     }
+                    HomeAgendaView(model: model)
                     if model.filter == .all, !model.isFixture, let controller = model.owner?.work,
                        let work = NeedsYouWork.of(model) {
                         OverviewShipping(model: model, work: work, controller: controller, wide: inner >= DashboardMetrics.rowFrom)

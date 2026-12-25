@@ -86,7 +86,8 @@ struct NotionButton<Icon: View>: View {
 
     private var foreground: Color {
         switch kind {
-        case .primary: Color(Self.onAccent(tokens))
+        // The quiet design's main button is light, with the words in the window's color.
+        case .primary: Quiet.on ? Color(tokens.window) : Color(Self.onAccent(tokens))
         case .secondary: Color(tokens.text)
         case .ghost: Color(tokens.soft)
         }
@@ -95,6 +96,7 @@ struct NotionButton<Icon: View>: View {
     private func fill(hover: Bool) -> Color {
         switch kind {
         case .primary:
+            if Quiet.on { return Color(tokens.text).opacity(hover ? 0.86 : 1) }
             guard hover else { return Color(tokens.accent) }
             // `brightness(1.1)`: each channel a tenth brighter.
             func lit(_ channel: UInt8) -> UInt8 { UInt8(min(255, (Double(channel) * NotionMetrics.hoverBrightness).rounded())) }

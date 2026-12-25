@@ -88,10 +88,10 @@ final class SidebarOwnerHeading: SidebarButton {
     }
 
     func showGrouping(byOwner: Bool, busy: Bool) {
-        let detail = busy ? "Saving…" : byOwner ? "My groups" : "Status"
+        let detail = busy ? "Saving…" : byOwner ? "My groups" : Quiet.on ? "Projects" : "Status"
         guard countField.stringValue != detail else { return }
         countField.stringValue = detail
-        toolTip = "Group workspaces by status or my groups"
+        toolTip = Quiet.on ? "Group workspaces by project or my groups" : "Group workspaces by status or my groups"
         setAccessibilityLabel("Group workspaces, \(detail)")
         needsLayout = true
     }

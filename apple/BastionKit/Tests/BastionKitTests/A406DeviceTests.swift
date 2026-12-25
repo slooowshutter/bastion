@@ -512,7 +512,7 @@ private func card(_ actions: [DeviceAction]) -> DeviceCard? {
     requests.onTimeout = { got += $0 }
     let started = Date()
     #expect(isShow(requests.receive(hostRecord: home, event: requestEvent(request("r1"))), "r1"))
-    while got.isEmpty && Date().timeIntervalSince(started) < 3 { try await Task.sleep(for: .milliseconds(20)) }
+    while got.isEmpty && Date().timeIntervalSince(started) < 30 { try await Task.sleep(for: .milliseconds(20)) }
     #expect(got == [.remove("r1"), .answer(requestID: "r1", decision: .noAnswer, result: nil)])
     #expect(Date().timeIntervalSince(started) >= 0.3)
     #expect(requests.cards(hostRecord: home.id).isEmpty)

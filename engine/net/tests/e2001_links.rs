@@ -51,6 +51,10 @@ fn fake_tailscale(host: &TestHost) -> String {
     );
     std::fs::write(&script, body).expect("the fake tailscale");
     std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).expect("mode");
+    // macOS scans a new program at its first run. On a busy Mac that took
+    // longer than the 15 seconds that the engine gives a ping.
+    let ran = std::process::Command::new(&script).arg("status").output();
+    assert!(ran.is_ok_and(|ran| ran.status.success()), "the fake tailscale runs");
     script.to_string_lossy().into_owned()
 }
 

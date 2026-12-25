@@ -234,11 +234,21 @@ impl P4World {
         Paths::new(self.root())
     }
 
-    /// From the next start of a process on, `claude` is this script.
+    /// From the next start of a process on, `claude` is this script. macOS
+    /// scans a new program at its first run, for up to 15 seconds on a busy
+    /// Mac (measured on 22 Dec). That run is here, where nothing waits for
+    /// it: with `--warm` the script ends at its second line.
     pub fn claude(&self, script: &str) {
         let path = self.top.join("claude");
-        write(&path, script);
+        let (first, rest) = script.split_once('\n').expect("a first line");
+        let warm = match first.contains("python") {
+            true => "import sys\nif sys.argv[1:] == ['--warm']: sys.exit()",
+            false => "[ \"$1\" = --warm ] && exit",
+        };
+        write(&path, &format!("{first}\n{warm}\n{rest}"));
         std::fs::set_permissions(&path, std::os::unix::fs::PermissionsExt::from_mode(0o755)).expect("mode");
+        let ran = std::process::Command::new(&path).arg("--warm").status();
+        assert!(ran.is_ok_and(|status| status.success()), "the stand-in of claude runs");
     }
 
     /// `claude` replays a D1 fixture. It writes how it was started (its

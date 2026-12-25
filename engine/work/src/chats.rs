@@ -5619,7 +5619,13 @@ mod e3201_tests {
                 .any(|e| matches!(&e.body, Some(EventBody::TurnStarted(turn)) if turn.prompt_id == second))
         })
         .await;
-        let current = chat.state.lock().await.chat();
+        // As the host stream shows it: that is the chat that a client sends
+        // back. The state itself moves on with each frame of the agent.
+        c.wait_listed(&id, "the next turn is listed", |chat| {
+            chat.queued == 0 && chat.turn_started_ms.is_some()
+        })
+        .await;
+        let current = c.listed(&id);
         let mut stale = current.clone();
         stale.last_seq = observed.last_seq;
         assert!(engine.checked_chat_action(stop(&stale)).await.is_err());

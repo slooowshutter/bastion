@@ -471,12 +471,19 @@ async fn s3001_publish_puts_what_is_open_in_the_snapshot_and_takes_it_out_after(
     };
     engine.publish_chief_item(&open_item).expect("published");
 
-    // A plan: in the snapshot while PROPOSED or RUNNING.
+    // A plan: in the snapshot while PROPOSED or RUNNING. Its lane waits for
+    // its merge: the runner ends a plan with no open lane at the restart below.
     let proposed = pb::Plan {
         plan_id: new_id(),
         thread_id: "thread".into(),
         title: "Ten things".into(),
         state: pb::PlanState::Proposed as i32,
+        lanes: vec![pb::PlanLane {
+            lane_id: new_id(),
+            state: pb::PlanLaneState::InReview as i32,
+            pull_request_url: "https://github.com/acme/app/pull/9".into(),
+            ..Default::default()
+        }],
         created_ms: 600,
         ..Default::default()
     };

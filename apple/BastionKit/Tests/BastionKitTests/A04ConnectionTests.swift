@@ -635,14 +635,15 @@ private func bytes(_ text: String) -> Data { Data(text.utf8) }
 @Test func a04_twoMissedPingsCloseTheSocket() async {
     let host = FakeHost()
     await host.set(answersPings: false)
-    let quick = ConnectionTiming(pingInterval: 0.05, handshakeTimeout: 5, probeTimeout: 0.2, reconnectDelays: [0])
+    // Two intervals are the time a pong has: 100 ms were too short for one on a busy Mac.
+    let quick = ConnectionTiming(pingInterval: 0.5, handshakeTimeout: 5, probeTimeout: 0.2, reconnectDelays: [0])
     let (connection, recorder, pump) = connect(host, timing: quick)
     await connection.start()
     await eventually("a second connection after two silent pings") { await host.dials >= 2 }
     #expect(await recorder.states.contains(.disconnected))
     await host.set(answersPings: true)
     let dials = await host.dials
-    try? await Task.sleep(for: .milliseconds(400))
+    try? await Task.sleep(for: .seconds(4))
     #expect(await host.dials <= dials + 1, "with pongs the connection stays")
     await connection.stop()
     pump.cancel()
