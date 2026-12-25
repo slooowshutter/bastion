@@ -75,6 +75,7 @@ impl Engine {
             CheckClaim::Stored(bytes) => return replay(command_id, &bytes),
             CheckClaim::Reserved(reservation) => reservation,
         };
+        let base = ask.base.clone();
         let (result, checked) = match self.check_revision(ask).await {
             Ok(verified) => (Outcome::Done(pb::Done {}), Some(verified)),
             Err(error) => (Outcome::Error(error.to_pb()), None),
@@ -84,9 +85,79 @@ impl Engine {
             .await
             .map_err(|_| unconfirmed())?;
         if let Some((ready, head)) = checked {
+            if let Err(error) = self.remember_check(&ready, &head, &base).await {
+                tracing::warn!(code=?error.code, "Chief could not retain a confirmed check observation");
+            }
             self.inner.activity.checked(&ready, head);
         }
         Ok(result)
+    }
+
+    // Keep only revision and scope. The saved observation never contains a
+    // shell command or its output and cannot be used to authorize a later run.
+    async fn remember_check(&self, ready: &Ready, head: &str, base: &str) -> Result<(), EngineError> {
+        let Some(scope) = super::activity::scope(&ready.workspace, &ready.project) else {
+            return Ok(());
+        };
+        let key = format!("chief.check.{}.{}", ready.workspace.workspace_id, ready.workspace.created_ms);
+        let receipt = serde_json::to_string(&(scope.encode_to_vec(), head, base, now_ms()))
+            .map_err(|error| EngineError::internal("check observation", error))?;
+        let workspace = ready.workspace.clone();
+        self.store_blocking(move |engine| {
+            engine.store(|s| {
+                if s.workspace(&workspace.workspace_id)?.as_ref() == Some(&workspace) {
+                    s.set_engine_value(&key, &receipt)?;
+                }
+                Ok(())
+            })
+        })
+        .await
+    }
+
+    pub(crate) async fn chief_check(&self, workspace_id: &str, created_ms: u64) -> Result<Option<pb::ChiefEvidence>, EngineError> {
+        let key = format!("chief.check.{workspace_id}.{created_ms}");
+        let Some(raw) = self.store_blocking(move |engine| engine.store(|s| s.engine_value(&key))).await? else {
+            return Ok(None);
+        };
+        let (bytes, head, base, observed_ms): (Vec<u8>, String, String, u64) = serde_json::from_str(&raw).map_err(|_| changed())?;
+        let target = pb::ReadWorkspaceActivity::decode(bytes.as_slice()).map_err(|_| changed())?;
+        let branch = target.target.as_ref().ok_or_else(changed)?;
+        if branch.workspace_id != workspace_id
+            || branch.workspace_created_ms != created_ms
+            || commits::oid(&head).is_err()
+            || commits::oid(&base).is_err()
+        {
+            return Err(changed());
+        }
+        let ready = self.history_workspace(branch).await?;
+        if super::activity::scope(&ready.workspace, &ready.project).as_ref() != Some(&target) {
+            return Err(changed());
+        }
+        let before = self.branch_source(&ready).await?;
+        let check = pb::CheckWorkspaceCommand {
+            head: head.clone(),
+            base,
+            run: None,
+        };
+        let tools = self.tools().map_err(|_| changed())?;
+        commits::check_run_origin(tools, &ready).await?;
+        let clean = git::uncommitted(tools, &ready.folder, &commits::local_env())
+            .await
+            .map_err(|_| changed())?
+            == 0;
+        let current = clean && before.matches(&check) && self.branch_source(&ready).await? == before;
+        let verified = self.history_workspace(branch).await?;
+        if super::activity::scope(&verified.workspace, &verified.project).as_ref() != Some(&target) {
+            return Err(changed());
+        }
+        Ok(Some(pb::ChiefEvidence {
+            source: "Mac Check".into(),
+            summary: "Last successful local check".into(),
+            observed_ms,
+            head,
+            scope: "Workspace".into(),
+            freshness: if current { "Current" } else { "Historical" }.into(),
+        }))
     }
 
     async fn check_revision(&self, ask: pb::CheckWorkspaceCommand) -> Result<(Ready, String), EngineError> {

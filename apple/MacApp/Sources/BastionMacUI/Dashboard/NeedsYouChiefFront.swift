@@ -207,6 +207,11 @@ private struct NeedsYouChiefContent: View {
         let look = model.look
         let item = chief.item
         return VStack(alignment: .leading, spacing: NeedsYouOwnMetrics.sectionGap) {
+            if let session = MacChiefWork.session(chief.hostID, thread: item.threadID, app: model.registeredApp(), visible: {
+                [weak model] in model?.page == .needsYou
+            }) {
+                ChiefDecisionLinks(item: item, session: session).id(session.id).tint(look.accent)
+            }
             if item.kind == .test {
                 let tasks = PlanWords.testTasks(item.body)
                 if !tasks.isEmpty {

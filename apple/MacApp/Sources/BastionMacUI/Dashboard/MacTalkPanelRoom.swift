@@ -12,7 +12,7 @@ final class MacTalkRoom {
 
     private struct Visit: Equatable {
         let target: LiveMachineTarget
-        let epoch: UInt32
+        var epoch: UInt32?
         let generation: Int
         let registration: Int
         let forward: Int
@@ -27,6 +27,7 @@ final class MacTalkRoom {
     private(set) var selected: String?
     private(set) var session = MacTalkSession()
     var ready: Bool { visit != nil }
+    var hasSnapshot: Bool { visit?.epoch != nil }
 
     func show(_ model: DashboardModel) {
         guard model.page == .talks, !model.isFixture, let app = model.registeredApp() else { close(); return }
@@ -99,8 +100,13 @@ final class MacTalkRoom {
         if choices != nextChoices { choices = nextChoices }
         let next = live()
         if visit != next {
-            session.close()
-            session = MacTalkSession()
+            // The first snapshot completes the same idle visit. Every later change retires its controls.
+            var previous = visit
+            if previous?.epoch == nil { previous?.epoch = next?.epoch }
+            if previous != next {
+                session.close()
+                session = MacTalkSession()
+            }
             visit = next
         }
     }
@@ -109,16 +115,18 @@ final class MacTalkRoom {
         guard let app, let model, model.page == .talks, !model.isFixture, !model.needsYou.windowHidden,
               model.registeredApp() === app, let id = selected, choices.contains(where: { $0.id == id }),
               let target = LiveMachineTarget.resolve(id, in: app), !target.welcome.isEmpty,
-              let epoch = app.hosts[id]?.state.epoch, let generation = app.dashboardGeneration(id),
+              let host = app.hosts[id], let generation = app.dashboardGeneration(id),
               app.pairing.protocolVersion(ofHost: id) == Limits.protocolVersion,
               let owner = model.owner, owner.work === app.work, let board = owner.dashboard,
               board.allowsTalk(window) else { return nil }
+        // A reconnect can retain the old epoch until this connection's first snapshot.
+        let epoch = host.toolSnapshotGeneration == generation ? host.state.epoch : nil
         return Visit(target: target, epoch: epoch, generation: generation, registration: model.appGeneration,
                      forward: model.forward, placement: board.placement)
     }
 
     private func current(_ visit: Visit) -> Bool {
-        guard let window, window.isKeyWindow, NSApp.isActive, window.isVisible, !window.isMiniaturized,
+        guard visit.epoch != nil, let window, window.isKeyWindow, NSApp.isActive, window.isVisible, !window.isMiniaturized,
               window.occlusionState.contains(.visible), self.visit == visit else { return false }
         return live() == visit
     }

@@ -28,6 +28,8 @@ struct MacTalkPanel: View {
             Divider()
             if !room.ready {
                 ContentUnavailableView("Choose a connected Mac", systemImage: "desktopcomputer")
+            } else if !room.hasSnapshot {
+                ProgressView("Waiting for the selected Mac…")
             } else {
                 transcript(session)
                 if let message = session.message {

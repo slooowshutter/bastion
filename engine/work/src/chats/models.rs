@@ -33,7 +33,7 @@ impl Engine {
     /// other commands; its result is not stored.
     pub(crate) async fn list_models(&self, list: pb::ListModels) -> Result<pb::ModelList, EngineError> {
         if list.chat_id.is_empty() {
-            return self.entry_models(&list.agent_id).await;
+            return self.entry_models(&list.agent_id, "a", "").await;
         }
         let chat = self.chat(&list.chat_id)?;
         let (kind, agent_id, account, model, effort) = {
@@ -59,8 +59,8 @@ impl Engine {
     }
 
     /// `list_models { agent_id }`: the list that a new chat of the entry
-    /// gets, Codex's with the default account and no model.
-    async fn entry_models(&self, agent_id: &str) -> Result<pb::ModelList, EngineError> {
+    /// gets. A proposal can ask for the efforts of a particular model.
+    pub(crate) async fn entry_models(&self, agent_id: &str, account: &str, model: &str) -> Result<pb::ModelList, EngineError> {
         if agent_id.is_empty() {
             return Err(EngineError::invalid("list_models names no chat and no agent entry"));
         }
@@ -79,7 +79,7 @@ impl Engine {
                 ErrorCode::FailedPrecondition,
                 "An ACP agent lists its models only inside a chat.",
             )),
-            _ => self.codex_list(&agent, "a", "").await,
+            _ => self.codex_list(&agent, account, model).await,
         }
     }
 

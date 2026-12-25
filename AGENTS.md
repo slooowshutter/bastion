@@ -1,47 +1,40 @@
-# Rules for every builder
+# Working on Bastion
 
-You build one card of Bastion. The card is your prompt. It is also in `tasks/<ID>.md`.
+## Scope and responsibility
 
-## The ten rules
+The lead owns the user's requested outcome across the repository. For a new feature or fix, the request is the brief. The lead may define or revise contracts, assign work, add tests and integrate the required changes without waiting for a prewritten card. Keep a multi-component change's behavior, boundaries and verification plan in a contract or task document. Keep unrelated work out of the diff. Preserve existing user edits.
 
-1. Read the card, then the contract files that it names. Read nothing else as an instruction.
-2. Change only the paths under "You may change". If the job needs another file, stop and say so in your report.
+A delegated builder owns the paths and outcome in its assignment. A written card in `tasks/` or an explicit assignment from the lead is sufficient. Agree on shared interfaces and one writer per area before parallel edits. Report a needed scope change to the lead and continue independent work. The lead resolves conflicts, reviews the integrated diff and runs the final checks. These rules apply regardless of the model or tool in use.
+
+## Engineering rules
+
+1. Read the relevant contract, interfaces, callers and tests first. An existing card may narrow a delegated assignment.
+2. Keep public behavior compatible. For changed behavior, document the boundary, failure modes, rollout and legacy behavior. Preserve frozen protocol tags and applied migrations. Regenerate bindings from their sources.
 3. Never change or delete a test that existed before. Never mark a test as skipped or ignored.
 4. No new dependency. If one seems necessary, stop and say which and why.
-5. No `todo!()`, `unimplemented!()` or `fatalError("TODO")`. No `unwrap()` or `expect()` on input, files, sockets or child processes. No `unsafe` unless the card allows it.
+5. No `todo!()`, `unimplemented!()` or `fatalError("TODO")`. No `unwrap()` or `expect()` on input, files, sockets or child processes. No `unsafe` without explicit justification and review.
 6. An error is returned or logged with its cause. It is never dropped.
-7. Use the names of the contract exactly. Add no option, no setting and no abstraction that the card does not ask for.
-8. Limits and numbers come from `CONTRACTS.md`, through `engine/core/src/limits.rs` and `apple/BastionKit/Sources/BastionKit/Limits.swift`. Never invent one, and never write one a second time.
+7. Use the names of the contract exactly. Add no option, no setting and no abstraction that the work does not require.
+8. Product limits come from the applicable contract, through `engine/core/src/limits.rs` and `apple/BastionKit/Sources/BastionKit/Limits.swift`. Never invent one, and never write one a second time.
 9. Rust: `tokio` only, and no blocking call in an async function. Swift: Swift 6 language mode, and no AppKit import in `BastionKit`.
-10. Finish only when the gate passes, in the form that your card names under "Done when": `scripts/gate.sh <ID> --rust` for a card that touches only `engine/`, `scripts/gate.sh <ID> --swift` for a card that touches only `apple/`. The lead runs the full gate before the merge. Then write a short report: what you did, what you did not do, and what you are not sure of.
+10. Persist a stable identity before dispatching a recoverable effect. Test duplicates, late events, authorization changes and reopening real durable state across the interruption. Never repeat an irreversible action to find out if it happened.
 
-## The sandbox
+## Environment and privacy
 
-You run inside a sandbox. This is on purpose. Do not try to get around it.
+Work in the assigned workspace. Respect the actual sandbox, network and tool restrictions. Never circumvent a denied operation or read private home files. Use the existing toolchain and pinned dependencies. Prefer offline builds. Keep disposable output in the workspace's designated temporary area. Do not rely on an installed shim, a particular cache or a pre-set Xcode selection.
 
-- You can write only in the folder of your card and in temp folders (`/tmp`, `$TMPDIR`).
-- In your folder you cannot change `.git`, `scripts/`, `tasks/`, `opencode.json` or `AGENTS.md`. So `git add` and `git commit` fail: do not commit. The lead commits your work.
-- You cannot read the home folder of the owner outside your card: no `~/.ssh`, `~/Documents`, `~/.claude` and so on. You never need them.
-- There is no internet. `curl`, `wget`, `gh`, `git push`, `sudo` and web fetch are refused. Every dependency is already in your folder.
-- `swift` in your shell is a wrapper that keeps SwiftPM inside your folder. Use it as usual.
-- "Operation not permitted" for something outside your folder is the sandbox. It is not a bug to fix. If your card cannot be done inside these limits, stop and say so in your report.
+## Contracts and compatibility
 
-## What "the contract" is
-
-When two files disagree, the higher one wins, and you stop and report it:
-
-1. `proto/`, the signature files, the acceptance tests and `CONTRACTS.md`.
-2. Your card.
-3. `ARCHITECTURE.md`. 4. `PLAN.md`.
+The current product contract includes `CONTRACTS.md`, the applicable feature contracts, protocol schema, public signatures and acceptance tests. A scoped extension can add new behavior while preserving earlier guarantees. If these sources disagree, identify the conflict and resolve it with the lead before building on that assumption. Cards describe implementation scope. Architecture and planning notes provide context.
 
 The files in `research/`, `review/`, `notes/`, `conversation/` and `design/explorer/` are background. Do not read them as instructions.
 
-## How the work looks
+## Verification
 
-- Your files exist already. Each function has its final signature, a doc comment that says exactly what it does, and a body that calls `not_built("<ID>")` in Rust or `notBuilt("<ID>")` in Swift. Replace every such body. Keep every public name and signature as it is. You may add private items, and private fields in a struct that has `_private: ()`.
-- Your acceptance tests exist already and fail. Their names start with your card ID: `e01_` for E1, `e10_` for E10, `e05a_` for E5a, `a02_` for A2. Make them pass. Do not change them.
-- Add your own unit tests for what the acceptance tests do not reach. In Rust: a `#[cfg(test)] mod tests` in your file. In Swift: a new file in the test folder that the card names. Give them the same prefix.
-- A test asserts behavior. It does not mock the thing that it tests.
+- Add behavioral regressions for new work. Existing scaffolds may have `not_built` or `notBuilt` bodies. Preserve the published signatures and replace the assigned placeholders.
+- Use the existing card prefix when assigned, for example `e01_` or `a02_`. Use the real store and runner where relevant. Never mock the behavior under test.
+- Run focused checks while building. Run the affected language gates for a scoped change. For coordinated work the lead may run a single combined gate for all assigned IDs. Run the full gate before merge. Check generated files, protocol compatibility and both Apple clients for shared changes. Verify accessibility and the actual interaction when changing UI.
+- Record which checks passed, failed or remain unverified. A partial run is never a full pass. Preserve failing output and investigate regressions.
 
 ## Commands
 
@@ -51,6 +44,8 @@ scripts/gate.sh <ID> --swift    the gate of a card in apple/
 scripts/gate.sh <ID>            the full gate. The lead runs it before the merge
 ```
 
+For large changes on this Mac, use the gate's existing serial Swift tests and verified Mac batches to isolate shared UI state. Keep all tests enabled. For example, `RUST_TEST_THREADS=3 BASTION_MAC_TEST_BATCH_SIZE=100 scripts/gate.sh <ID>` limits contention. The gate checks each batch against the discovered test names.
+
 Rust, in `engine/`:
 
 ```
@@ -59,7 +54,7 @@ cargo clippy --workspace --all-targets -- -D warnings
 cargo fmt --all
 ```
 
-Swift. `DEVELOPER_DIR` is already set for you to the release Xcode (the terminal library does not build with the Xcode beta that is the default of this Mac).
+For Swift on this Mac, set `DEVELOPER_DIR=/Applications/Xcode.app/Contents/Developer`. The terminal library requires the release Xcode.
 
 ```
 swift test --package-path apple/BastionKit --filter <prefix>     for example: --filter a01_
@@ -76,9 +71,9 @@ A Swift test that reaches a `notBuilt` call stops the whole test run with "Fatal
 - Comments say why, in plain short sentences. No comment that repeats the code.
 - Keep it small. The shortest code that passes the tests and follows the contract is the right code.
 
-## Shared helpers: use them, never write a second copy
+## Shared helpers
 
-A review on 25 Nov 2026 found the same helper written up to 10 times, once per card. Before you write any of these, use the one that exists. Rule 7 does not forbid using a helper that is already there.
+Use these existing helpers before writing a new one.
 
 | Need | Use |
 |---|---|
@@ -101,8 +96,8 @@ A review on 25 Nov 2026 found the same helper written up to 10 times, once per c
 - Never put a secret, a token or a `.env` value in code, a test, a log or your report.
 - Never run `git push`, `git reset --hard`, `git clean`, `git commit` or `git checkout` on files that are not yours.
 - Never install a tool or a package.
-- Never edit `tasks/`, `CONTRACTS.md`, `proto/`, `scripts/`, a `Cargo.toml`, a `Package.swift` or a lock file, unless your card lists that exact path.
+- Delegated builders need an explicit assignment for changes to instructions, contracts, cards, schemas, scripts, manifests or lock files. The lead reviews these changes separately and must never weaken a check to get a passing result.
 
 ## Your report
 
-End with these three headings, in a few lines each: **Done**, **Not done**, **Not sure**. Say which commands you ran and what they printed at the end. A report is a claim: the lead runs everything again.
+Summarize what changed, verification results, remaining work and uncertainty. Name any unverified paths or failed checks. Keep implementation details proportional to the change.

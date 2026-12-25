@@ -68,6 +68,7 @@ struct ChatScreen: View {
     /// workspace for the chip of the head, and the strip over the composer,
     /// with its clock. A chat of a host takes them from its values.
     var thread = false
+    var chiefWorkBar: PhoneChiefWorkBar?
     var level: BNWorkspaceLevel? = nil
     var stage: PhoneStageChip? = nil
     var strip: [ChiefStripRow] = []
@@ -119,6 +120,9 @@ struct ChatScreen: View {
                     .accessibilityRepresentation { EmptyView() }
             } else {
                 head(hasTrack: track != nil)
+            }
+            if thread, let chiefWorkBar {
+                chiefWorkBar.disabled(railCovered || !enabled || scenePhase != .active)
             }
             if let track, let info {
                 PhoneTrackButton(progress: track) { openShip(.ship(info.target.id), from: info) }
@@ -402,8 +406,10 @@ extension ChatScreen {
         editing: ChiefStripRow? = nil, stage: PhoneStageChip? = nil, ship: PhoneShipEntry? = nil, changes: PhoneChangesEntry? = nil,
         counts: PhoneShipTrack.Changes? = nil, preview: PhoneChangesPreview? = nil,
         agentCalls: (@MainActor () -> PhoneAgentCalls?)? = nil,
-        artifacts: (@MainActor (PhoneAgentCalls) -> PhoneArtifacts?)? = nil, accountWait: PhoneChatLimit? = nil
+        artifacts: (@MainActor (PhoneAgentCalls) -> PhoneArtifacts?)? = nil, accountWait: PhoneChatLimit? = nil,
+        chiefWorkBar: PhoneChiefWorkBar? = nil
     ) {
+        self.chiefWorkBar = chiefWorkBar
         self.focusOnOpen = focusOnOpen
         self.stripNow = stripNow
         self.editing = editing

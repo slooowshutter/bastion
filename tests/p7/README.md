@@ -7,6 +7,7 @@ Each script runs alone, from the root of a checkout, with one command, and ends 
 |---|---|---|
 | `done-fixture.sh` | the screens in fixture mode, `NavigationUITests`, the Keychain tests | no host |
 | `done-pair.sh` | 2, 5 | `p7_host` |
+| `done-chief.sh` | Pair, relaunch, open a new Chief thread from Dashboard, toggle steps and read Requests | `p7_host` |
 | `done-type.sh` | 3, 4, the waiting screen (15.1 `a718_simWaitsForAllow`), Cancel | `p7_host` |
 | `done-chat.sh` | 7, 8 (part), 9, 11, 12, older events, the row of a host that stopped | `p7_host` |
 | `done-push.sh` | 13 | `p7_host` |

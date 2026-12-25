@@ -59,7 +59,7 @@ use super::run_step::{
     holds_slot, lane_agent,
 };
 pub(crate) use super::run_step::{Effect, Facts, step};
-use super::{AUTHOR_BASTION, ChiefEvent, answered, argument, hub_tool, level_of, list_argument, refused};
+use super::{AUTHOR_BASTION, ChiefEvent, answered, argument, hub_tool, level_of, list_argument, refused, routing, worker_report};
 use crate::chats::accounts::{kind_accounts, kind_samples};
 use crate::chats::hub_calls::CallGuard;
 use crate::chats::{family_of, title_line};
@@ -557,7 +557,17 @@ fn still_made(engine: &Engine, plan_id: &str, effect: &Effect, made: Option<Lane
         return Ok(Some(plan));
     };
     let lane = plan.lanes.iter().find(|lane| lane.lane_id == lane_id);
-    let same = plan.state() == pb::PlanState::Running && lane.is_some_and(|lane| Some(lane.state()) == made);
+    let mut same = plan.state() == pb::PlanState::Running && lane.is_some_and(|lane| Some(lane.state()) == made);
+    if plan.requires_worker_reports
+        && let Some(lane) = lane
+        && let Effect::SendPrompt { chat_id, prompt_id, .. } = effect
+        && let Some(task) = lane.tasks.iter().find(|task| task.state() == TaskState::Running)
+    {
+        same &= task
+            .attempt
+            .as_ref()
+            .is_some_and(|attempt| attempt.prompt_id == *prompt_id && attempt.ended_ms == 0 && lane.chat_id == *chat_id);
+    }
     if !same {
         tracing::info!(plan = %plan_id, lane = %lane_id, "an effect of a lane that changed since its step is dropped");
     }
@@ -679,7 +689,55 @@ async fn round_unseen(engine: &Engine, plan_id: &str, effect: &Effect) -> Option
 
 /// Does one thing that `step` decided, for the plan as it is stored now.
 /// Safe to repeat: each arm looks for the thing before it makes it.
-async fn apply(engine: &Engine, plan: &pb::Plan, effect: Effect) -> Result<(), EngineError> {
+async fn apply(engine: &Engine, plan: &pb::Plan, mut effect: Effect) -> Result<(), EngineError> {
+    // As for a direct action, a transfer of steering must happen before the
+    // final ownership check or after the send, never between them.
+    let _level;
+    if plan.requires_worker_reports
+        && let Effect::SendPrompt {
+            lane_id, chat_id, text, ..
+        } = &mut effect
+        && let Some(lane) = plan.lanes.iter().find(|lane| lane.lane_id == *lane_id)
+        && let Some(attempt) = lane
+            .tasks
+            .iter()
+            .find(|t| t.state() == TaskState::Running)
+            .and_then(|t| t.attempt.as_ref())
+    {
+        _level = engine.inner.chief.act.level_line().await;
+        let workspace = engine.workspace(&lane.workspace_id)?;
+        if !worker_report::still_owned(&workspace, plan, attempt)
+            || chat_now(engine, chat_id).is_none_or(|chat| {
+                chat.workspace_id != lane.workspace_id
+                    || !routing::matches_lane(lane, &chat)
+                    || !worker_report::matches_route(attempt, &chat)
+            })
+        {
+            return Err(failed(
+                ErrorCode::FailedPrecondition,
+                "The worker or its workspace changed before dispatch.",
+            ));
+        }
+        if attempt.has_resolution {
+            let resolution = engine
+                .store(|s| s.engine_value(&format!("chief.resolution.{}", attempt.prompt_id)))?
+                .filter(|text| !text.trim().is_empty())
+                .ok_or_else(|| {
+                    failed(
+                        ErrorCode::FailedPrecondition,
+                        "The owner's answer is unavailable. The task was not sent.",
+                    )
+                })?;
+            text.push_str(worker_report::RESOLUTION);
+            text.push_str(&resolution);
+        }
+        if text.len() > CHIEF_TEXT_MAX_BYTES {
+            return Err(failed(
+                ErrorCode::FailedPrecondition,
+                "The assignment with its reporting instructions is too long.",
+            ));
+        }
+    }
     match effect {
         Effect::MakeWorkspace { lane_id, project_id } => {
             let open = engine.store(|s| s.open_plans())?;
@@ -873,6 +931,9 @@ async fn stop_runner(engine: &Engine, chat_id: &str) -> Result<bool, EngineError
     let queued = engine.store(|s| s.accepted_chat_prompts(chat_id))?;
     let mut there = false;
     for prompt in queued.into_iter().filter(|prompt| prompt.author == AUTHOR_BASTION) {
+        if worker_report::direct_reminder(engine, chat_id, &prompt.prompt_id)? {
+            continue;
+        }
         there = true;
         let cancel = pb::CancelPrompt {
             chat_id: chat_id.to_string(),
@@ -961,7 +1022,7 @@ async fn runners_turn(engine: &Engine, chat: &pb::Chat) -> Result<Option<bastion
         return Ok(None);
     };
     let author = engine.store(|s| s.chat_prompt(chat_id, &prompt_id))?.map(|prompt| prompt.author);
-    Ok((author.as_deref() == Some(AUTHOR_BASTION)).then_some(newest))
+    Ok((author.as_deref() == Some(AUTHOR_BASTION) && !worker_report::direct_reminder(engine, chat_id, &prompt_id)?).then_some(newest))
 }
 
 // --------------------------------------------------------------- the facts
@@ -1048,7 +1109,31 @@ async fn gather(
         }
         if let Some(awaited) = awaited(plan, lane) {
             known.prompt_id.clone_from(&awaited.prompt_id);
-            known.turn = turn_of(engine, &awaited, resumed).await?;
+            if plan.requires_worker_reports
+                && let Some(attempt) = lane
+                    .tasks
+                    .iter()
+                    .find(|task| task.state() == TaskState::Running)
+                    .and_then(|task| task.attempt.as_ref())
+            {
+                let chat = chat_now(engine, &awaited.chat_id);
+                let workspace = engine.store(|s| s.workspace(&lane.workspace_id))?;
+                if let Some(chat) = chat
+                    && chat.workspace_id == lane.workspace_id
+                    && workspace.is_some_and(|w| worker_report::still_owned(&w, plan, attempt))
+                {
+                    (known.turn, known.turn_id) = worker_report::observe(engine, &chat, attempt, AUTHOR_BASTION).await?;
+                    // A short turn may have ended before its start was observed.
+                    // Store that binding before a report-only retry archives it.
+                    if known.turn == Turn::Ended && attempt.turn_id.is_empty() && !known.turn_id.is_empty() {
+                        known.turn = Turn::Running;
+                    }
+                } else {
+                    known.turn = Turn::Cut(attempt.turn_id.clone());
+                }
+            } else {
+                known.turn = turn_of(engine, &awaited, resumed).await?;
+            }
             let over = matches!(known.turn, Turn::Ended | Turn::Failed(_) | Turn::Cut(_));
             if over && !awaited.round_prompt_id.is_empty() {
                 match reviewer_changed(engine, lane, &awaited).await {
@@ -1059,6 +1144,50 @@ async fn gather(
                         known.reviewer_unchecked = true;
                     }
                 }
+            }
+        }
+        if plan.requires_worker_reports
+            && matches!(
+                lane.state(),
+                LaneState::Waiting | LaneState::Starting | LaneState::Running | LaneState::NeedsYou
+            )
+            && lane
+                .tasks
+                .iter()
+                .any(|task| matches!(task.state(), TaskState::Waiting | TaskState::Running))
+            && !(lane.state() == LaneState::NeedsYou && lane.tasks.iter().any(|t| t.state() == TaskState::Running))
+            && (known.prompt_id.is_empty() || !matches!(known.turn, Turn::Running | Turn::Failed(_) | Turn::Cut(_)))
+        {
+            let chat_id = if lane.chat_id.is_empty() && lane.state() == LaneState::Running {
+                known.found.as_deref().unwrap_or_default()
+            } else {
+                &lane.chat_id
+            };
+            known.unavailable = if lane.state() != LaneState::Waiting
+                && let Some((account, reset)) = week_full(engine, lane, now)?
+            {
+                let at = recheck_at(now, reset);
+                wake_at_ms = Some(wake_at_ms.map_or(at, |soonest| soonest.min(at)));
+                Some(format!("waits for the weekly limit of {account}"))
+            } else {
+                routing::unavailable(engine, lane).await
+            };
+            if !chat_id.is_empty()
+                && let Some(chat) = chat_now(engine, chat_id)
+                && let Some(workspace) = engine.store(|s| s.workspace(&lane.workspace_id))?
+            {
+                let mut worker = worker_report::worker(&chat, &workspace);
+                worker.route_reason.clone_from(&lane.route_reason);
+                if chat.workspace_id != lane.workspace_id || !worker_report::still_owned(&workspace, plan, &worker) {
+                    known.problem = Some("The workspace is no longer assigned to this plan.".into());
+                } else if !routing::matches_lane(lane, &chat) {
+                    known.unavailable = Some("Restore the approved worker, model and effort before starting this task.".into());
+                }
+                known.worker = Some(worker);
+            }
+            if known.unavailable.is_some() {
+                let at = recheck_at(now, 0);
+                wake_at_ms = Some(wake_at_ms.map_or(at, |soonest| soonest.min(at)));
             }
         }
         facts.lanes.insert(lane.lane_id.clone(), known);
@@ -1078,7 +1207,7 @@ fn recheck_at(now_ms: u64, resets_at_ms: u64) -> u64 {
 }
 
 /// A chat as the `host` snapshot has it now. A look that changes nothing.
-fn chat_now(engine: &Engine, chat_id: &str) -> Option<pb::Chat> {
+pub(super) fn chat_now(engine: &Engine, chat_id: &str) -> Option<pb::Chat> {
     let mut seen = None;
     engine.registry().publish(|snapshot| {
         seen = snapshot.chats.iter().find(|chat| chat.chat_id == chat_id).cloned();
@@ -1779,11 +1908,43 @@ async fn reviewer_pick(engine: &Engine, lane: &pb::PlanLane) -> String {
     String::new()
 }
 
+/// Check the same account a new chat would use. Once the chat exists,
+/// changing the organization's priorities must not switch the active worker.
+pub(super) fn route_account(
+    engine: &Engine,
+    lane: &pb::PlanLane,
+    organization_id: &str,
+    kind: AgentKind,
+    samples: &[LimitSampleRow],
+    now: u64,
+) -> Result<String, EngineError> {
+    if !lane.chat_id.is_empty() {
+        let row = engine
+            .store(|s| s.chat(&lane.chat_id))?
+            .ok_or_else(|| EngineError::not_found("The assigned chat is missing."))?;
+        if row.agent != lane_agent(lane) || row.workspace_id != lane.workspace_id {
+            return Err(EngineError::invalid("The worker chat changed."));
+        }
+        return Ok(row.account);
+    }
+    let accounts = engine
+        .store(|s| s.organization(organization_id))?
+        .map(|org| kind_accounts(&org, kind.name()))
+        .unwrap_or_default();
+    let free = |account: &&String| crate::chats::accounts::qualifies(&kind_samples(samples.to_vec(), kind.name(), account, now));
+    Ok(accounts
+        .iter()
+        .find(free)
+        .or(accounts.first())
+        .cloned()
+        .unwrap_or_else(|| "a".into()))
+}
+
 /// 8.5 rule 1: the account that a chat of the lane would get, and when its
 /// week starts again (0: not known), when it is at or past
 /// `PLAN_WEEK_FULL_PERCENT` of its week. `None`: it is under, or its kind
 /// has no limits.
-fn week_full(engine: &Engine, lane: &pb::PlanLane, now: u64) -> Result<Option<(String, u64)>, EngineError> {
+pub(super) fn week_full(engine: &Engine, lane: &pb::PlanLane, now: u64) -> Result<Option<(String, u64)>, EngineError> {
     let (agent, project) = engine.store(|s| Ok((s.agent(lane_agent(lane))?, s.project(&lane.project_id)?)))?;
     let (Some(agent), Some(project)) = (agent, project) else {
         return Ok(None);
@@ -1791,24 +1952,8 @@ fn week_full(engine: &Engine, lane: &pb::PlanLane, now: u64) -> Result<Option<(S
     let Some(kind) = AgentKind::from_pb(agent.kind()).filter(|kind| kind.spec().limits && agent.model_provider.is_none()) else {
         return Ok(None);
     };
-    let (organization, samples) = engine.store(|s| Ok((s.organization(&project.organization_id)?, s.latest_limits()?)))?;
-    let accounts = organization
-        .map(|organization| kind_accounts(&organization, kind.name()))
-        .unwrap_or_default();
-    // As `account_of_new_chat` picks: the first account with no full
-    // window, else the first, else `a`.
-    // ponytail: the one line of `chats::accounts::qualifies`, which is not
-    // seen from here. Use it when it is `pub(crate)`.
-    let full = |sample: &LimitSampleRow| {
-        sample.used_percent.is_some_and(|percent| percent >= 100.0) || matches!(sample.status.as_str(), "rejected" | "limited")
-    };
-    let free = |account: &&String| !kind_samples(samples.clone(), kind.name(), account, now).iter().any(full);
-    let account = accounts
-        .iter()
-        .find(free)
-        .or(accounts.first())
-        .cloned()
-        .unwrap_or_else(|| "a".to_string());
+    let samples = engine.store(|s| s.latest_limits())?;
+    let account = route_account(engine, lane, &project.organization_id, kind, &samples, now)?;
     // Its week: the newest sample of the window of all models, however old,
     // until the week starts again.
     let week = samples
@@ -3447,6 +3592,270 @@ for line in sys.stdin:
         let recheck = 600_000;
         let at = turned.wake_at_ms.expect("a time to step it again, with no event");
         assert!(before + recheck <= at && at <= after + recheck, "{before} {at} {after}");
+        w.c.w.registry.shutdown().await;
+    }
+
+    async fn report_hub(w: &World, chat_id: &str, call: Value, worker: bool) -> Value {
+        let caller = Caller {
+            device_id: CLI_DEVICE_ID.into(),
+            local: true,
+            connection: 7,
+            peer_pid: if worker {
+                w.engine().agent_process(chat_id)
+            } else {
+                let pid = std::process::id();
+                Some(bastion_term::pty::ProcessIdentity {
+                    pid,
+                    start_time: bastion_term::procinfo::start_time(pid).expect("caller start time"),
+                })
+            },
+        };
+        let request = pb::HubCall {
+            chat_id: chat_id.to_owned(),
+            message: call.to_string(),
+        };
+        let reply = w.engine().hub_call(request, &caller).await.expect("hub response");
+        serde_json::from_str(&reply.reply).expect("JSON")
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn e4806_a_full_short_window_disqualifies_the_only_account_until_reset() -> Result<(), EngineError> {
+        let w = World::new().await;
+        let lane = a_lane(&w, "sample", 1, off());
+        let now = now_ms();
+        let mut sample = LimitSampleRow {
+            ts_ms: now,
+            account: "a".into(),
+            agent: "claude".into(),
+            window: "five_hour".into(),
+            used_percent: Some(100.0),
+            resets_at_ms: Some(now + 60_000),
+            status: "limited".into(),
+            source: "event".into(),
+            trigger: "event".into(),
+            chat_id: None,
+            turn_id: None,
+        };
+        let save = |sample| {
+            w.engine().store(|s| {
+                s.insert_usage(&UsageRows {
+                    limits: vec![sample],
+                    ..Default::default()
+                })
+            })
+        };
+        save(sample.clone())?;
+        assert!(
+            routing::unavailable(w.engine(), &lane)
+                .await
+                .is_some_and(|s| s.contains("usage limit"))
+        );
+        sample.ts_ms += 1;
+        sample.resets_at_ms = Some(now);
+        save(sample)?;
+        assert!(routing::unavailable(w.engine(), &lane).await.is_none());
+        w.c.w.registry.shutdown().await;
+        Ok(())
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn e4801_resolution_checks_the_default_route_and_reminder_times_after_restart() -> Result<(), EngineError> {
+        let mut w = World::new().await;
+        let mut plan = a_plan(vec![a_lane(&w, "the export", 1, off())]);
+        plan.thread_id = w.thread().await;
+        plan.requires_worker_reports = true;
+        w.start(&plan);
+        let id = &plan.plan_id;
+        let blocked = w
+            .lane(id, &plan.lanes[0].lane_id, "missing report", |l| l.state() == LaneState::NeedsYou)
+            .await;
+        w.c.w.restart(true).await;
+        let retry = blocked.tasks[0]
+            .attempt
+            .as_ref()
+            .ok_or_else(|| EngineError::invalid("missing attempt"))?;
+        let prior = w.engine().store(|s| s.previous_chief_attempts(id, &blocked.tasks[0].task_id))?;
+        assert_eq!(prior.len(), 1);
+        assert!(retry.report_only);
+        assert!(prior[0].started_ms < retry.started_ms);
+        assert_eq!(prior[0].ended_ms, retry.started_ms);
+        let original = w.plan(id);
+        let resolve = pb::ResolveWorkerAttempt {
+            plan_id: id.clone(),
+            work_revision: original.work_revision.clone(),
+            lane_id: blocked.lane_id,
+            task_id: blocked.tasks[0].task_id.clone(),
+            prompt_id: prior[0].prompt_id.clone(),
+            resolution: "Private resolution".into(),
+        };
+        for (model, effort) in [("other", ""), ("", "high")] {
+            w.engine()
+                .update_chat(pb::UpdateChat {
+                    chat_id: blocked.chat_id.clone(),
+                    model: Some(model.into()),
+                    effort: Some(effort.into()),
+                    ..Default::default()
+                })
+                .await?;
+            assert!(w.engine().resolve_worker_attempt(resolve.clone()).await.is_err());
+            assert_eq!(w.plan(id), original);
+        }
+        assert!(!w.prompts().iter().any(|(_, text)| text.contains(&resolve.resolution)));
+        w.c.w.registry.shutdown().await;
+        Ok(())
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn e4801_blocked_turn_restart_resolution_and_late_submission() {
+        let mut w = World::new().await;
+        w.gate("export", "Make the export");
+        w.gate("resolved", "Fixture provided");
+        w.gate("next", "Make the example");
+        let mut first = a_lane(&w, "the export", 1, off());
+        first.tasks.push(a_lane(&w, "the example", 2, off()).tasks.remove(0));
+        let lane_id = first.lane_id.clone();
+        let mut plan = a_plan(vec![first]);
+        plan.thread_id = w.thread().await;
+        plan.requires_worker_reports = true;
+        w.start(&plan);
+        let id = &plan.plan_id;
+        let lane = w
+            .lane(id, &lane_id, "the assignment is persisted", |l| l.tasks[0].attempt.is_some())
+            .await;
+        w.held("export").await;
+        let chat = &lane.chat_id;
+        let prompt = &lane.tasks[0].attempt.as_ref().expect("assigned").prompt_id;
+        let list = json!({"jsonrpc":"2.0","id":1,"method":"tools/list"});
+        let has_tool = |result: Value| {
+            result["result"]["tools"]
+                .as_array()
+                .is_some_and(|tools| tools.iter().any(|tool| tool["name"] == "report_to_chief"))
+        };
+        assert!(has_tool(report_hub(&w, chat, list.clone(), true).await));
+        assert!(!has_tool(report_hub(&w, chat, list.clone(), false).await));
+        assert!(!has_tool(report_hub(&w, &plan.thread_id, list.clone(), true).await));
+        let report = |assignment: &str, outcome: &str| {
+            json!({"jsonrpc":"2.0","id":2,"method":"tools/call","params":{
+                "name":"report_to_chief","arguments":{"assignment":assignment,"outcome":outcome,"summary":"Missing fixture"}
+            }})
+        };
+        let blocked = report(prompt, "blocked");
+        for _ in 0..2 {
+            let response = report_hub(&w, chat, blocked.clone(), true).await;
+            assert!(text_of(&response).0.starts_with("Report recorded"), "{response}");
+        }
+        assert!(text_of(&report_hub(&w, chat, report(prompt, "completed"), true).await).1);
+        assert_eq!(w.plan(id).lanes[0].tasks[0].state(), TaskState::Running);
+        w.go("export");
+        let blocked = w.lane(id, &lane_id, "worker blocked", |l| l.state() == LaneState::NeedsYou).await;
+        assert_eq!(blocked.tasks[1].state(), TaskState::Waiting);
+        assert!(w.creates().is_empty());
+        assert!(!has_tool(report_hub(&w, chat, list, true).await));
+        w.c.w.restart(true).await;
+        w.engine().hold_chief_wakes();
+        let persisted = w.plan(id);
+        assert_eq!(persisted.lanes[0], blocked);
+        let resolve = pb::ResolveWorkerAttempt {
+            plan_id: id.to_string(),
+            work_revision: persisted.work_revision,
+            lane_id: lane_id.clone(),
+            task_id: blocked.tasks[0].task_id.clone(),
+            prompt_id: prompt.to_string(),
+            resolution: "Fixture provided".into(),
+        };
+        w.engine()
+            .resolve_worker_attempt(resolve.clone())
+            .await
+            .expect("resume current attempt");
+        assert!(w.engine().resolve_worker_attempt(resolve).await.is_err());
+        w.held("resolved").await;
+        let current = w.plan(id).lanes[0].tasks[0]
+            .attempt
+            .as_ref()
+            .expect("new assignment")
+            .prompt_id
+            .clone();
+        assert_ne!(&current, prompt);
+        assert!(text_of(&report_hub(&w, chat, report(prompt, "completed"), true).await).1);
+        let response = report_hub(&w, chat, report(&current, "completed"), true).await;
+        assert!(text_of(&response).0.starts_with("Report recorded"), "{response}");
+        w.go("resolved");
+        w.held("next").await;
+        assert_eq!(w.plan(id).lanes[0].tasks[0].state(), TaskState::Done);
+        assert_eq!(w.prompts().iter().filter(|(_, text)| text.contains("Make the example")).count(), 1);
+        w.go("next");
+        let omitted = w
+            .lane(id, &lane_id, "unconfirmed after a reminder", |l| l.state() == LaneState::NeedsYou)
+            .await;
+        assert_eq!(
+            omitted.tasks[1].attempt.as_ref().expect("assignment").outcome(),
+            pb::WorkerOutcome::Unconfirmed
+        );
+        assert_eq!(
+            w.prompts()
+                .iter()
+                .filter(|(_, text)| text.contains("Report only on the work"))
+                .count(),
+            1
+        );
+        assert!(w.creates().is_empty());
+        w.c.w.registry.shutdown().await;
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn e4801_stop_wins_against_a_report_waiting_to_be_stored() {
+        let w = World::new().await;
+        w.gate("task", "Commit this task alone");
+        let mut lane = a_lane(&w, "the export", 1, off());
+        lane.tasks.push(a_lane(&w, "the example", 2, off()).tasks.remove(0));
+        let mut plan = a_plan(vec![lane]);
+        plan.thread_id = w.thread().await;
+        plan.requires_worker_reports = true;
+        w.start(&plan);
+        w.held("task").await;
+        let lane = &w.plan(&plan.plan_id).lanes[0];
+        let engine = w.engine();
+        let chat = w.c.listed(&lane.chat_id);
+        let prompt = &lane.tasks[0].attempt.as_ref().expect("assigned").prompt_id;
+        let caller = Caller {
+            device_id: CLI_DEVICE_ID.into(),
+            local: true,
+            connection: 7,
+            peer_pid: engine.agent_process(&chat.chat_id),
+        };
+        assert!(worker_report::offered(engine, &chat, None).await.is_some());
+        let guard = engine
+            .inner
+            .hub_calls
+            .register(caller.connection, &json!(1), &chat.chat_id)
+            .expect("live call");
+        let stop = pb::StopPlan {
+            plan_id: plan.plan_id.clone(),
+            lane_id: lane.lane_id.clone(),
+        };
+        let claim = json!({"assignment":prompt, "outcome":"completed", "summary":"Ready"});
+        // Queue the owner first, then the already authorized tool. Both
+        // requests must get past the same plan lock before writing.
+        let line = engine.plan_changes().await;
+        let (stopped, report, _) = tokio::join!(
+            biased;
+            engine.stop_plan(stop),
+            worker_report::submit(engine, &chat, claim, &guard, &caller),
+            async { drop(line) }
+        );
+        let stopped = stopped.expect("stopped");
+        assert!(matches!(
+            report,
+            None | Some(bastion_agent::hub::CallOutcome::Text { is_error: true, .. })
+        ));
+        let attempt = stopped.lanes[0].tasks[0].attempt.as_ref().expect("kept");
+        assert!(attempt.report.is_none());
+        assert_eq!(attempt.outcome(), pb::WorkerOutcome::Interrupted);
+        w.go("task");
+        w.c.turns(&chat.chat_id, 1).await;
+        assert_eq!(w.plan(&plan.plan_id), stopped);
+        assert_eq!(w.prompts().len(), 1);
+        assert!(w.creates().is_empty());
         w.c.w.registry.shutdown().await;
     }
 }

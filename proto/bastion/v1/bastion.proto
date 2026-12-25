@@ -334,6 +334,7 @@ message HostSnapshot {
   bool supports_checked_server_copy = 34;
   // CONTRACTS-vault-review.md. Validates the complete list on a named-key edit.
   bool supports_reviewed_vault_edits = 35;
+  bool supports_chief_work = 36;
   // Part 30 (CONTRACTS-30.md 2.3): Chief's home once made, the held actions
   // and the drafts, the open items, the proposed and the running plans.
   ChiefHome chief = 26;
@@ -793,6 +794,11 @@ message Command {
     ReadWorkspaceActivity read_workspace_activity = 401;
     CheckAgentServerCopy check_agent_server_copy = 402;
     RedisTarget read_redis_slow_log = 403;
+    StartReportedPlan start_reported_plan = 404;
+    ResolveWorkerAttempt resolve_worker_attempt = 405;
+    ReadChiefWork read_chief_work = 406;
+    ChangeChiefRequest change_chief_request = 407;
+    ChangeReportedPlan change_reported_plan = 408;
   }
 }
 
@@ -1001,6 +1007,7 @@ message CommandResult {
     WorkspaceActivity workspace_activity = 248;
     AgentServerCopy agent_server_copy = 249;
     RedisSlowLog redis_slow_log = 250;
+    ChiefWork chief_work = 251;
   }
 }
 
@@ -6468,6 +6475,151 @@ message AnswerCurrentChiefItem {
   ChiefItem expected_item = 2;
 }
 
+// CONTRACTS-chief-work.md. Absent report policy retains legacy turn semantics.
+enum WorkerOutcome {
+  WORKER_OUTCOME_UNSPECIFIED = 0;
+  WORKER_OUTCOME_COMPLETED = 1;
+  WORKER_OUTCOME_BLOCKED = 2;
+  WORKER_OUTCOME_PARTIAL = 3;
+  WORKER_OUTCOME_FAILED = 4;
+  WORKER_OUTCOME_UNCONFIRMED = 5;
+  WORKER_OUTCOME_INTERRUPTED = 6;
+}
+
+message WorkerReport {
+  WorkerOutcome outcome = 1;
+  string summary = 2;
+  string checks = 3;
+  string remaining = 4;
+  string question = 5;
+  string evidence = 6;
+}
+
+message WorkerAttempt {
+  string prompt_id = 1;
+  string turn_id = 2;
+  string original_prompt_id = 3;
+  bool report_only = 4;
+  WorkerReport report = 5;
+  WorkerOutcome outcome = 6;
+  // Only the assigned worker receives the text.
+  bool has_resolution = 7;
+  string agent = 8;
+  string model = 9;
+  string effort = 10;
+  string route_reason = 11;
+  uint64 workspace_created_ms = 12;
+  uint64 started_ms = 13;
+  uint64 ended_ms = 14;
+  string diagnostic = 15;
+}
+
+message StartReportedPlan {
+  string plan_id = 1;
+  bytes work_revision = 2;
+}
+
+message ChangeReportedPlan {
+  ChangePlan change = 1;
+  bytes work_revision = 2;
+}
+
+message ResolveWorkerAttempt {
+  string plan_id = 1;
+  bytes work_revision = 2;
+  string lane_id = 3;
+  string task_id = 4;
+  string prompt_id = 5;
+  string resolution = 6;
+}
+
+message ReadChiefWork {
+  string thread_id = 1;
+  string chat_id = 2;
+  string prompt_id = 3;
+  string request_id = 4;
+}
+
+enum ChiefLinkKind {
+  CHIEF_LINK_KIND_UNSPECIFIED = 0;
+  CHIEF_LINK_KIND_MESSAGE = 1;
+  CHIEF_LINK_KIND_TASK = 2;
+  CHIEF_LINK_KIND_ACTION = 3;
+  CHIEF_LINK_KIND_ITEM = 4;
+  CHIEF_LINK_KIND_QUESTION = 5;
+}
+
+message ChiefWorkLink {
+  ChiefLinkKind kind = 1;
+  string chat_id = 2;
+  string prompt_id = 3;
+  string action_id = 4;
+  string plan_id = 5;
+  string lane_id = 6;
+  string task_id = 7;
+  string item_id = 8;
+  uint32 number = 9;
+  bytes source_revision = 10;
+  bool unavailable = 11;
+}
+
+message ChiefRequest {
+  string request_id = 1;
+  string thread_id = 2;
+  string title = 3;
+  bytes revision = 4;
+  repeated ChiefWorkLink links = 5;
+}
+
+enum ChiefRequestEdit {
+  CHIEF_REQUEST_EDIT_UNSPECIFIED = 0;
+  CHIEF_REQUEST_EDIT_CREATE = 1;
+  CHIEF_REQUEST_EDIT_ATTACH = 2;
+  CHIEF_REQUEST_EDIT_DETACH = 3;
+}
+
+message ChangeChiefRequest {
+  ReadChiefWork target = 1;
+  bytes selection_revision = 2;
+  ChiefRequestEdit edit = 3;
+  string request_id = 4;
+  bytes revision = 5;
+  string title = 6;
+  ChiefWorkLink link = 7;
+}
+
+message ChiefEvidence {
+  string source = 1;
+  string summary = 2;
+  uint64 observed_ms = 3;
+  string head = 4;
+  string scope = 5;
+  string freshness = 6;
+}
+
+message ChiefWorkEntry {
+  ChiefWorkLink link = 1;
+  repeated string request_ids = 2;
+  string workspace_id = 3;
+  string chat_id = 4;
+  string title = 5;
+  string status = 6;
+  WorkerAttempt attempt = 7;
+  repeated WorkerAttempt previous = 8;
+  repeated ChiefEvidence evidence = 9;
+  optional uint64 input_tokens = 10;
+  optional uint64 output_tokens = 11;
+}
+
+message ChiefWork {
+  ReadChiefWork target = 1;
+  bytes selection_revision = 2;
+  uint64 checked_ms = 3;
+  bool cut = 4;
+  repeated ChiefRequest requests = 5;
+  repeated ChiefWorkEntry work = 6;
+}
+
 enum PlanState {
   PLAN_STATE_UNSPECIFIED = 0;
   PLAN_STATE_PROPOSED = 1;
@@ -6527,6 +6679,7 @@ message PlanTask {
   uint32 waits_for_item = 9;
   PlanTaskState state = 10;
   string problem = 11;
+  WorkerAttempt attempt = 12;
 }
 
 enum PlanStepKind {
@@ -6604,6 +6757,7 @@ message PlanLane {
   string problem = 16;
   // While it does not move: one line for the owner, for example "waits for your answer to 9".
   string waits = 17;
+  string route_reason = 18;
 }
 
 message Plan {
@@ -6620,6 +6774,8 @@ message Plan {
   uint64 ended_ms = 10;
   // When Chief or the owner last changed it.
   uint64 changed_ms = 11;
+  bool requires_worker_reports = 12;
+  bytes work_revision = 13;
 }
 
 // Answers `plan`.

@@ -206,6 +206,16 @@ public final class AppModel {
     /// The host IDs in the order of the host file.
     var order: [String] = []
     private var selectedTabID: String?
+    /// Only the latest New Terminal request can bring a tab forward.
+    private struct OpeningTab {
+        let commandID: String
+        let hostID: String
+        let connection: Connection
+        let workspaceID: String
+        var known: Set<String>
+        var reply: String?
+    }
+    private var openingTab: OpeningTab?
     /// A terminal that this app just opened, until its tab exists.
     private var openedTabID: String?
     let projectRun = ProjectRun()
@@ -250,6 +260,7 @@ public final class AppModel {
         work.isConnected = { [weak self] hostID in self?.hosts[hostID]?.connectionState == .ready }
         work.commandSteps = { [weak self] hostID in self?.hosts[hostID]?.state.commandSteps ?? [:] }
         work.showTerminal = { [weak self] terminalID in
+            self?.openingTab = nil
             self?.openedTabID = terminalID
             self?.render()
         }
@@ -279,6 +290,7 @@ public final class AppModel {
         // Card A42: the terminals, the editor and the Files drawer that the
         // buttons of part 5 open.
         chat.showTerminal = { [weak self] _, terminalID in
+            self?.openingTab = nil
             self?.openedTabID = terminalID
             self?.render()
         }
@@ -1075,6 +1087,7 @@ public final class AppModel {
         case .state(let state):
             // Kit sends welcome next. Publishing ready now would expose the previous Mac's identity.
             guard state != .ready else { return }
+            if openingTab?.hostID == hostID { openingTab = nil }
             host.connectionState = state
             host.state.clearTerminalActivity()
             host.toolSnapshotGeneration = nil
@@ -1125,6 +1138,10 @@ public final class AppModel {
             let (effect, change) = HostStore.reduce(&host.state, message, tools: host.tools)
             if case .resumeReset(let reset) = message.body, case .host = reset.state {
                 host.toolSnapshotGeneration = connections[hostID]
+                // New Terminal is available after welcome, before the first list.
+                if openingTab?.connection === host.connection {
+                    openingTab?.known.formUnion(host.state.terminals.map(\.id))
+                }
             }
             if host.state.seq != previous, case .hostEvent(let event) = message.body,
                case .terminalRemoved(let gone) = event.event {
@@ -1486,9 +1503,17 @@ public final class AppModel {
         }
         let sized = open.cols > 0
         if sized { sizedOpensInFlight += 1 }
+        let commandID = BastionID.make()
+        openingTab = OpeningTab(
+            commandID: commandID, hostID: hostID, connection: host.connection,
+            workspaceID: workspaceID, known: Set(host.state.terminals.map(\.id)))
+        defer {
+            if openingTab?.commandID == commandID, openingTab?.reply == nil { openingTab = nil }
+            render()
+        }
         let result: BNCommandResult
         do {
-            result = try await host.connection.run(.openTerminal(open))
+            result = try await host.connection.run(.openTerminal(open), id: commandID)
         } catch {
             if sized { settleHeldFrames(opened: nil) }
             throw error
@@ -1499,8 +1524,11 @@ public final class AppModel {
         switch result.result {
         case .terminal(let info):
             if sized { openedAtSize.insert(info.terminalID) }
-            openedTabID = info.terminalID
-            render()
+            if openingTab?.commandID == commandID {
+                openingTab?.reply = info.terminalID
+            } else if openingTab?.connection === host.connection {
+                openingTab?.known.insert(info.terminalID)
+            }
             return info.terminalID
         case .error(let error):
             notice("\(host.record.name) did not open a terminal: \(error.message)")
@@ -1680,6 +1708,7 @@ public final class AppModel {
     }
 
     public func select(_ terminalID: String) {
+        openingTab = nil
         selectedTabID = terminalID
         render()
     }
@@ -1961,6 +1990,11 @@ public final class AppModel {
         // workspace: the terminals that belong to none.
         let workspace = work.selected
         let workspaceID = workspace?.workspace.workspaceID ?? ""
+        if let openingTab, hosts[openingTab.hostID]?.connection !== openingTab.connection
+            || openingTab.workspaceID != workspaceID || (workspace != nil && openingTab.hostID != workspace?.hostID)
+        {
+            self.openingTab = nil
+        }
         // The chat of the workspace fills the middle (card A23): its
         // terminals are in the Terminal drawer then.
         chat.follow()
@@ -1972,6 +2006,13 @@ public final class AppModel {
         let shown = inputs.map { input in
             var input = input
             input.state.terminals.removeAll { $0.workspaceID != workspaceID && !chat.isAgentTerminal($0.id) }
+            // The list can arrive before the reply identifies our shell.
+            // Keep streaming, but present its tab and selection together.
+            if let openingTab, openingTab.hostID == input.chip.id, openingTab.reply == nil {
+                input.state.terminals.removeAll {
+                    $0.workspaceID == workspaceID && $0.name.isEmpty && !openingTab.known.contains($0.id) && !chat.isAgentTerminal($0.id)
+                }
+            }
             return input
         }
         // A terminal that the host named ("Setup", "GitHub login") shows that name.
@@ -1998,8 +2039,10 @@ public final class AppModel {
             setupsShown.insert(workspaceID)
             openedTabID = setup.id
         }
-        // A terminal that was just opened is selected before the list of
-        // its host holds it: the event of the list comes a moment later.
+        if let openingTab, let reply = openingTab.reply, tabs.contains(where: { $0.hostID == openingTab.hostID && $0.id == reply }) {
+            openedTabID = reply
+            self.openingTab = nil
+        }
         if let opened = openedTabID, tabs.contains(where: { $0.id == opened }) {
             selectedTabID = opened
             openedTabID = nil

@@ -107,6 +107,7 @@ struct NeedsYouChiefCard: View {
     var openWorkspace: (@MainActor () -> Void)?
     var openPlan: @MainActor () -> Void = {}
     var blocked = false
+    var workSession: ChiefWorkSession?
 
     @Environment(\.openURL) private var openURL
 
@@ -128,6 +129,11 @@ struct NeedsYouChiefCard: View {
                 .accessibilityAddTraits(.isHeader)
                 .accessibilityIdentifier(ids + ".title")
             content
+            if let workSession {
+                ChiefDecisionLinks(item: item, session: workSession).id(workSession.id)
+                    .padding(.top, N.titleTop)
+                    .tint(C.accent)
+            }
             answers.disabled(blocked)
             if let failure = chief.failure { failureLine(failure) }
         }

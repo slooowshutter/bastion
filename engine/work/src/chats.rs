@@ -583,6 +583,8 @@ struct Run {
     digest: u64,
     /// The digest of now differs: it stops when no turn runs.
     stale: bool,
+    /// Whether the process started with a worker report tool in its MCP list.
+    report_tool: bool,
     /// The check of 5.10 passed at the start of this process (a Claude
     /// process: card E66 sets it at the Claude start). The end of each turn
     /// of the workspace checks such a process again (CONTRACTS-5.md 5.10).
@@ -1099,7 +1101,7 @@ fn read_kind(store: &Store, agent: &str) -> Result<AgentKind, EngineError> {
 /// `model` (17.2): with `model` empty, the first of the provider's
 /// `models`, as `<provider>/<model>` for an ACP agent. `None` when the
 /// entry has no provider, or `model` is not empty.
-fn provider_model(agent: &pb::Agent, model: &str) -> Option<String> {
+pub(crate) fn provider_model(agent: &pb::Agent, model: &str) -> Option<String> {
     let provider = agent.model_provider.as_ref().filter(|_| model.is_empty())?;
     let first = provider.models.first()?;
     match kind_of_entry(agent) {
@@ -1408,6 +1410,20 @@ impl Engine {
 
     #[cfg(not(test))]
     async fn pause_point(&self, _name: &str) {}
+
+    /// Sequence-only progress stays off the host stream. Sample it without
+    /// subscribing to the journal or waiting on a busy chat.
+    pub(crate) fn worker_activity(&self, chat_id: &str) -> Result<Option<(pb::Chat, bool)>, EngineError> {
+        let Some(chat) = self.chats().all.lock().map_err(poisoned)?.get(chat_id).cloned() else {
+            return Ok(None);
+        };
+        let Ok(st) = chat.state.try_lock() else { return Ok(None) };
+        let tool = st.open.iter().any(|open| {
+            matches!(&open.started.body,
+            Some(EventBody::ItemStarted(item)) if item.item.as_ref().is_some_and(|item| item.kind() == pb::ItemKind::ToolCall))
+        });
+        Ok(Some((st.chat(), tool)))
+    }
 
     /// The chat of an ID. `NOT_FOUND` for none.
     fn chat(&self, chat_id: &str) -> Result<Arc<Chat>, EngineError> {
@@ -2472,6 +2488,7 @@ impl Engine {
             hooks: HashSet::new(),
             digest: 0,
             stale: false,
+            report_tool: self.queued_report_tool(st).unwrap_or_default(),
             config_checked: false,
             config_refused: false,
             // Each kind sets the mode of its start right after this.
@@ -2627,7 +2644,7 @@ impl Engine {
         } else if st.process.is_some() && st.run.as_ref().is_some_and(|run| run.config_refused) {
             // CONTRACTS-5.md 5.10: the place changed during this turn.
             self.begin_stop(chat, st, "stopped");
-        } else if self.wants_default_model(st) || self.wants_new_session(st) || self.wants_new_tools(st) {
+        } else if self.wants_default_model(st) || self.wants_new_session(st) || self.wants_new_tools(st, self.queued_report_tool(st)) {
             self.begin_stop(chat, st, "stopped");
             st.want_start = !st.queue.is_empty();
         } else {
@@ -2964,16 +2981,36 @@ impl Engine {
         st.process.is_some() && st.holds_old_session()
     }
 
+    /// None when there is no new head. Never restart merely because an
+    /// agent is idle or handling the automatic continuation of a limit.
+    fn queued_assignment(&self, st: &State) -> Result<Option<bool>, EngineError> {
+        let Some(head) = st.queue.first().filter(|_| st.again.is_none()) else {
+            return Ok(None);
+        };
+        crate::chief::worker_report::queued(self, &st.chat(), &head.row.prompt_id, &head.row.author).map(Some)
+    }
+
+    fn queued_report_tool(&self, st: &State) -> Option<bool> {
+        match self.queued_assignment(st) {
+            Ok(needed) => needed,
+            Err(error) => {
+                tracing::warn!(%error, "Cannot verify the tools of a queued worker");
+                None
+            }
+        }
+    }
+
     /// True when the tools of the live process changed (CONTRACTS-4.md
     /// 10.6), or the approval mode that the chat runs in is not the one
     /// that the process started in (CONTRACTS-12.md 9.6): it is stopped
     /// when no turn runs, and the next one starts with the new command
     /// line. A mode that cannot be read counts as changed.
-    fn wants_new_tools(&self, st: &State) -> bool {
+    fn wants_new_tools(&self, st: &State, report_tool: Option<bool>) -> bool {
         let Some(run) = st.run.as_ref().filter(|_| st.process.is_some()) else {
             return false;
         };
         run.stale
+            || report_tool.is_some_and(|needed| needed != run.report_tool)
             || match self.chat_approval_mode(&st.row.chat_id, &st.row.agent) {
                 Ok(mode) => mode != run.mode,
                 Err(error) => {
@@ -3183,6 +3220,24 @@ impl Engine {
             }
             return;
         }
+        // This lock also serializes model and effort changes. Recheck on
+        // every return from startup, before the queued prompt starts a turn.
+        let report_tool = match self.queued_assignment(st) {
+            Ok(needed) => needed,
+            Err(error) => {
+                tracing::warn!(%error, chat = %chat.chat_id, "Held a queued worker prompt");
+                self.notice_with(
+                    chat,
+                    st,
+                    pb::NoticeLevel::Error,
+                    "The queued assignment could not be verified. Restore its worker, model and effort before retrying, or cancel it.",
+                    "retry",
+                    "",
+                );
+                self.end_start(chat, st, steps::Outcome::Failed);
+                return;
+            }
+        };
         match (&st.run, st.process.is_some()) {
             (None, _) if !asked => {}
             // A start beside the lock runs: it gives the head when it is ready.
@@ -3198,7 +3253,9 @@ impl Engine {
             (Some(run), true) if run.ready && !run.toggles.is_empty() => {}
             // The head waits for a process with the default model, or with
             // no session of before.
-            (Some(run), true) if run.ready && (self.wants_default_model(st) || self.wants_new_session(st) || self.wants_new_tools(st)) => {
+            (Some(run), true)
+                if run.ready && (self.wants_default_model(st) || self.wants_new_session(st) || self.wants_new_tools(st, report_tool)) =>
+            {
                 self.begin_stop(chat, st, "stopped");
                 st.want_start = true;
             }
@@ -5475,6 +5532,32 @@ mod e3201_tests {
                 chat_id: chat.chat_id.clone(),
             })),
         }
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn e4802_worker_observation_keeps_sequence_progress_missing_from_the_host_snapshot() -> Result<(), EngineError> {
+        let (c, id) = fixture("held-turn").await;
+        c.wait_listed(&id, "running", |listed| listed.state() == pb::SessionState::Running)
+            .await;
+        let engine = &c.w.engine;
+        let chat = engine.chat(&id)?;
+        let seq = {
+            let mut st = chat.state.lock().await;
+            engine.notice(&chat, &mut st, pb::NoticeLevel::Info, "still working");
+            engine.publish_chat(&mut st);
+            st.row.last_seq
+        };
+        assert!(c.listed(&id).last_seq < seq);
+        for _ in 0..2 {
+            let Some((observed, tool)) = engine.worker_activity(&id)? else {
+                return Err(EngineError::invalid("missing worker observation"));
+            };
+            assert_eq!(observed.last_seq, seq);
+            assert!(!tool);
+        }
+        c.interrupt(&id).await;
+        c.w.registry.shutdown().await;
+        Ok(())
     }
 
     #[tokio::test(flavor = "multi_thread")]

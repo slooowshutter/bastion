@@ -934,6 +934,28 @@ public actor Connection {
         return result
     }
 
+    /// These commands can contain private owner input or start a new worker. Never replay after a disconnect.
+    func chiefWorkReply(_ command: BNCommand.OneOf_Body, generation: Int, host: String) async throws -> BNCommandResult.OneOf_Result {
+        switch command {
+        case .readChiefWork, .changeChiefRequest, .startReportedPlan, .changeReportedPlan, .resolveWorkerAttempt: break
+        default: throw Self.otherKind
+        }
+        try Task.checkCancellation()
+        try checkTarget(generation, host)
+        guard BastionID.isValid(host) else { throw ConnectionError.stopped }
+        let id = BastionID.make()
+        let reply = try await enqueue(command, id: id, boundTo: generation)
+        try Task.checkCancellation()
+        try checkTarget(generation, host)
+        guard reply.commandID == id, reply.unknownFields.data.isEmpty, let result = reply.result else { throw Self.otherKind }
+        if case .error(let error) = result {
+            guard error.unknownFields.data.isEmpty, error.code != .unspecified else { throw Self.otherKind }
+            if case .UNRECOGNIZED = error.code { throw Self.otherKind }
+            throw CommandError(code: error.code, message: "The Mac declined the request. Review the current work.")
+        }
+        return result
+    }
+
     /// This private history belongs to one checked pairing, never to a replacement connection.
     public func chiefAnswers(
         _ window: ChiefAnswerReport.Window, generation: Int, expectedHostID: String
@@ -2789,6 +2811,8 @@ public actor Connection {
             throw CommandError(code: .failedPrecondition, message: "Recent turns require the current Mac connection.")
         case .readProjectMerges:
             throw CommandError(code: .failedPrecondition, message: "GitHub merges require the current Mac connection.")
+        case .startReportedPlan, .changeReportedPlan, .resolveWorkerAttempt, .readChiefWork, .changeChiefRequest:
+            throw CommandError(code: .failedPrecondition, message: "Review Chief work on the current Mac connection.")
         case .readChiefAnswers, .answerCurrentChiefItem:
             throw CommandError(code: .failedPrecondition, message: "Chief answers require the current Mac connection.")
         case .readProjectPrompt, .setProjectPrompt:
