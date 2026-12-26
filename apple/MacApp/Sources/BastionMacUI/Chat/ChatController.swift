@@ -129,6 +129,7 @@ public final class ChatController {
     /// A chat that this app just made, until its host lists it.
     private var made: [ChatKey: BNChat] = [:]
     private var expanded: [String: Set<String>] = [:]
+    private var fullChiefTranscripts = Set<ChatKey>()
     private var drafts: [String: String] = [:]
     private var unsavedDrafts: Set<String> = []
     private var draftSaver: Task<Void, Never>?
@@ -779,7 +780,41 @@ public final class ChatController {
         }
         // Card A3002 (10.3 rule 4): in a thread of Chief, a wake is drawn folded to its first event.
         let thread = workHost(shown.hostID)?.work.isChiefThread(shown.chatID) == true
-        if list.foldsWakes != thread { list.foldsWakes = thread }
+        if list.foldsWakes != thread {
+            list.foldsWakes = thread
+            slot.rowsAreStale = true
+        }
+        let transcript = ChatKey(hostID: shown.hostID, chatID: shown.chatID)
+        let full = fullChiefTranscripts.contains(transcript)
+        if thread {
+            let session = MacChiefWork.session(shown.hostID, thread: shown.chatID, app: fileReview?.feedApp) { [weak self, weak slot] in
+                guard let self, let slot else { return false }
+                return self.frontSlot === slot && self.shown == shown && !self.replays(slot)
+            }
+            pane.showChiefWork(MacChiefWorkBar(full: full, session: session, chat: { [weak self, weak slot] in
+                guard let self, let slot, self.frontSlot === slot, !self.replays(slot),
+                      let link = self.connection(shown.hostID), slot.model?.holdsCurrentTranscript(on: link) == true
+                else { return nil }
+                return self.state(in: shown)
+            }, toggle: { [weak self, weak slot] in
+                guard let self, let slot, self.slots[shown.chatID] === slot else { return }
+                if full { self.fullChiefTranscripts.remove(transcript) } else { self.fullChiefTranscripts.insert(transcript) }
+                slot.rowsAreStale = true
+                self.renderPane(slot)
+            }, open: { [weak pane] entry in
+                guard let pane, let dock = pane.window?.windowController as? DockWindowController else { return }
+                if entry.link.kind == .item {
+                    dock.showNeedsYou(nil)
+                    dock.dashboard?.model.pickNeedsYou(NeedsYouKey.chief(shown.hostID, entry.link.itemID))
+                } else if !entry.link.planID.isEmpty {
+                    ChiefAsk.showPlan(entry.link.planID, from: pane)
+                } else if !entry.workspaceID.isEmpty, let model = dock.dashboard?.model {
+                    DashboardPlans.of(model).openWorkspace(shown.hostID, entry.workspaceID, entry.chatID)
+                }
+            }))
+        } else {
+            pane.showChiefWork(nil)
+        }
         // Card A945b: in a workspace that moves or moved, the buttons of the
         // list that would send are off, with the reason.
         let moved = movedReason(of: shown)
@@ -821,7 +856,14 @@ public final class ChatController {
                 guard let self, let slot, !slot.rowsAreStale else { return }
                 reference.open(path, from: slot, in: self)
             }
-            list.setRows(rows, hasOlder: state.hasOlder && slot.model != nil, state: state, chat: shown, artifacts: artifacts,
+            let visible: [ChatRow]
+            if thread && !full {
+                let quiet = QuietChief(state)
+                visible = rows.filter { !quiet.hides($0) }
+            } else {
+                visible = rows
+            }
+            list.setRows(visible, hasOlder: state.hasOlder && slot.model != nil, state: state, chat: shown, artifacts: artifacts,
                          dataChips: slot.sentData?.displayed(in: state) ?? [:])
         }
         pane.parent = parentLink(of: record, in: shown)

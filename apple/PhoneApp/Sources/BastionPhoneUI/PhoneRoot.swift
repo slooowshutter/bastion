@@ -678,6 +678,7 @@ struct PhoneLiveRoot: View {
     /// The phone watches one chat at a time: a chat opened in one tab closes
     /// the screens of the other (`onChange` of both paths).
     @State private var needsPath: [PhoneLiveRoute] = []
+    @State private var requestedChief: NeedsYouChiefKey?
     /// The answers of the test items sent from this phone.
     @State private var answers = NeedsYouAnswers()
     /// The drawer of the Drawer design, and the sheets it opens.
@@ -1199,6 +1200,7 @@ struct PhoneLiveRoot: View {
                     NeedsYouScreen(
                         values: needs, actions: needsActions(shipping), answers: answers, failedStarts: failedStarts(),
                         failedTurns: failedTurns(), working: workingWhenEmpty(),
+                        requestedChief: $requestedChief,
                         approvalSource: tab == .needsYou && loaded && needsPath.isEmpty && !drawerOpen && showing == nil
                             && ideaFlow.sheet == nil && ideaFlow.viewing == nil ? notifier : nil,
                         review: { ref, workspaceID in
@@ -1442,7 +1444,24 @@ struct PhoneLiveRoot: View {
         switch route {
         case .thread(let recordID, let chatID):
             PhoneChiefThreadLive(
-                model: model, recordID: recordID, chatID: chatID, back: back, focusOnOpen: threadsMadeHere.contains(chatID), hostRow: actions)
+                model: model, recordID: recordID, chatID: chatID, back: back, focusOnOpen: threadsMadeHere.contains(chatID),
+                hostRow: actions, openWork: { entry in
+                    guard chiefPath.last == route, tab == .chief else { return }
+                    if entry.link.kind == .item {
+                        requestedChief = NeedsYouChiefKey(recordID: recordID, itemID: entry.link.itemID)
+                        needsPath = []
+                        tab = .needsYou
+                    } else if !entry.link.planID.isEmpty {
+                        chiefActions.showPlan(recordID, entry.link.planID)
+                    } else if PhoneRoot.canOpen(workspaceID: entry.workspaceID, recordID: recordID, in: model.hosts) {
+                        if !entry.chatID.isEmpty, let host = model.hosts.first(where: { $0.id == recordID }),
+                           host.work.chats(ofWorkspace: entry.workspaceID).contains(where: { $0.chatID == entry.chatID }) {
+                            model.watchChat(entry.chatID, on: recordID)
+                        }
+                        path = [.chat(recordID: recordID, workspaceID: entry.workspaceID)]
+                        tab = .workspaces
+                    }
+                })
         case .plan(let recordID, let planID):
             // Card A3012: a lane's workspace opens as the first screen of the workspaces' place, which comes forward.
             PhonePlanLive(

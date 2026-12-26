@@ -528,9 +528,10 @@ struct ChiefThreadScreen: View {
     var focusOnOpen = false
     /// The clock of the strip: a picture pins it.
     var stripNow: @Sendable () -> Date = { PhoneChiefSample.now }
+    var workBar: PhoneChiefWorkBar?
 
     var body: some View {
-        ChatScreen(values: values, actions: actions, focusOnOpen: focusOnOpen, stripNow: stripNow)
+        ChatScreen(values: values, actions: actions, focusOnOpen: focusOnOpen, stripNow: stripNow, chiefWorkBar: workBar)
     }
 }
 
@@ -585,13 +586,15 @@ struct PhoneChiefThreadLive: View {
     var hostRow: WorkspacesActions = .none
 
     @Environment(\.phoneChief) private var chief
+    var openWork: (BNChiefWorkEntry) -> Void = { _ in }
+    @State private var full = false
     @State private var opened = false
 
     var body: some View {
         Group {
             let clock = model.hostClock(of: recordID)
             if let values = PhoneRoot.chiefThreadValues(of: model, recordID: recordID, now: clock.now()) {
-                ChiefThreadScreen(values: values, actions: actions, focusOnOpen: focusOnOpen)
+                content(values)
                     .environment(\.chiefStripClock, clock)
             } else if opened, PhoneRoot.chiefThreadIsGone(model: model, recordID: recordID, chatID: chatID) {
                 PhoneNothingToShow(text: "This thread is not on \(ChatScreen.hostName(PhoneRoot.hostName(of: model, recordID: recordID))) any more.", back: back)
@@ -607,6 +610,22 @@ struct PhoneChiefThreadLive: View {
             }
             opened = true
         }
+    }
+
+    private func content(_ input: ChatValues) -> ChiefThreadScreen {
+        var values = input
+        guard let chat = model.chat, chat.chatID == chatID, model.chatRecordID == recordID,
+              !values.catchingUp, chat.state.chat.chatID == chatID else {
+            return ChiefThreadScreen(values: values, actions: actions, focusOnOpen: focusOnOpen)
+        }
+        let session = PhoneChiefWork.session(recordID, thread: chatID, model: model) { [weak model, weak chat, recordID] in
+            guard let model, let chat, let connection = model.connection(ofRecord: recordID) else { return false }
+            return model.chat === chat && model.chatRecordID == recordID && !model.chatCatchingUp
+                && chat.holdsCurrentTranscript(on: connection)
+        }
+        if !full { values.blocks = PhoneChiefWork.visible(values.blocks, in: chat.state) }
+        let bar = PhoneChiefWorkBar(session: session, chat: chat.state, full: $full, open: openWork)
+        return ChiefThreadScreen(values: values, actions: actions, focusOnOpen: focusOnOpen, workBar: bar)
     }
 
     private var actions: ChatActions {

@@ -148,6 +148,7 @@ impl HostNumbers {
             snapshot.supports_workspace_pins = false;
             snapshot.supports_idea_deletion = false;
             snapshot.supports_checked_chief_answers = false;
+            snapshot.supports_chief_work = false;
             snapshot.supports_checked_server_copy = false;
             snapshot.supports_reviewed_vault_edits = false;
             snapshot.organizations.iter_mut().for_each(old_organization);

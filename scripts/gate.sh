@@ -136,6 +136,10 @@ step() {  # step <name> <command...>
 # run, and the gate passed (found after A920: LeadMainLoop.swift in the
 # tests of MacApp).
 swift_test() {
+    # Keep a login shell's prompt from wrapping the text checked in the Setup tab.
+    if [ "$2" = apple/MacApp ]; then
+        local -x ENV="$root/scripts/mac-test-prompt.sh"
+    fi
     # With skips, leave selection to SwiftPM as usual.
     if [ "$#" -eq 2 ] && [ -n "${BASTION_MAC_TEST_BATCH_SIZE:-}" ]; then
         case "$2" in

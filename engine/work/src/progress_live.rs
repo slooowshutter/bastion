@@ -58,7 +58,7 @@ struct Shared {
     reviews: Mutex<HashMap<String, Seen>>,
     /// The workspaces whose review file is being looked at: a folder that
     /// does not answer holds one thread, never one more for each look.
-    looking: Mutex<HashSet<String>>,
+    looking: Mutex<HashMap<String, Arc<tokio::sync::Mutex<()>>>>,
     /// One computation and publish at a time: an older result never
     /// takes the place of a newer one.
     turn: tokio::sync::Mutex<()>,
@@ -71,11 +71,17 @@ fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
 }
 
 impl Shared {
+    fn review_lock(&self, id: &str) -> Arc<tokio::sync::Mutex<()>> {
+        lock(&self.looking).entry(id.to_owned()).or_default().clone()
+    }
+
     fn mark_dirty(&self, workspace_id: String) {
         lock(&self.dirty).ids.insert(workspace_id);
     }
 
     fn mark_all(&self) {
+        // A slow read can outlive an archive and restore of the same workspace.
+        lock(&self.looking).retain(|_, gate| Arc::strong_count(gate) > 1);
         lock(&self.dirty).all = true;
     }
 }
@@ -261,34 +267,43 @@ impl Engine {
     /// Looks at the review file of a git workspace (7.4 rule 2) and gives
     /// its items. The file is read again only when it changed, with one
     /// warning in the log for each change to a file that breaks a rule. A
-    /// look waits at most `FOLDER_ACCESS_WAIT`, and only one runs for a
-    /// workspace: while one has not ended, the items of the last look count.
-    pub(crate) async fn review_of(&self, workspace_id: &str) -> Review {
-        let shared = self.inner.progress.shared.clone();
+    /// background refresh can use the previous view. An answer must check
+    /// the current file, even if a refresh started before the file changed.
+    pub(crate) async fn review_of(&self, workspace_id: &str, for_answer: bool) -> Review {
+        let shared = &self.inner.progress.shared;
+        let deadline = Instant::now() + FOLDER_ACCESS_WAIT;
+        let gate = shared.review_lock(workspace_id);
+        let permit = if for_answer {
+            match tokio::time::timeout_at(deadline, gate.lock_owned()).await {
+                Ok(permit) => permit,
+                Err(error) => {
+                    tracing::warn!(%error, workspace = %workspace_id, "the current review could not be verified in time");
+                    return Review::default();
+                }
+            }
+        } else {
+            let Ok(permit) = gate.try_lock_owned() else {
+                // The caller publishes from the cache without blocking other workspaces.
+                return Review::default();
+            };
+            permit
+        };
         let before = lock(&shared.reviews).get(workspace_id).cloned();
         let last = || before.as_ref().map(|seen| seen.review.clone()).unwrap_or_default();
-        if !lock(&shared.looking).insert(workspace_id.to_string()) {
-            return last();
-        }
         let folder = self.paths().workspace(workspace_id);
-        let (ended, id) = (shared.clone(), workspace_id.to_string());
         let seen = before.as_ref().map(|seen| seen.stamp);
-        let look = tokio::task::spawn_blocking(move || {
-            let looked = look_review(&folder, seen);
-            lock(&ended.looking).remove(&id);
-            looked
-        });
-        let (stamp, read) = match tokio::time::timeout(FOLDER_ACCESS_WAIT, look).await {
+        // Keep the permit through the cache write, or until a timed-out disk read actually ends.
+        let look = tokio::task::spawn_blocking(move || (permit, look_review(&folder, seen)));
+        let (_permit, (stamp, read)) = match tokio::time::timeout_at(deadline, look).await {
             Ok(Ok(looked)) => looked,
             Ok(Err(error)) => {
-                lock(&shared.looking).remove(workspace_id);
                 tracing::warn!(%error, workspace = %workspace_id, "the review file of a workspace could not be looked at");
-                return last();
+                return Review::default();
             }
             // The look goes on alone; the next one starts after it.
             Err(_) => {
                 tracing::warn!(workspace = %workspace_id, "the folder .context of a workspace did not answer in time");
-                return last();
+                return Review::default();
             }
         };
         let review = match read {
@@ -318,7 +333,7 @@ impl Engine {
         // holds no other workspace.
         match self.with_progress(workspace_id) {
             Ok(Some(_)) => {
-                self.review_of(workspace_id).await;
+                self.review_of(workspace_id, false).await;
             }
             Ok(None) => {}
             Err(error) => {
@@ -442,5 +457,63 @@ impl Engine {
         while let Some(due) = self.refresh_progress(workspace_id).await {
             tokio::time::sleep_until(due).await;
         }
+    }
+}
+
+#[cfg(test)]
+#[allow(clippy::duplicate_mod)]
+#[path = "../tests/common/mod.rs"]
+mod world;
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn e1712_workspace_cleanup_keeps_a_pending_review_read_exclusive() {
+        let w = world::engine_world::EngineWorld::new("exit 1").await;
+        let shared = &w.engine.inner.progress.shared;
+        let reading = shared.review_lock("gone").lock_owned().await;
+        assert!(w.engine.refresh_progress("gone").await.is_none());
+        shared.mark_all();
+        assert!(shared.review_lock("gone").try_lock_owned().is_err());
+        drop(reading);
+        shared.mark_all();
+        assert!(!lock(&shared.looking).contains_key("gone"));
+        w.registry.shutdown().await;
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn e1712_answer_waits_for_the_current_review_during_a_refresh() -> Result<(), Box<dyn std::error::Error>> {
+        let w = world::engine_world::EngineWorld::new("exit 1").await;
+        let project = w.project("review", "").await;
+        let id = w.workspace(&project.project_id).await.workspace_id;
+        let shared = &w.engine.inner.progress.shared;
+        let refreshing = shared.review_lock(&id).lock_owned().await;
+        let folder = w.folder(&id).join(".context");
+        tokio::fs::create_dir_all(&folder).await?;
+        tokio::fs::write(folder.join("review.json"), r#"{"items":[{"id":"billing","title":"Billing"}]}"#).await?;
+        let answer = pb::AnswerTestItem {
+            workspace_id: id.clone(),
+            item_id: "billing".into(),
+            answer: pb::TestAnswer::Works as i32,
+            ..Default::default()
+        };
+        let pending = w.engine.answer_test_item(&answer);
+        tokio::pin!(pending);
+        tokio::select! {
+            biased;
+            result = &mut pending => panic!("answered using the old review: {result:?}"),
+            () = tokio::task::yield_now() => {}
+        }
+        assert!(w.engine.store(|s| s.test_answers(&id))?.is_empty());
+        drop(refreshing);
+        pending.await?;
+        let saved = w.engine.store(|s| s.test_answers(&id))?;
+        assert_eq!(saved.len(), 1);
+        assert_eq!(saved[0].title, "Billing");
+        assert_eq!(saved[0].answer, pb::TestAnswer::Works);
+        w.registry.shutdown().await;
+        Ok(())
     }
 }

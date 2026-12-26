@@ -20,6 +20,7 @@ use bastion_term::registry::Caller;
 use crate::attachments;
 use crate::chats::Chat;
 use crate::chats::hub_approval::{self, Asked};
+use crate::chief::worker_report;
 use crate::engine::{Engine, failed, workspace_folder};
 use crate::helpers::{self, lock};
 use crate::tool_memory::ChatFacts;
@@ -65,7 +66,15 @@ impl Engine {
         let empty = || pb::HubReply { reply: String::new() };
         // (1) The size check and the context of part 3.
         let (chat, context) = self.hub_context(&call)?;
-        let chat = chat.state.lock().await.chat();
+        let (chat, starting) = {
+            let state = chat.state.lock().await;
+            let starting = state
+                .queue
+                .first()
+                .filter(|_| state.turn.is_none() && state.process.is_some() && state.run.as_ref().is_some_and(|r| r.report_tool))
+                .map(|head| head.row.prompt_id.clone());
+            (state.chat(), starting)
+        };
         // (2) The tools of the chat, from memory (4.2 rule 8).
         let chat_facts = self.chat_facts(&chat)?;
         let input = self.tool_memory().await?.input_for(&chat_facts);
@@ -84,7 +93,10 @@ impl Engine {
         // so that a call of one is an unknown tool. The rest of the list is
         // as it is (a thread still has no `run_agent`).
         let mut tools = self.with_chief_tools(&chat, tools);
-        let is_chief = |tool: &HubTool| matches!(tool.kind, HubToolKind::Chief(_));
+        if let Some(tool) = worker_report::offered(self, &chat, starting.as_deref()).await {
+            tools.push(tool);
+        }
+        let is_chief = |tool: &HubTool| matches!(tool.kind, HubToolKind::Chief(_) | HubToolKind::WorkerReport);
         if tools.iter().any(is_chief) && !self.chief_answers(caller, &chat.chat_id).await {
             tools.retain(|tool| !is_chief(tool));
         }
@@ -131,6 +143,7 @@ impl Engine {
             HubToolKind::SendFeedback => Some(self.send_feedback(&chat, &arguments)),
             // Part 30 (CONTRACTS-30.md section 5): `chief/`.
             HubToolKind::Chief(tool) => self.chief_tool(*tool, &chat, arguments, &guard).await,
+            HubToolKind::WorkerReport => worker_report::submit(self, &chat, arguments, &guard, caller).await,
             // `step` answers `workspace_info` itself.
             HubToolKind::WorkspaceInfo => Some(CallOutcome::Text {
                 text: "internal: workspace_info is answered by the hub".to_string(),
@@ -159,7 +172,7 @@ impl Engine {
     /// itself (local, with no peer pid: the local socket serves no
     /// connection without one). A refusal is logged once for each
     /// connection, with the pid and the chat, never the arguments.
-    async fn chief_answers(&self, caller: &Caller, chat_id: &str) -> bool {
+    pub(crate) async fn chief_answers(&self, caller: &Caller, chat_id: &str) -> bool {
         let Some(ProcessIdentity { pid, .. }) = caller.peer_pid else {
             return caller.local;
         };

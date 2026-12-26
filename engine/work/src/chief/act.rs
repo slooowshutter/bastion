@@ -124,7 +124,7 @@ pub(crate) struct State {
     /// and the limit of the drafts count what the call before stored, and a
     /// change of level is never between the read of a held action and its
     /// act.
-    making: tokio::sync::Mutex<()>,
+    making: Arc<tokio::sync::Mutex<()>>,
     /// Rule 7 of section 3, by workspace: what the events of its chats said
     /// of the owner so far. Made again from the journals after a restart.
     owners: Mutex<HashMap<String, OwnerWords>>,
@@ -137,7 +137,7 @@ impl Default for State {
         State {
             taken: Mutex::new(HashSet::new()),
             clock: watch::channel(None).0,
-            making: tokio::sync::Mutex::new(()),
+            making: Arc::default(),
             owners: Mutex::new(HashMap::new()),
             publishing: Mutex::new(()),
         }
@@ -305,16 +305,40 @@ pub(crate) fn tools() -> Vec<HubTool> {
     ];
     let asks = "The owner is asked first, every time, and it runs only after his yes.";
     let hold = CHIEF_UNDO_WAIT.as_secs();
-    let tool = |tool: ChiefTool, description: &str, required: &[(&str, &str)], optional: &[(&str, &str)]| {
-        let properties: serde_json::Map<String, Value> = required
-            .iter()
-            .chain(optional)
-            .map(|(name, says)| (name.to_string(), json!({ "type": "string", "description": says })))
-            .collect();
-        let names: Vec<&str> = required.iter().map(|(name, _)| *name).collect();
-        let schema = json!({ "type": "object", "properties": properties, "required": names });
-        hub_tool(tool, description, schema, false)
-    };
+    let tool =
+        |tool: ChiefTool, description: &str, required: &[(&str, &str)], optional: &[(&str, &str)]| {
+            let mut properties: serde_json::Map<String, Value> = required
+                .iter()
+                .chain(optional)
+                .map(|(name, says)| (name.to_string(), json!({ "type": "string", "description": says })))
+                .collect();
+            if matches!(tool, ChiefTool::Send | ChiefTool::StartChat | ChiefTool::StartWorkspace) {
+                let field = if matches!(tool, ChiefTool::Send) { "text" } else { "prompt" };
+                let plain = properties.remove(field).unwrap_or_default();
+                properties.insert(field.into(), json!({
+                "description": "Use a string for a message or an object with a brief to require a worker report.",
+                "anyOf": [plain, {
+                    "type": "object", "additionalProperties": false, "required": ["brief"],
+                    "properties": {
+                        "brief": {"type":"string", "minLength":1, "description":"The assignment and how to check it."},
+                        "requests": {
+                            "type":"array", "description":"Link each outcome to exact delivered prompt IDs in this Chief conversation.",
+                            "items": {
+                                "type":"object", "additionalProperties":false, "required":["title","prompts"],
+                                "properties": {
+                                    "title":{"type":"string","minLength":1},
+                                    "prompts":{"type":"array","minItems":1,"items":{"type":"string","minLength":1}}
+                                }
+                            }
+                        }
+                    }
+                }]
+            }));
+            }
+            let names: Vec<&str> = required.iter().map(|(name, _)| *name).collect();
+            let schema = json!({ "type": "object", "properties": properties, "required": names });
+            hub_tool(tool, description, schema, false)
+        };
     vec![
         tool(
             ChiefTool::Send,
@@ -383,6 +407,35 @@ pub(crate) fn tools() -> Vec<HubTool> {
     ]
 }
 
+// Keep the direct tools' arguments stable. Only an explicit assignment
+// object inside the message opts into worker reporting.
+fn action_arguments(tool: ChiefTool, mut arguments: Value) -> Result<Value, &'static str> {
+    let field = match tool {
+        ChiefTool::Send => "text",
+        ChiefTool::StartChat | ChiefTool::StartWorkspace => "prompt",
+        _ => return Ok(arguments),
+    };
+    if arguments.get("requires_worker_report").is_some() || arguments.get("requests").is_some() {
+        return Err("Put the brief and requests inside the message object.");
+    }
+    if let Some(assignment) = arguments.get_mut(field).and_then(Value::as_object_mut) {
+        let brief = assignment
+            .remove("brief")
+            .filter(Value::is_string)
+            .ok_or("Give the worker a brief.")?;
+        let requests = assignment.remove("requests");
+        if !assignment.is_empty() {
+            return Err("An assignment accepts only brief and requests.");
+        }
+        arguments[field] = brief;
+        arguments["requires_worker_report"] = Value::Bool(true);
+        if let Some(requests) = requests {
+            arguments["requests"] = requests;
+        }
+    }
+    Ok(arguments)
+}
+
 /// Runs one call of `tool` (one of the nine of 5.2) of the thread `chat`.
 ///
 /// `send`, `start_workspace`, `start_chat` and `stop_chat` make an action,
@@ -406,6 +459,10 @@ pub(crate) async fn call(engine: &Engine, tool: ChiefTool, chat: &pb::Chat, argu
     if !engine.is_thread(chat) {
         return refused("Only a thread of Chief has this tool.");
     }
+    let arguments = match action_arguments(tool, arguments) {
+        Ok(value) => value,
+        Err(reason) => return refused(reason),
+    };
     let outcome = match tool {
         ChiefTool::Send => tool_send(engine, chat, &arguments).await,
         ChiefTool::StartWorkspace => tool_start_workspace(engine, chat, &arguments).await,
@@ -922,7 +979,25 @@ fn new_action(thread: &pb::Chat, kind: Kind, project: &ProjectRow, words: &str) 
 /// with its task when `held`, else a `DRAFT`, and gives the answer of
 /// its tool. No await from the store to the task: a stored held action
 /// always has its task.
-fn make(engine: &Engine, mut action: pb::ChiefAction, held: bool) -> Result<String, String> {
+async fn make(
+    engine: &Engine,
+    action: pb::ChiefAction,
+    held: bool,
+    arguments: &Value,
+    making: tokio::sync::OwnedMutexGuard<()>,
+) -> Result<String, String> {
+    let arguments = arguments.clone();
+    engine
+        .store_blocking(move |engine| {
+            // Cancellation must leave the level lock in place until the hold is scheduled.
+            let _making = making;
+            Ok(make_action(engine, action, held, &arguments))
+        })
+        .await
+        .map_err(trouble)?
+}
+
+fn make_action(engine: &Engine, mut action: pb::ChiefAction, held: bool, arguments: &Value) -> Result<String, String> {
     action.created_ms = engine.inner.chief.act.now();
     if held {
         action.state = ActionState::Held as i32;
@@ -934,7 +1009,14 @@ fn make(engine: &Engine, mut action: pb::ChiefAction, held: bool) -> Result<Stri
         }
         action.state = ActionState::Draft as i32;
     }
-    engine.publish_chief_action(&action).map_err(trouble)?;
+    let marker = if action.kind() == Kind::StopChat {
+        None
+    } else {
+        super::worker_report::mark(&mut action, arguments)?
+    };
+    engine
+        .publish_action_with_requests(&action, arguments, marker.as_deref())
+        .map_err(trouble)?;
     if held {
         hold(engine, &action);
     }
@@ -959,7 +1041,7 @@ fn hold(engine: &Engine, action: &pb::ChiefAction) {
 async fn tool_send(engine: &Engine, thread: &pb::Chat, arguments: &Value) -> Result<String, String> {
     let (chat_id, words) = (argument(arguments, "chat")?, argument(arguments, "text")?);
     fits("text", words)?;
-    let _one = engine.inner.chief.act.making.lock().await;
+    let making = engine.inner.chief.act.making.clone().lock_owned().await;
     let (chat, place) = place_of_chat(engine, chat_id)?;
     if !may_send(engine, &place.workspace.workspace_id).await.map_err(trouble)? {
         return Err(format!(
@@ -973,7 +1055,14 @@ async fn tool_send(engine: &Engine, thread: &pb::Chat, arguments: &Value) -> Res
         chat_title: chat.title,
         ..new_action(thread, Kind::Send, &place.project, words)
     };
-    make(engine, action, level_of(&place.workspace) == pb::WorkspaceLevel::ChiefSteers)
+    make(
+        engine,
+        action,
+        level_of(&place.workspace) == pb::WorkspaceLevel::ChiefSteers,
+        arguments,
+        making,
+    )
+    .await
 }
 
 /// `start_workspace`: an action `START_WORKSPACE`, always held: it
@@ -994,14 +1083,14 @@ async fn tool_start_workspace(engine: &Engine, thread: &pb::Chat, arguments: &Va
             where_line(&project.name, "", "")
         ));
     }
-    let _one = engine.inner.chief.act.making.lock().await;
+    let making = engine.inner.chief.act.making.clone().lock_owned().await;
     let action = pb::ChiefAction {
         agent: start.agent,
         model: start.model,
         effort: start.effort,
         ..new_action(thread, Kind::StartWorkspace, &project, words)
     };
-    make(engine, action, true)
+    make(engine, action, true, arguments, making).await
 }
 
 /// `start_chat`: an action `START_CHAT` in a workspace.
@@ -1009,7 +1098,7 @@ async fn tool_start_chat(engine: &Engine, thread: &pb::Chat, arguments: &Value) 
     let (workspace_id, words) = (argument(arguments, "workspace")?, argument(arguments, "prompt")?);
     fits("prompt", words)?;
     let start = start_of(engine, arguments)?;
-    let _one = engine.inner.chief.act.making.lock().await;
+    let making = engine.inner.chief.act.making.clone().lock_owned().await;
     let place = place_of(engine, workspace_id)?;
     let action = pb::ChiefAction {
         workspace_id: place.workspace.workspace_id.clone(),
@@ -1019,13 +1108,20 @@ async fn tool_start_chat(engine: &Engine, thread: &pb::Chat, arguments: &Value) 
         effort: start.effort,
         ..new_action(thread, Kind::StartChat, &place.project, words)
     };
-    make(engine, action, level_of(&place.workspace) == pb::WorkspaceLevel::ChiefSteers)
+    make(
+        engine,
+        action,
+        level_of(&place.workspace) == pb::WorkspaceLevel::ChiefSteers,
+        arguments,
+        making,
+    )
+    .await
 }
 
 /// `stop_chat`: an action `STOP_CHAT`, where Chief steers only.
 async fn tool_stop_chat(engine: &Engine, thread: &pb::Chat, arguments: &Value) -> Result<String, String> {
     let chat_id = argument(arguments, "chat")?;
-    let _one = engine.inner.chief.act.making.lock().await;
+    let making = engine.inner.chief.act.making.clone().lock_owned().await;
     let (chat, place) = place_of_chat(engine, chat_id)?;
     if level_of(&place.workspace) != pb::WorkspaceLevel::ChiefSteers {
         return Err(OWNER_STEERS.to_string());
@@ -1037,7 +1133,7 @@ async fn tool_stop_chat(engine: &Engine, thread: &pb::Chat, arguments: &Value) -
         chat_title: chat.title,
         ..new_action(thread, Kind::StopChat, &place.project, "")
     };
-    make(engine, action, true)
+    make(engine, action, true, arguments, making).await
 }
 
 /// `save_idea`: an idea in Ideas, as the voice agent's `save_idea`
@@ -1256,6 +1352,7 @@ async fn action_steps(engine: &Engine, action: &mut pb::ChiefAction, author: &st
 /// the action: a second run of the action is the repeat of a prompt,
 /// which changes nothing.
 async fn say(engine: &Engine, action: &pb::ChiefAction, author: &str) -> Result<(), EngineError> {
+    super::worker_report::dispatch(engine, action, author)?;
     let send = pb::SendPrompt {
         steer: false,
         chat_id: action.chat_id.clone(),
@@ -2945,5 +3042,396 @@ mod tests {
             // Nothing else of the workspace went back.
             assert_eq!((shown.state(), shown.name.as_str()), (stored.state(), stored.name.as_str()));
         }
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn e4803_unlinked_draft_survives_delivery_and_restart_without_leaking_its_prompt() -> Result<(), EngineError> {
+        let mut c = ClaudeWorld::new().await;
+        let home = chief_project(&c.c.w);
+        let thread = c.claude_chat_in(&home.workspace_id).await;
+        let other = c.claude_chat_in(&home.workspace_id).await;
+        let target = pb::ReadChiefWork {
+            thread_id: thread.chat_id.clone(),
+            ..Default::default()
+        };
+        let engine = &c.c.w.engine;
+        engine.hold_chief_wakes();
+        let owner = c.c.send(&thread.chat_id, "New report").await;
+        c.c.turns(&thread.chat_id, 1).await;
+        let brief = "Private plain text for the assigned worker";
+        let arguments = json!({"workspace":c.c.workspace.workspace_id,"prompt":brief,"requires_worker_report":true});
+        assert!(tool_start_chat(engine, &thread, &arguments).await.is_ok());
+        let draft = made(engine, &mut Vec::new());
+        assert!(engine.read_chief_work(target.clone()).await?.work.is_empty());
+        let sent = engine
+            .decide_chief_action(pb::DecideChiefAction {
+                action_id: draft.action_id.clone(),
+                decision: pb::ChiefDecisionKind::Send as i32,
+                ..Default::default()
+            })
+            .await?;
+        c.c.turns(&sent.chat_id, 1).await;
+        c.c.w.restart(true).await;
+        let engine = &c.c.w.engine;
+        engine.hold_chief_wakes();
+        let page = engine.read_chief_work(target.clone()).await?;
+        assert_eq!(page.work.len(), 1);
+        assert!(page.requests.is_empty());
+        assert!(!format!("{page:?}").contains(brief));
+        let action = page.work[0].link.clone();
+        assert_eq!(action.as_ref().map(|l| &l.action_id), Some(&draft.action_id));
+        assert!(page.work[0].attempt.is_some());
+        assert!(
+            engine
+                .read_chief_work(pb::ReadChiefWork {
+                    thread_id: other.chat_id,
+                    ..Default::default()
+                })
+                .await?
+                .work
+                .is_empty()
+        );
+        let message = pb::ChiefWorkLink {
+            kind: pb::ChiefLinkKind::Message as i32,
+            chat_id: thread.chat_id,
+            prompt_id: owner,
+            ..Default::default()
+        };
+        let created = engine
+            .change_chief_request(pb::ChangeChiefRequest {
+                target: Some(target.clone()),
+                selection_revision: page.selection_revision,
+                edit: pb::ChiefRequestEdit::Create as i32,
+                link: Some(message),
+                title: "Report".into(),
+                ..Default::default()
+            })
+            .await?;
+        let linked = engine
+            .change_chief_request(pb::ChangeChiefRequest {
+                target: Some(target),
+                selection_revision: created.selection_revision,
+                edit: pb::ChiefRequestEdit::Attach as i32,
+                request_id: created.requests[0].request_id.clone(),
+                revision: created.requests[0].revision.clone(),
+                link: action,
+                ..Default::default()
+            })
+            .await?;
+        assert_eq!(linked.work.len(), 1);
+        assert_eq!(linked.work[0].request_ids, [linked.requests[0].request_id.clone()]);
+        assert!(!format!("{linked:?}").contains(brief));
+        c.c.w.registry.shutdown().await;
+        Ok(())
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn e4801_queued_assignment_waits_for_the_original_route_and_keeps_its_identity() -> Result<(), EngineError> {
+        let c = ClaudeWorld::new().await;
+        let engine = &c.c.w.engine;
+        engine.set_chief_clock(Some(T0));
+        let home = chief_project(&c.c.w);
+        let thread = c.claude_chat_in(&home.workspace_id).await;
+        engine.hold_chief_wakes();
+        let chat = c.claude_chat().await;
+        let id = &chat.chat_id;
+        set_level(engine, &chat.workspace_id, pb::WorkspaceLevel::ChiefSteers, &thread.chat_id);
+        c.gate();
+        c.c.send(id, "Previous turn").await;
+        c.gated().await;
+        let send = json!({"chat":id,"text":"Review the selected input","requires_worker_report":true});
+        assert!(tool_send(engine, &thread, &send).await.is_ok());
+        let action = made(engine, &mut Vec::new());
+        engine.set_chief_clock(Some(T0 + HOLD));
+        ended(engine, &action.action_id, ActionState::Done).await;
+        let route = |model: &str| pb::UpdateChat {
+            chat_id: id.clone(),
+            model: Some(model.into()),
+            ..Default::default()
+        };
+        engine.update_chat(route("other")).await?;
+        c.go();
+        c.c.notice(id, "Restore its worker").await;
+        let state = || {
+            engine
+                .store(|s| s.chat_prompt(id, &action.action_id))
+                .map(|row| row.map(|r| r.state))
+        };
+        assert_eq!(state()?, Some(pb::PromptState::Accepted));
+        engine.retry_chat(id).await?;
+        assert_eq!(state()?, Some(pb::PromptState::Accepted));
+        engine.update_chat(route(&chat.model)).await?;
+        engine.retry_chat(id).await?;
+        let events = c.c.turns(id, 2).await;
+        assert_eq!(state()?, Some(pb::PromptState::Delivered));
+        assert_eq!(
+            events
+                .iter()
+                .filter(|e| matches!(&e.body, Some(EventBody::TurnStarted(t)) if t.prompt_id==action.action_id))
+                .count(),
+            1
+        );
+        c.c.w.registry.shutdown().await;
+        Ok(())
+    }
+
+    #[test]
+    fn e4801_direct_message_and_assignment_have_distinct_forms() {
+        for (tool, field) in [
+            (ChiefTool::Send, "text"),
+            (ChiefTool::StartChat, "prompt"),
+            (ChiefTool::StartWorkspace, "prompt"),
+        ] {
+            let plain = json!({(field): "A clarification"});
+            assert_eq!(action_arguments(tool, plain.clone()), Ok(plain));
+            let links = json!([{"title":"Example", "prompts":["first"]}]);
+            let tracked = json!({(field): {"brief":"Check the fixture","requests":links}});
+            let expected = json!({(field):"Check the fixture","requires_worker_report":true,"requests":links});
+            assert_eq!(action_arguments(tool, tracked), Ok(expected));
+            assert!(action_arguments(tool, json!({(field):{"requests":links}})).is_err());
+            assert!(action_arguments(tool, json!({(field):{"brief":"send", "unknown":true}})).is_err());
+        }
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn e4801_direct_assignments_preserve_undo_drafts_and_exact_owner_authorship() {
+        use crate::chief::worker_report::{direct_attempt, running_direct};
+        let c = ClaudeWorld::new().await;
+        let engine = &c.c.w.engine;
+        engine.set_chief_clock(Some(T0));
+        let home = chief_project(&c.c.w);
+        let thread = c.claude_chat_in(&home.workspace_id).await;
+        engine.hold_chief_wakes();
+        let chat = c.claude_chat().await;
+        let send = json!({"chat":chat.chat_id,"text":"Check the fixture","requires_worker_report":true});
+        let mut known = Vec::new();
+        let decision = |action: &pb::ChiefAction, decision: pb::ChiefDecisionKind, text: Option<String>| pb::DecideChiefAction {
+            action_id: action.action_id.clone(),
+            decision: decision as i32,
+            text,
+        };
+        tool_send(engine, &thread, &send).await.expect("draft");
+        let draft = made(engine, &mut known);
+        assert!(draft.text.contains("report_to_chief"));
+        engine
+            .decide_chief_action(decision(&draft, pb::ChiefDecisionKind::Drop, None))
+            .await
+            .expect("drop");
+        assert!(running_direct(engine).expect("pending").is_empty());
+        tool_send(engine, &thread, &send).await.expect("draft");
+        let edited = made(engine, &mut known);
+        engine
+            .decide_chief_action(decision(&edited, pb::ChiefDecisionKind::Send, Some("Only read the file".into())))
+            .await
+            .expect("send");
+        c.c.turns(&chat.chat_id, 1).await;
+        let owner = engine
+            .store(|s| s.chat_prompt(&chat.chat_id, &edited.action_id))
+            .expect("query")
+            .expect("prompt");
+        assert!(owner.author.is_empty());
+        let deadline = Instant::now() + PATIENCE;
+        loop {
+            let attempt = direct_attempt(engine, &edited.action_id).expect("read").expect("assigned");
+            if attempt.ended_ms != 0 {
+                assert_eq!(attempt.outcome(), pb::WorkerOutcome::Unconfirmed);
+                assert!(!attempt.report_only);
+                break;
+            }
+            assert!(Instant::now() < deadline, "missing outcome");
+            tokio::task::yield_now().await;
+        }
+        set_level(engine, &chat.workspace_id, pb::WorkspaceLevel::ChiefSteers, &thread.chat_id);
+        tool_send(engine, &thread, &send).await.expect("held");
+        let held = made(engine, &mut known);
+        engine
+            .decide_chief_action(decision(&held, pb::ChiefDecisionKind::Undo, None))
+            .await
+            .expect("undo");
+        assert!(
+            engine
+                .store(|s| s.chat_prompt(&chat.chat_id, &held.action_id))
+                .expect("query")
+                .is_none()
+        );
+        assert!(running_direct(engine).expect("pending").is_empty());
+        c.c.w.registry.shutdown().await;
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn e4801_direct_completion_does_not_transfer_to_the_followup_turn() {
+        use crate::chief::worker_report::direct_attempt;
+        let c = ClaudeWorld::new().await;
+        let engine = &c.c.w.engine;
+        engine.set_chief_clock(Some(T0));
+        let home = chief_project(&c.c.w);
+        let thread = c.claude_chat_in(&home.workspace_id).await;
+        engine.hold_chief_wakes();
+        set_level(
+            engine,
+            &c.c.workspace.workspace_id,
+            pb::WorkspaceLevel::ChiefSteers,
+            &thread.chat_id,
+        );
+        c.gate();
+        let start = json!({"workspace":c.c.workspace.workspace_id,"prompt":"Inspect a sample","requires_worker_report":true});
+        tool_start_chat(engine, &thread, &start).await.expect("held");
+        let action = made(engine, &mut Vec::new());
+        engine.set_chief_clock(Some(T0 + HOLD));
+        let sent = ended(engine, &action.action_id, ActionState::Done).await;
+        c.gated().await;
+        let caller = bastion_term::registry::Caller {
+            device_id: bastion_net::devices::CLI_DEVICE_ID.into(),
+            local: true,
+            connection: 7,
+            peer_pid: None,
+        };
+        let call = pb::HubCall {
+            chat_id: sent.chat_id.clone(),
+            message: json!({
+                "jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"report_to_chief","arguments":{
+                    "assignment":action.action_id, "outcome":"completed","summary":"Sample inspected"
+                }}
+            })
+            .to_string(),
+        };
+        let reply = engine.hub_call(call.clone(), &caller).await.expect("hub response");
+        assert!(reply.reply.contains("Report recorded"), "{reply:?}");
+        let claimed = direct_attempt(engine, &action.action_id).expect("query").expect("dispatched");
+        assert!(claimed.report.is_some());
+        assert_eq!(claimed.outcome(), pb::WorkerOutcome::Unspecified);
+        c.go();
+        c.c.turns(&sent.chat_id, 1).await;
+        let deadline = Instant::now() + PATIENCE;
+        let done = loop {
+            let attempt = direct_attempt(engine, &action.action_id).expect("read").expect("assigned");
+            if attempt.ended_ms != 0 {
+                break attempt;
+            }
+            assert!(Instant::now() < deadline, "missing outcome");
+            tokio::task::yield_now().await;
+        };
+        assert_eq!(done.outcome(), pb::WorkerOutcome::Completed);
+        c.c.send(&sent.chat_id, "Read one more file").await;
+        c.c.turns(&sent.chat_id, 2).await;
+        let reply = engine.hub_call(call, &caller).await.expect("late submission");
+        assert!(reply.reply.contains("unknown tool report_to_chief"), "{reply:?}");
+        assert_eq!(direct_attempt(engine, &action.action_id).expect("query").as_ref(), Some(&done));
+        c.c.w.registry.shutdown().await;
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn e4801_direct_workspace_collects_one_missing_report_and_honors_takeover() {
+        use crate::chief::worker_report::{direct_attempt, previous_direct};
+        let c = ClaudeWorld::new().await;
+        let engine = &c.c.w.engine;
+        engine.set_chief_clock(Some(T0));
+        let home = chief_project(&c.c.w);
+        let thread = c.claude_chat_in(&home.workspace_id).await;
+        engine.hold_chief_wakes();
+        let start = json!({"project": c.c.workspace.project_id, "prompt":"Inspect the fixture", "requires_worker_report":true});
+        tool_start_workspace(engine, &thread, &start).await.expect("held");
+        let action = made(engine, &mut Vec::new());
+        engine.set_chief_clock(Some(T0 + HOLD));
+        let sent = ended(engine, &action.action_id, ActionState::Done).await;
+        c.c.turns(&sent.chat_id, 2).await;
+        let deadline = Instant::now() + PATIENCE;
+        let done = loop {
+            let attempt = direct_attempt(engine, &action.action_id).expect("read").expect("dispatched");
+            if attempt.ended_ms != 0 {
+                break attempt;
+            }
+            assert!(Instant::now() < deadline, "missing outcome");
+            tokio::task::yield_now().await;
+        };
+        assert_eq!(done.outcome(), pb::WorkerOutcome::Unconfirmed);
+        assert!(done.report_only);
+        assert_eq!(done.original_prompt_id, action.action_id);
+        let previous = previous_direct(engine, &action.action_id).expect("previous work");
+        assert_eq!(previous.len(), 1);
+        assert_eq!(previous[0].prompt_id, action.action_id);
+        assert_ne!(previous[0].turn_id, done.turn_id);
+        let follow = json!({"chat":sent.chat_id,"text":"Try another fixture","requires_worker_report":true});
+        tool_send(engine, &thread, &follow).await.expect("held");
+        let held = made(engine, &mut Vec::new());
+        set_level(engine, &sent.workspace_id, pb::WorkspaceLevel::YouSteer, &thread.chat_id);
+        engine.set_chief_clock(Some(T0 + HOLD + HOLD));
+        ended(engine, &held.action_id, ActionState::Failed).await;
+        assert!(direct_attempt(engine, &held.action_id).expect("query").is_none());
+        assert!(
+            engine
+                .store(|s| s.chat_prompt(&sent.chat_id, &held.action_id))
+                .expect("query")
+                .is_none()
+        );
+        c.c.w.registry.shutdown().await;
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn e4801_warm_worker_refreshes_cached_tools_only_between_roles() {
+        use crate::chief::worker_report::direct_attempt;
+        let c = ClaudeWorld::new().await;
+        let engine = &c.c.w.engine;
+        engine.set_chief_clock(Some(T0));
+        let home = chief_project(&c.c.w);
+        let thread = c.claude_chat_in(&home.workspace_id).await;
+        engine.hold_chief_wakes();
+        let chat = c.claude_chat().await;
+        let id = &chat.chat_id;
+        set_level(engine, &chat.workspace_id, pb::WorkspaceLevel::ChiefSteers, &thread.chat_id);
+        c.c.send(id, "Read the fixture").await;
+        c.c.turns(id, 1).await;
+        let first = engine.agent_process(id).expect("warm agent");
+        c.gate();
+        tool_send(engine, &thread, &json!({"chat":id,"text":"Check it","requires_worker_report":true}))
+            .await
+            .expect("held");
+        let action = made(engine, &mut Vec::new());
+        engine.set_chief_clock(Some(T0 + HOLD));
+        ended(engine, &action.action_id, ActionState::Done).await;
+        c.gated().await;
+        let assigned = engine.agent_process(id).expect("reporting agent");
+        assert_ne!(first.pid, assigned.pid);
+        let owner = c.c.send(id, "Read the other sample next").await;
+        assert_eq!(engine.agent_process(id).expect("no interruption").pid, assigned.pid);
+        let caller = bastion_term::registry::Caller {
+            device_id: bastion_net::devices::CLI_DEVICE_ID.into(),
+            local: true,
+            connection: 7,
+            peer_pid: Some(assigned),
+        };
+        let call = pb::HubCall {
+            chat_id: id.clone(),
+            message: json!({
+                "jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"report_to_chief","arguments":{
+                    "assignment":action.action_id, "outcome":"completed","summary":"Checked"
+                }}
+            })
+            .to_string(),
+        };
+        let reply = engine.hub_call(call, &caller).await.expect("worker hub");
+        assert!(reply.reply.contains("Report recorded"), "{reply:?}");
+        c.go();
+        let events = c.c.turns(id, 3).await;
+        assert_ne!(engine.agent_process(id).expect("owner role").pid, assigned.pid);
+        let prompts: Vec<_> = events
+            .iter()
+            .filter_map(|event| match &event.body {
+                Some(pb::agent_event::Body::TurnStarted(started)) => Some(&started.prompt_id),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(&prompts[1..], [&action.action_id, &owner]);
+        let deadline = Instant::now() + PATIENCE;
+        loop {
+            let attempt = direct_attempt(engine, &action.action_id).expect("read").expect("assigned");
+            if attempt.ended_ms != 0 {
+                assert_eq!(attempt.outcome(), pb::WorkerOutcome::Completed);
+                break;
+            }
+            assert!(Instant::now() < deadline, "missing outcome");
+            tokio::task::yield_now().await;
+        }
+        c.c.w.registry.shutdown().await;
     }
 }

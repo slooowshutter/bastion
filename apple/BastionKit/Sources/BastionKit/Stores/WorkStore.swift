@@ -33,6 +33,7 @@ public struct WorkState: Equatable, Sendable {
     public var supportsWorkspacePins = false
     public var supportsIdeaDeletion = false
     public var supportsCheckedChiefAnswers = false
+    public var supportsChiefWork = false
     public var supportsCheckedServerCopy = false
     public var supportsReviewedVaultEdits = false
     /// Part 30 (CONTRACTS-30.md 2.3): Chief's home, the actions that wait,
@@ -96,6 +97,7 @@ public enum WorkStore {
                 state.supportsWorkspacePins = snapshot.supportsWorkspacePins
                 state.supportsIdeaDeletion = snapshot.supportsIdeaDeletion
                 state.supportsCheckedChiefAnswers = snapshot.supportsCheckedChiefAnswers
+                state.supportsChiefWork = snapshot.supportsChiefWork
                 state.supportsCheckedServerCopy = snapshot.supportsCheckedServerCopy
                 state.supportsReviewedVaultEdits = snapshot.supportsReviewedVaultEdits
                 state.chief = ChiefState(snapshot: snapshot)

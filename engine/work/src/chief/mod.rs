@@ -17,12 +17,17 @@
 
 pub(crate) mod act;
 mod answers;
+mod evidence;
+mod history;
 pub(crate) mod home;
 pub(crate) mod plan;
 pub(crate) mod read;
+mod recovery;
+pub(crate) mod routing;
 pub(crate) mod run;
 pub(crate) mod run_step;
 pub(crate) mod wake;
+pub(crate) mod worker_report;
 
 #[cfg(test)]
 mod tests;
@@ -40,6 +45,7 @@ use bastion_protocol::pb;
 use bastion_protocol::pb::agent_event::Body as EventBody;
 use bastion_protocol::pb::host_event::Event;
 use bastion_protocol::pb::prompt_block::Block;
+use bastion_store::chief::ChiefNoticeId;
 use serde_json::Value;
 use tokio::sync::broadcast;
 
@@ -127,6 +133,8 @@ pub(crate) enum ChiefEvent {
 struct Waiting {
     /// Oldest first, at most `CHIEF_WAKE_LINES_MAX`.
     lines: VecDeque<String>,
+    /// Aligned with lines. A durable entry can only be sent under its original prompt ID.
+    sources: VecDeque<Option<ChiefNoticeId>>,
     /// How many older lines were dropped to keep that limit.
     dropped: usize,
 }
@@ -137,6 +145,7 @@ pub(crate) struct Chief {
     events: broadcast::Sender<ChiefEvent>,
     /// By the chat ID of the thread.
     wakes: Mutex<HashMap<String, Waiting>>,
+    recovery: recovery::State,
     // Each card reads its own; until it is merged nothing does.
     #[allow(dead_code)]
     pub(crate) home: home::State,
@@ -155,6 +164,7 @@ impl Default for Chief {
         Chief {
             events: broadcast::channel(SESSION_SUBSCRIBER_QUEUE).0,
             wakes: Mutex::new(HashMap::new()),
+            recovery: Default::default(),
             home: Default::default(),
             act: Default::default(),
             wake: Default::default(),
@@ -178,6 +188,8 @@ pub(crate) fn start(engine: &Engine) {
     act::start(engine);
     wake::start(engine);
     run::start(engine);
+    recovery::start(engine);
+    worker_report::start(engine);
 }
 
 /// The level of a workspace (section 3). A stored 0 is "You steer", and so
@@ -532,7 +544,39 @@ impl Engine {
     /// nothing was published.
     #[allow(dead_code)]
     pub(crate) fn publish_chief_action(&self, action: &pb::ChiefAction) -> Result<(), EngineError> {
-        self.store(|s| s.put_chief_action(action))?;
+        self.publish_action_with_requests(action, &Value::Null, None)
+    }
+
+    fn publish_action_with_requests(&self, action: &pb::ChiefAction, arguments: &Value, marker: Option<&str>) -> Result<(), EngineError> {
+        let mut requests = Vec::new();
+        if let Some(raw) = arguments.get("requests") {
+            let invalid = || EngineError::invalid("Link the assignment to delivered messages in this Chief conversation.");
+            if arguments["requires_worker_report"].as_bool() != Some(true) || action.kind() == pb::ChiefActionKind::StopChat {
+                return Err(invalid());
+            }
+            for record in raw.as_array().ok_or_else(invalid)? {
+                let title = record["title"].as_str().ok_or_else(invalid)?.trim();
+                let mut links = vec![pb::ChiefWorkLink {
+                    kind: pb::ChiefLinkKind::Action as i32,
+                    action_id: action.action_id.clone(),
+                    ..Default::default()
+                }];
+                for id in record["prompts"].as_array().ok_or_else(invalid)? {
+                    links.push(pb::ChiefWorkLink {
+                        kind: pb::ChiefLinkKind::Message as i32,
+                        chat_id: action.thread_id.clone(),
+                        prompt_id: id.as_str().ok_or_else(invalid)?.into(),
+                        ..Default::default()
+                    });
+                }
+                requests.push(pb::ChiefRequest {
+                    title: history::label(title),
+                    links,
+                    ..Default::default()
+                });
+            }
+        }
+        self.store(|s| s.put_action_with_requests(action, &requests, marker))?;
         let open = matches!(action.state(), pb::ChiefActionState::Held | pb::ChiefActionState::Draft);
         self.registry().publish(|snapshot| {
             match open {
@@ -571,7 +615,29 @@ impl Engine {
     /// time. `Err`: it was not stored, and nothing was published.
     #[allow(dead_code)]
     pub(crate) fn publish_plan(&self, plan: &pb::Plan) -> Result<(), EngineError> {
-        self.store(|s| s.put_plan(plan))?;
+        self.publish_plan_with_requests(plan, &[], None)
+    }
+
+    fn publish_plan_with_requests(
+        &self,
+        plan: &pb::Plan,
+        requests: &[pb::ChiefRequest],
+        resolution: Option<(&str, &str)>,
+    ) -> Result<(), EngineError> {
+        let mut current;
+        let plan = if plan.requires_worker_reports {
+            current = plan.clone();
+            let previous = self.store(|s| s.plan(&plan.plan_id))?;
+            current.work_revision = previous.as_ref().map(|stored| stored.work_revision.clone()).unwrap_or_default();
+            if current.work_revision.is_empty() || previous.as_ref() != Some(&current) {
+                current.work_revision = bastion_protocol::ids::new_id().into_bytes();
+            }
+            plan::fits(&current)?;
+            &current
+        } else {
+            plan
+        };
+        self.store(|s| s.put_plan_with_details(plan, requests, resolution))?;
         let open = matches!(plan.state(), pb::PlanState::Proposed | pb::PlanState::Running);
         self.registry().publish(|snapshot| {
             match open {
@@ -630,28 +696,47 @@ impl Engine {
     /// It reads the store: never call it inside a `store` closure.
     #[allow(dead_code)]
     pub(crate) fn chief_wake(&self, thread_id: &str, line: &str) {
+        self.queue_chief_wake(thread_id, line, None);
+    }
+
+    fn chief_wake_line(line: &str) -> String {
         // The first bytes of the last answer of a turn, and the rest of
         // its line: where, how it ended, the stage and `next`.
         const LINE_MAX_BYTES: usize = bastion_core::limits::CHIEF_WAKE_ANSWER_BYTES + 1_024;
         // On the line itself: a wake has one line for each thing.
         const CUT: &str = " … cut";
+        match line.len() > LINE_MAX_BYTES {
+            true => format!("{}{CUT}", text::head(line, LINE_MAX_BYTES - CUT.len())),
+            false => line.to_string(),
+        }
+    }
+
+    fn queue_chief_wake(&self, thread_id: &str, line: &str, source: Option<ChiefNoticeId>) {
         if !wake::is_thread_id(self, thread_id) {
             self.chief_wake_take(thread_id);
             tracing::debug!("a wake for a chat that is no thread was dropped");
             return;
         }
-        let line = match line.len() > LINE_MAX_BYTES {
-            true => format!("{}{CUT}", text::head(line, LINE_MAX_BYTES - CUT.len())),
-            false => line.to_string(),
-        };
+        let line = Self::chief_wake_line(line);
         {
             let mut wakes = lock(&self.inner.chief.wakes);
             let waiting = wakes.entry(thread_id.to_string()).or_default();
-            waiting.lines.push_back(line);
-            while waiting.lines.len() > CHIEF_WAKE_LINES_MAX {
-                waiting.lines.pop_front();
+            if source.is_some() && waiting.sources.contains(&source) {
+                return;
+            }
+            // Never let transient traffic evict an answer. When every slot
+            // holds a notice, the rest stay in the store until the next drain.
+            if waiting.lines.len() == CHIEF_WAKE_LINES_MAX {
+                let Some(index) = waiting.sources.iter().position(Option::is_none) else {
+                    waiting.dropped += usize::from(source.is_none());
+                    return;
+                };
+                waiting.lines.remove(index);
+                waiting.sources.remove(index);
                 waiting.dropped += 1;
             }
+            waiting.lines.push_back(line);
+            waiting.sources.push_back(source);
             // Recorded under `wakes` so a concurrent `chief_wake_take` cannot
             // delete `memory.threads` after this insert and strand the line.
             wake::added_locked(self, thread_id);
@@ -666,20 +751,40 @@ impl Engine {
     /// nothing waits.
     #[allow(dead_code)]
     pub(crate) fn chief_wake_take(&self, thread_id: &str) -> Vec<String> {
+        self.chief_wake_batch(thread_id, false).0
+    }
+
+    /// Take one durable notice or the ordinary batch. Keep fresh arrivals
+    /// out of a batch whose identity was chosen before a restart.
+    fn chief_wake_batch(&self, thread_id: &str, sending: bool) -> (Vec<String>, Option<ChiefNoticeId>) {
         let waiting = {
             let mut wakes = lock(&self.inner.chief.wakes);
+            if sending
+                && let Some(waiting) = wakes.get_mut(thread_id)
+                && let Some(index) = waiting.sources.iter().position(Option::is_some)
+            {
+                let source = waiting.sources.remove(index).flatten();
+                let lines = waiting.lines.remove(index).into_iter().collect();
+                if waiting.lines.is_empty() && waiting.dropped == 0 {
+                    wakes.remove(thread_id);
+                    wake::taken(self, thread_id);
+                } else {
+                    wake::added_locked(self, thread_id);
+                }
+                return (lines, source);
+            }
             let waiting = wakes.remove(thread_id);
             wake::taken(self, thread_id);
             waiting
         };
         let Some(waiting) = waiting else {
-            return Vec::new();
+            return (Vec::new(), None);
         };
         let dropped = match waiting.dropped {
             0 => None,
             1 => Some("… 1 earlier event dropped".to_string()),
             count => Some(format!("… {count} earlier events dropped")),
         };
-        dropped.into_iter().chain(waiting.lines).collect()
+        (dropped.into_iter().chain(waiting.lines).collect(), None)
     }
 }

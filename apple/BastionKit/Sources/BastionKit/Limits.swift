@@ -612,6 +612,8 @@ public enum Limits {
     /// A recent test answer can be reopened for this many seconds (TEST_REOPEN_FOR).
     public static let testReopenFor: TimeInterval = 604_800
     /// Newest Chief answers in a manual check (CHIEF_ANSWERS_MAX).
+    public static let chiefReadTurnsMax = 50
+    public static let chiefReadMaxBytes = 49_152
     public static let chiefAnswersMax = 100
     public static let chiefChoicesMax = 6
     public static let chiefTextMaxBytes = 32_768

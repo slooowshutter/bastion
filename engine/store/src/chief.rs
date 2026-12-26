@@ -16,10 +16,11 @@ use std::collections::HashSet;
 use std::time::Duration;
 
 use bastion_core::limits::{CHIEF_ANSWER_WINDOW, CHIEF_ANSWERS_MAX, CHIEF_CHOICES_MAX, CHIEF_TEXT_MAX_BYTES, EVENT_NAME_MAX_BYTES};
-use bastion_protocol::ids::is_valid_id;
+use bastion_protocol::ids::{is_valid_id, new_id};
 use bastion_protocol::pb;
 use prost::Message;
 use rusqlite::{OptionalExtension, params};
+use sha2::{Digest, Sha256};
 
 use crate::{Result, Store, StoreError};
 
@@ -136,6 +137,23 @@ impl Store {
     /// Stores an item: a new row, or the row of its `item_id` replaced.
     /// `answered_ms` and `created_ms` of the row are those of the item.
     pub fn put_chief_item(&self, item: &pb::ChiefItem) -> Result<()> {
+        // A result can be replaced with the same ID and timestamp. Bind its
+        // notice to the open revision, never write a marker from an answer.
+        let transaction = if item.answered_ms == 0 && matches!(item.kind(), pb::ChiefItemKind::Question | pb::ChiefItemKind::Result) {
+            let transaction = self.conn().unchecked_transaction()?;
+            if self.chief_item(&item.item_id)?.as_ref() != Some(item) {
+                self.mark_chief_notice(
+                    &item_key(&item.item_id),
+                    &item.thread_id,
+                    &item.workspace_id,
+                    &item.encode_to_vec(),
+                    0,
+                )?;
+            }
+            Some(transaction)
+        } else {
+            None
+        };
         self.conn().execute(
             "INSERT INTO chief_item (item_id, answered_ms, created_ms, body) VALUES (?1, ?2, ?3, ?4)
              ON CONFLICT (item_id) DO UPDATE SET answered_ms = excluded.answered_ms, created_ms = excluded.created_ms, body = excluded.body",
@@ -146,6 +164,9 @@ impl Store {
                 item.encode_to_vec()
             ],
         )?;
+        if let Some(transaction) = transaction {
+            transaction.commit()?;
+        }
         Ok(())
     }
 
@@ -280,6 +301,39 @@ impl Store {
     /// Stores a plan: a new row, or the row of its `plan_id` replaced.
     /// `state` and `created_ms` of the row are those of the plan.
     pub fn put_plan(&self, plan: &pb::Plan) -> Result<()> {
+        self.put_plan_with_requests(plan, &[])
+    }
+
+    pub fn put_plan_with_requests(&self, plan: &pb::Plan, requests: &[pb::ChiefRequest]) -> Result<()> {
+        self.put_plan_with_details(plan, requests, None)
+    }
+
+    pub fn put_plan_with_details(&self, plan: &pb::Plan, requests: &[pb::ChiefRequest], resolution: Option<(&str, &str)>) -> Result<()> {
+        if !requests.is_empty() && (!plan.requires_worker_reports || self.plan(&plan.plan_id)?.is_some()) {
+            return Err(StoreError::Invalid("Only a new proposal can create request links.".into()));
+        }
+        let transaction = if plan.requires_worker_reports {
+            let transaction = self.conn().unchecked_transaction()?;
+            self.archive_chief_attempts(plan)?;
+            if let Some((prompt, text)) = resolution {
+                let lane = plan
+                    .lanes
+                    .iter()
+                    .find(|lane| {
+                        lane.tasks
+                            .iter()
+                            .any(|t| t.attempt.as_ref().is_some_and(|a| a.has_resolution && a.prompt_id == prompt))
+                    })
+                    .ok_or_else(|| StoreError::Invalid("Resolution does not match the assignment.".into()))?;
+                let key = format!("chief.resolution.{prompt}");
+                self.set_engine_value(&key, text)?;
+                self.set_engine_value(&format!("chief.local.{}.resolution.{prompt}", lane.workspace_id), &key)?;
+            }
+            self.mark_plan_exceptions(plan)?;
+            Some(transaction)
+        } else {
+            None
+        };
         self.conn().execute(
             "INSERT INTO plan (plan_id, state, created_ms, body) VALUES (?1, ?2, ?3, ?4)
              ON CONFLICT (plan_id) DO UPDATE SET state = excluded.state, created_ms = excluded.created_ms, body = excluded.body",
@@ -290,6 +344,10 @@ impl Store {
                 plan.encode_to_vec()
             ],
         )?;
+        if let Some(transaction) = transaction {
+            self.seed_chief_requests(plan, requests)?;
+            transaction.commit()?;
+        }
         Ok(())
     }
 
@@ -370,6 +428,341 @@ impl Store {
         )?;
         if changed == 0 {
             return Err(StoreError::NotFound(format!("workspace {workspace_id}")));
+        }
+        Ok(())
+    }
+}
+
+// Only references and fingerprints belong in the marker. Owner notes stay
+// in the answered item and reports stay in the plan or the direct attempt.
+const NOTICE: &str = "chief.notice.";
+
+#[derive(Clone, PartialEq, Eq)]
+pub struct ChiefNoticeId {
+    key: String,
+    pub prompt_id: String,
+}
+
+#[derive(Debug, PartialEq, Eq)]
+pub enum ChiefNoticeDispatch {
+    First,
+    Retry,
+    Superseded,
+}
+
+pub enum ChiefNotice {
+    Answer(Box<pb::ChiefItem>),
+    Worker {
+        thread_id: String,
+        plan_id: String,
+        task_id: String,
+        chat_id: String,
+        outcome: pb::WorkerOutcome,
+    },
+}
+
+fn item_key(item_id: &str) -> String {
+    format!("{NOTICE}item.{item_id}")
+}
+
+fn bad_marker() -> StoreError {
+    StoreError::Corrupt("inconsistent Chief delivery marker".into())
+}
+
+type NoticeMarker = (String, Vec<u8>, i32, Option<Vec<u8>>);
+
+fn marker(value: &str) -> Result<NoticeMarker> {
+    let data: NoticeMarker = serde_json::from_str(value).map_err(|_| bad_marker())?;
+    if !is_valid_id(&data.0) || data.1.len() != Sha256::output_size() {
+        return Err(bad_marker());
+    }
+    Ok(data)
+}
+
+fn exception(outcome: pb::WorkerOutcome) -> bool {
+    !matches!(outcome, pb::WorkerOutcome::Unspecified | pb::WorkerOutcome::Completed)
+}
+
+fn plan_exception(lane: &pb::PlanLane) -> Option<(&pb::PlanTask, &pb::WorkerAttempt)> {
+    lane.tasks.iter().find_map(|task| {
+        let attempt = task.attempt.as_ref()?;
+        let relevant = matches!(
+            (lane.state(), task.state()),
+            (pb::PlanLaneState::NeedsYou, pb::PlanTaskState::Running) | (pb::PlanLaneState::Failed, pb::PlanTaskState::Failed)
+        );
+        (relevant && attempt.ended_ms != 0 && !attempt.prompt_id.is_empty() && exception(attempt.outcome())).then_some((task, attempt))
+    })
+}
+
+fn worker_source(chat_id: &str, attempt: &[u8]) -> Vec<u8> {
+    Sha256::new().chain_update(chat_id).chain_update(attempt).finalize().to_vec()
+}
+
+fn available(workspace: &pb::Workspace) -> bool {
+    workspace.state() == pb::WorkspaceState::Ready
+        && workspace.archived_ms == 0
+        && workspace.moved_ms == 0
+        && workspace.move_id.is_empty()
+        && workspace.moved_to_host_id.is_empty()
+}
+
+impl Store {
+    fn notice_hash(&self, thread_id: &str, workspace_id: &str, source: &[u8], outcome: i32) -> Result<Option<Vec<u8>>> {
+        let Some(thread) = self.chat(thread_id)? else {
+            return Ok(None);
+        };
+        let Some(home) = self.workspace(&thread.workspace_id)? else {
+            return Ok(None);
+        };
+        if !available(&home) || !self.project(&home.project_id)?.is_some_and(|project| project.chief) {
+            return Ok(None);
+        }
+        let workspace = if workspace_id.is_empty() {
+            None
+        } else {
+            let Some(row) = self.workspace(workspace_id)? else {
+                return Ok(None);
+            };
+            if !available(&row) {
+                return Ok(None);
+            }
+            Some((row.workspace_id, row.created_ms, row.project_id, row.level, row.chief_thread_id))
+        };
+        let scope = serde_json::to_vec(&(
+            self.engine_value("host_id")?,
+            thread_id,
+            thread.created_ms,
+            home.workspace_id,
+            home.created_ms,
+            workspace,
+            outcome,
+        ))
+        .map_err(|_| bad_marker())?;
+        Ok(Some(Sha256::new().chain_update(scope).chain_update(source).finalize().to_vec()))
+    }
+
+    fn mark_chief_notice(&self, key: &str, thread_id: &str, workspace_id: &str, source: &[u8], outcome: i32) -> Result<()> {
+        if let Some(hash) = self.notice_hash(thread_id, workspace_id, source, outcome)? {
+            let data = serde_json::to_string(&(new_id(), hash, outcome, None::<Vec<u8>>)).map_err(|_| bad_marker())?;
+            self.set_engine_value(key, &data)?;
+        }
+        Ok(())
+    }
+
+    fn mark_plan_exceptions(&self, plan: &pb::Plan) -> Result<()> {
+        if !matches!(plan.state(), pb::PlanState::Running | pb::PlanState::Done) {
+            return Ok(());
+        }
+        let before = self.plan(&plan.plan_id)?;
+        for lane in &plan.lanes {
+            let Some((task, attempt)) = plan_exception(lane) else { continue };
+            let prior = before
+                .as_ref()
+                .and_then(|old| old.lanes.iter().find(|previous| previous.lane_id == lane.lane_id))
+                .and_then(plan_exception);
+            if prior.is_some_and(|(old, previous)| {
+                old.task_id == task.task_id && previous.prompt_id == attempt.prompt_id && previous.outcome == attempt.outcome
+            }) {
+                continue;
+            }
+            // A transfer can itself cause an interrupted outcome. Never bind
+            // the old worker's notice to its new owner's workspace.
+            if !self.workspace(&lane.workspace_id)?.is_some_and(|row| {
+                row.created_ms == attempt.workspace_created_ms
+                    && row.chief_thread_id == plan.thread_id
+                    && row.level() == pb::WorkspaceLevel::ChiefSteers
+            }) {
+                continue;
+            }
+            let key = format!("{NOTICE}plan.{}.{}.{}", plan.plan_id, lane.lane_id, task.task_id);
+            let source = worker_source(&lane.chat_id, &attempt.encode_to_vec());
+            self.mark_chief_notice(&key, &plan.thread_id, &lane.workspace_id, &source, attempt.outcome)?;
+        }
+        Ok(())
+    }
+
+    /// Complete a direct attempt and make its delivery discoverable together.
+    pub fn put_chief_direct_notice(&self, action_id: &str, attempt: &pb::WorkerAttempt, encoded: &str) -> Result<()> {
+        let transaction = self.conn().unchecked_transaction()?;
+        let key = format!("chief.attempt.{action_id}");
+        if self.engine_value(&key)?.as_deref() != Some(encoded) {
+            self.set_engine_value(&key, encoded)?;
+            if let Some(action) = self.chief_action(action_id)?
+                && action.state() == pb::ChiefActionState::Done
+                && attempt.outcome() != pb::WorkerOutcome::Unspecified
+                && attempt.ended_ms != 0
+                && self
+                    .workspace(&action.workspace_id)?
+                    .is_some_and(|row| row.created_ms == attempt.workspace_created_ms)
+            {
+                let key = format!("{NOTICE}direct.{action_id}");
+                let source = worker_source(&action.chat_id, encoded.as_bytes());
+                self.mark_chief_notice(&key, &action.thread_id, &action.workspace_id, &source, attempt.outcome)?;
+            }
+        }
+        transaction.commit()?;
+        Ok(())
+    }
+
+    pub fn chief_answer_notice(&self, item_id: &str) -> Result<Option<ChiefNoticeId>> {
+        let key = item_key(item_id);
+        self.engine_value(&key)?
+            .map(|raw| {
+                Ok(ChiefNoticeId {
+                    key,
+                    prompt_id: marker(&raw)?.0,
+                })
+            })
+            .transpose()
+    }
+
+    /// Never collect historical answers. Only sources marked when opened
+    /// participate, so upgrades cannot replay old work.
+    pub fn chief_notice_ids(&self) -> Result<Vec<ChiefNoticeId>> {
+        let mut statement = self.conn().prepare(
+            "SELECT key,value FROM engine WHERE key GLOB ?1
+             AND (key NOT GLOB ?2 OR EXISTS (SELECT 1 FROM chief_item WHERE item_id = substr(key,length(?3)+1) AND answered_ms > 0))
+             ORDER BY rowid",
+        )?;
+        let rows = statement.query_map(
+            params![format!("{NOTICE}*"), format!("{NOTICE}item.*"), format!("{NOTICE}item.")],
+            |row| Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?)),
+        )?;
+        let mut ids = Vec::new();
+        for row in rows {
+            let (key, value) = row?;
+            match marker(&value) {
+                Ok((prompt_id, _, _, _)) => ids.push(ChiefNoticeId { key, prompt_id }),
+                Err(error) => tracing::error!(%error,"a Chief notice cannot be recovered"),
+            }
+        }
+        Ok(ids)
+    }
+
+    /// Compare against the live source again before dispatch. A newer
+    /// generation is never removed by the old consumer.
+    pub fn chief_notice(&self, id: &ChiefNoticeId) -> Result<Option<ChiefNotice>> {
+        let Some(value) = self.engine_value(&id.key)? else {
+            return Ok(None);
+        };
+        let (prompt_id, hash, outcome, _) = marker(&value)?;
+        if prompt_id != id.prompt_id {
+            return Ok(None);
+        }
+        let valid = |thread_id: &str, workspace_id: &str, source: &[u8]| -> Result<bool> {
+            Ok(self.notice_hash(thread_id, workspace_id, source, outcome)?.as_ref() == Some(&hash))
+        };
+        let parts: Vec<_> = id.key.strip_prefix(NOTICE).ok_or_else(bad_marker)?.split('.').collect();
+        match parts.as_slice() {
+            ["item", item_id] => {
+                let Some(item) = self.chief_item(item_id)? else { return Ok(None) };
+                if item.answered_ms == 0 {
+                    return Ok(None);
+                }
+                if item.item_id != *item_id || receipt_outcome(&item).is_none() {
+                    return Err(bad_marker());
+                }
+                let open = pb::ChiefItem {
+                    note: String::new(),
+                    choice_id: String::new(),
+                    answered_ms: 0,
+                    ..item.clone()
+                };
+                Ok(valid(&item.thread_id, &item.workspace_id, &open.encode_to_vec())?.then(|| ChiefNotice::Answer(Box::new(item))))
+            }
+            ["plan", plan_id, lane_id, task_id] => {
+                let Some(plan) = self.plan(plan_id)? else { return Ok(None) };
+                let Some(lane) = plan.lanes.iter().find(|lane| lane.lane_id == *lane_id) else {
+                    return Ok(None);
+                };
+                let Some((task, attempt)) = plan_exception(lane) else {
+                    return Ok(None);
+                };
+                if !plan.requires_worker_reports
+                    || !matches!(plan.state(), pb::PlanState::Running | pb::PlanState::Done)
+                    || task.task_id != *task_id
+                    || attempt.outcome != outcome
+                    || !valid(
+                        &plan.thread_id,
+                        &lane.workspace_id,
+                        &worker_source(&lane.chat_id, &attempt.encode_to_vec()),
+                    )?
+                {
+                    return Ok(None);
+                }
+                Ok(Some(ChiefNotice::Worker {
+                    thread_id: plan.thread_id,
+                    plan_id: plan.plan_id,
+                    task_id: task.task_id.clone(),
+                    chat_id: lane.chat_id.clone(),
+                    outcome: attempt.outcome(),
+                }))
+            }
+            ["direct", action_id] => {
+                let Some(action) = self.chief_action(action_id)? else {
+                    return Ok(None);
+                };
+                let Some(attempt) = self.engine_value(&format!("chief.attempt.{action_id}"))? else {
+                    return Ok(None);
+                };
+                if action.state() != pb::ChiefActionState::Done
+                    || !valid(
+                        &action.thread_id,
+                        &action.workspace_id,
+                        &worker_source(&action.chat_id, attempt.as_bytes()),
+                    )?
+                {
+                    return Ok(None);
+                }
+                Ok(Some(ChiefNotice::Worker {
+                    thread_id: action.thread_id,
+                    plan_id: String::new(),
+                    task_id: action.action_id,
+                    chat_id: action.chat_id,
+                    outcome: pb::WorkerOutcome::try_from(outcome).map_err(|_| bad_marker())?,
+                }))
+            }
+            _ => Err(bad_marker()),
+        }
+    }
+
+    /// Bind a dispatch ID to immutable bytes without copying an owner's
+    /// note. Changed wording after an upgrade cannot reuse an uncertain ID.
+    pub fn freeze_chief_notice(&self, id: &ChiefNoticeId, text: &str) -> Result<ChiefNoticeDispatch> {
+        let Some(value) = self.engine_value(&id.key)? else {
+            return Ok(ChiefNoticeDispatch::Superseded);
+        };
+        let mut data = marker(&value)?;
+        if data.0 != id.prompt_id {
+            return Ok(ChiefNoticeDispatch::Superseded);
+        }
+        let hash = Sha256::digest(text).to_vec();
+        if let Some(known) = data.3 {
+            return if known == hash {
+                Ok(ChiefNoticeDispatch::Retry)
+            } else {
+                Err(bad_marker())
+            };
+        }
+        data.3 = Some(hash);
+        let frozen = serde_json::to_string(&data).map_err(|_| bad_marker())?;
+        let written = self.conn().execute(
+            "UPDATE engine SET value = ?1 WHERE key = ?2 AND value = ?3",
+            params![frozen, id.key, value],
+        )?;
+        Ok(if written == 1 {
+            ChiefNoticeDispatch::First
+        } else {
+            ChiefNoticeDispatch::Superseded
+        })
+    }
+
+    pub fn finish_chief_notice(&self, id: &ChiefNoticeId) -> Result<()> {
+        if let Some(value) = self.engine_value(&id.key)?
+            && marker(&value)?.0 == id.prompt_id
+        {
+            self.conn()
+                .execute("DELETE FROM engine WHERE key = ?1 AND value = ?2", params![id.key, value])?;
         }
         Ok(())
     }
@@ -703,6 +1096,183 @@ mod tests {
         };
         store.update_project(&turned).expect("update");
         assert!(!store.project(&plain.project_id).expect("read").expect("there").chief);
+    }
+
+    fn notice_thread(store: &Store) -> Result<ChatRow> {
+        let row = project(store, "Chief", true, 5);
+        store.insert_project(&row)?;
+        let home = workspace(&row.project_id, "Home");
+        store.insert_workspace(&home)?;
+        let thread = ChatRow {
+            chat_id: new_id(),
+            workspace_id: home.workspace_id,
+            agent: "claude".into(),
+            account: "a".into(),
+            title: String::new(),
+            model: String::new(),
+            effort: String::new(),
+            native_session_id: String::new(),
+            last_seq: 0,
+            cuts: 0,
+            created_ms: 10,
+            active_ms: 10,
+        };
+        store.insert_chat(&thread)?;
+        Ok(thread)
+    }
+
+    #[test]
+    fn e4802_reopen_at_each_boundary_and_never_replay_an_old_answer() -> std::result::Result<(), Box<dyn std::error::Error>> {
+        let dir = tempfile::tempdir()?;
+        let path = dir.path().join("test.sqlite");
+        let open = || Store::open(&path, 1);
+        let store = open()?;
+        let thread = notice_thread(&store)?;
+        let mut item = pb::ChiefItem {
+            thread_id: thread.chat_id.clone(),
+            item_id: new_id(),
+            kind: pb::ChiefItemKind::Question as i32,
+            created_ms: 11,
+            title: "Which color?".into(),
+            body: "Color one".into(),
+            ..Default::default()
+        };
+        // An answer that predates the rollout is never discovered by scanning old items.
+        store.put_chief_item(&pb::ChiefItem {
+            item_id: new_id(),
+            answered_ms: 12,
+            note: "blue".into(),
+            ..item.clone()
+        })?;
+        store.put_chief_item(&item)?;
+        let first = store.chief_answer_notice(&item.item_id)?.ok_or("missing marker")?;
+        store.put_chief_item(&item)?;
+        assert_eq!(
+            store.chief_answer_notice(&item.item_id)?.ok_or("lost marker")?.prompt_id,
+            first.prompt_id
+        );
+        item.body = "Color two".into();
+        store.put_chief_item(&item)?;
+        let second = store.chief_answer_notice(&item.item_id)?.ok_or("missing replacement")?;
+        assert_ne!(first.prompt_id, second.prompt_id);
+        store.finish_chief_notice(&first)?;
+        drop(store);
+        let store = open()?;
+        assert!(store.chief_notice_ids()?.is_empty());
+        let ask = pb::AnswerChiefItem {
+            item_id: item.item_id.clone(),
+            choice_id: String::new(),
+            note: "private answer".into(),
+        };
+        store.answer_current_chief_item(item.clone(), ask.clone(), 14)?;
+        assert!(store.answer_current_chief_item(item, ask, 15).is_err());
+        drop(store);
+        let store = open()?;
+        let ids = store.chief_notice_ids()?;
+        assert_eq!(ids.len(), 1);
+        assert_eq!(ids[0].prompt_id, second.prompt_id);
+        assert!(matches!(store.chief_notice(&ids[0])?,Some(ChiefNotice::Answer(answer)) if answer.note=="private answer"));
+        assert_eq!(store.freeze_chief_notice(&ids[0], "private answer")?, ChiefNoticeDispatch::First);
+        drop(store);
+        let store = open()?;
+        assert_eq!(store.freeze_chief_notice(&second, "private answer")?, ChiefNoticeDispatch::Retry);
+        assert!(store.freeze_chief_notice(&second, "different answer").is_err());
+        let value = store.engine_value(&second.key)?.ok_or("no frozen marker")?;
+        assert!(!value.contains("private answer") && !value.contains("Color two"));
+        store.insert_chat_prompt(&ChatPromptRow {
+            chat_id: thread.chat_id.clone(),
+            prompt_id: second.prompt_id.clone(),
+            author: "bastion".into(),
+            state: pb::PromptState::Accepted,
+            segment: 1,
+            offset: 0,
+            accepted_ms: 16,
+        })?;
+        drop(store);
+        let store = open()?;
+        let id = store.chief_notice_ids()?.pop().ok_or("no pending notice")?;
+        assert_eq!(
+            store.chat_prompt(&thread.chat_id, &id.prompt_id)?.ok_or("no accepted row")?.state,
+            pb::PromptState::Accepted
+        );
+        store.set_chat_prompt_state(&thread.chat_id, &id.prompt_id, pb::PromptState::Delivered)?;
+        drop(store);
+        let store = open()?;
+        assert_eq!(
+            store.chat_prompt(&thread.chat_id, &id.prompt_id)?.ok_or("no delivered row")?.state,
+            pb::PromptState::Delivered
+        );
+        store.finish_chief_notice(&id)?;
+        drop(store);
+        assert!(open()?.chief_notice_ids()?.is_empty());
+        Ok(())
+    }
+
+    #[test]
+    fn e4802_a_stopped_plan_and_a_reassigned_workspace_cannot_resume() -> std::result::Result<(), Box<dyn std::error::Error>> {
+        let store = Store::open_in_memory(1)?;
+        let thread = notice_thread(&store)?;
+        let project = project(&store, "App", false, 7);
+        store.insert_project(&project)?;
+        let space = pb::Workspace {
+            level: pb::WorkspaceLevel::ChiefSteers as i32,
+            chief_thread_id: thread.chat_id.clone(),
+            ..workspace(&project.project_id, "Export")
+        };
+        store.insert_workspace(&space)?;
+        let attempt = pb::WorkerAttempt {
+            prompt_id: new_id(),
+            ended_ms: 18,
+            outcome: pb::WorkerOutcome::Blocked as i32,
+            workspace_created_ms: space.created_ms,
+            ..Default::default()
+        };
+        let task = pb::PlanTask {
+            task_id: new_id(),
+            state: pb::PlanTaskState::Running as i32,
+            attempt: Some(attempt.clone()),
+            ..Default::default()
+        };
+        let lane = pb::PlanLane {
+            lane_id: new_id(),
+            workspace_id: space.workspace_id.clone(),
+            state: pb::PlanLaneState::NeedsYou as i32,
+            tasks: vec![task],
+            ..Default::default()
+        };
+        let mut plan = pb::Plan {
+            plan_id: new_id(),
+            thread_id: thread.chat_id.clone(),
+            requires_worker_reports: true,
+            state: pb::PlanState::Running as i32,
+            lanes: vec![lane],
+            ..Default::default()
+        };
+        store.put_plan(&plan)?;
+        let id = store.chief_notice_ids()?.pop().ok_or("no exception")?;
+        store.put_plan(&plan)?;
+        assert!(matches!(
+            store.chief_notice(&id)?,
+            Some(ChiefNotice::Worker {
+                outcome: pb::WorkerOutcome::Blocked,
+                ..
+            })
+        ));
+        plan.state = pb::PlanState::Stopped as i32;
+        store.put_plan(&plan)?;
+        assert!(store.chief_notice(&id)?.is_none());
+        store.finish_chief_notice(&id)?;
+        let action = pb::ChiefAction {
+            thread_id: thread.chat_id.clone(),
+            ..action(pb::ChiefActionState::Done, &space.workspace_id, 12)
+        };
+        store.put_chief_action(&action)?;
+        store.put_chief_direct_notice(&action.action_id, &attempt, "encoded")?;
+        let direct = store.chief_notice_ids()?.pop().ok_or("no direct notice")?;
+        assert!(store.chief_notice(&direct)?.is_some());
+        store.set_chief_thread(&space.workspace_id, &new_id())?;
+        assert!(store.chief_notice(&direct)?.is_none());
+        Ok(())
     }
 
     #[test]

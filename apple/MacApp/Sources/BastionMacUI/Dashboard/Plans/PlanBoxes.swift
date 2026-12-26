@@ -20,6 +20,7 @@ struct PlanContext {
     let look: DashboardLook
     /// The host's projects and agents, for their names.
     let host: WorkHost?
+    var session: ChiefWorkSession?
 
     var isProposed: Bool { plan.state == .proposed }
     var isRunning: Bool { plan.state == .running }
@@ -610,7 +611,7 @@ private struct PlanCross: View {
             let look = context.look
             let sending = context.plans.isSending(context.key, PlanAction.drop(task.taskID))
             Button {
-                context.plans.drop(context.key, taskID: task.taskID)
+                context.plans.drop(context.key, taskID: task.taskID, context: context)
             } label: {
                 Image(systemName: "xmark")
                     .font(.system(size: 8.5, weight: .bold))
@@ -645,7 +646,7 @@ private struct PlanStepSwitch: View {
             let on = step.state != .off
             let sending = context.plans.isSending(context.key, PlanAction.step(laneID, step.kind))
             Button {
-                context.plans.switchStep(context.key, laneID: laneID, kind: step.kind, on: !on)
+                context.plans.switchStep(context.key, laneID: laneID, kind: step.kind, on: !on, context: context)
             } label: {
                 ZStack(alignment: on ? .trailing : .leading) {
                     Capsule(style: .continuous)

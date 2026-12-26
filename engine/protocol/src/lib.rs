@@ -295,3 +295,45 @@ pub const FILE_DESCRIPTOR_SET: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "
 pub fn not_built(card: &str) -> ! {
     panic!("not built yet: card {card}")
 }
+
+impl std::fmt::Debug for pb::WorkerAttempt {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("WorkerAttempt(<redacted>)")
+    }
+}
+
+impl std::fmt::Debug for pb::WorkerReport {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("WorkerReport(<redacted>)")
+    }
+}
+
+impl std::fmt::Debug for pb::ChangeReportedPlan {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("ChangeReportedPlan(<redacted>)")
+    }
+}
+
+impl std::fmt::Debug for pb::ResolveWorkerAttempt {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("ResolveWorkerAttempt(<redacted>)")
+    }
+}
+
+impl std::fmt::Debug for pb::ChangeChiefRequest {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("ChangeChiefRequest(<redacted>)")
+    }
+}
+
+impl std::fmt::Debug for pb::ChiefWork {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("ChiefWork(<redacted>)")
+    }
+}
+
+impl std::fmt::Debug for pb::ChiefRequest {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("ChiefRequest(<redacted>)")
+    }
+}
