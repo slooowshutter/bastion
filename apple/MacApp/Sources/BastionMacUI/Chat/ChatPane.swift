@@ -194,7 +194,7 @@ final class ChatPaneView: FlippedView {
         let start = top + Theme.Stage.lineGap
         let room = bottom - start - Theme.Chat.approvalButtonHeight - Theme.Chat.approvalTitleHeight
         let height = ChatPageHeading.height(page, expanded: false)
-        guard room >= height, width >= NotionMetrics.factsLabel + NotionMetrics.factsGap + Theme.Chat.toolVerbWidth else {
+        guard !list.isHidden, room >= height, width >= NotionMetrics.factsLabel + NotionMetrics.factsGap + Theme.Chat.toolVerbWidth else {
             wantsFiles = false
             pageHeading?.isHidden = true
             return top
@@ -634,7 +634,8 @@ final class ChatPaneView: FlippedView {
         super.layout()
         let width = bounds.width
         let composerHeight = min(composer.preferredHeight, bounds.height)
-        composer.frame = NSRect(x: 0, y: bounds.height - composerHeight, width: width, height: composerHeight)
+        let room = bounds.height - composerHeight
+        composer.frame = NSRect(x: 0, y: list.isHidden ? (room / 2).rounded() : room, width: width, height: composerHeight)
 
         var listBottom = composer.frame.minY
         // Card A3002. The strip right above the message box (and the prompts that wait), growing upward from it.

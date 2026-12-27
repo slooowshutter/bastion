@@ -356,6 +356,9 @@ public final class AppModel {
         }
         host.onHostChip = { [weak self] chip in self?.showHostChipMenu(at: chip) }
         wireNotifier()
+        dock.controller.dock.workspaceTools = Set(DockAppHost.kinds.map { DockReviewHost.panelID($0) } + [
+            DockAppHost.searchID, WorkspaceFeedPanel.id, DockProjectTab.id,
+        ])
         dock.plusSource = DockPlusSource(
             agents: { [weak self] in self?.plusAgents() },
             newChat: { [weak self] agent in self?.plusNewChat(agent) },
@@ -1997,6 +2000,7 @@ public final class AppModel {
         }
         // The chat of the workspace fills the middle (card A23): its
         // terminals are in the Terminal drawer then.
+        work.openFirstChatIfReady(using: chat)
         chat.follow()
         review.follow()
         projectRun.refresh(in: self)
@@ -2030,6 +2034,7 @@ public final class AppModel {
         for state in hosts.values {
             for made in state.work.workspaces where made.state == .creating { workspacesMade.insert(made.workspaceID) }
         }
+        var automaticSetup: String?
         if let workspace, workspacesMade.contains(workspaceID), !setupsShown.contains(workspaceID),
             let setup = shown.flatMap(\.state.terminals).first(where: {
                 $0.workspaceID == workspaceID && ($0.name == "Setup" || $0.id == workspace.workspace.setupTerminalID)
@@ -2037,6 +2042,7 @@ public final class AppModel {
             tabs.contains(where: { $0.id == setup.id })
         {
             setupsShown.insert(workspaceID)
+            automaticSetup = setup.id
             openedTabID = setup.id
         }
         if let openingTab, let reply = openingTab.reply, tabs.contains(where: { $0.hostID == openingTab.hostID && $0.id == reply }) {
@@ -2108,7 +2114,7 @@ public final class AppModel {
         notify(dots)
         presence.chatInFront(chat.shown)
         getStarted.refresh()
-        if hadKeyboard, let shownView, shownView.window != nil {
+        if hadKeyboard, !chat.hasKeyboard, let shownView, shownView.window != nil {
             host.window?.makeFirstResponder(shownView)
         }
         let view = selected.flatMap { surface(of: $0.id) }
@@ -2118,7 +2124,8 @@ public final class AppModel {
             host.setTerminalView(terminalView(selected?.id, view))
             // Under an open sheet the keyboard stays with the sheet. A
             // terminal in a closed drawer is not on the screen.
-            if let view, view.window != nil, !anySheetOpen() {
+            // A late Setup tab can open beside the chat without taking its keyboard.
+            if let view, view.window != nil, !anySheetOpen(), selected?.id != automaticSetup || !chat.hasKeyboard {
                 host.window?.makeFirstResponder(view)
             }
         }

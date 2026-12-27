@@ -403,7 +403,9 @@ public final class DockAppHost: AppHost {
         let id = Self.terminalPanelID(terminalID)
         guard dock.panel(id) != nil, !closing.contains(terminalID) else { return }
         let group = terminalsGroup
-        dock.setGroup(holding: id, visible: true)
+        if dock.openingChat == nil || shown.tabs.first(where: { $0.id == terminalID })?.title != "Setup" {
+            dock.setGroup(holding: id, visible: true)
+        }
         dock.change { $0.add(id, to: group) }
     }
 

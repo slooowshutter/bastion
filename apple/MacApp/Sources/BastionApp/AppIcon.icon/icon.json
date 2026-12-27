@@ -1,9 +1,6 @@
 {
   "fill" : {
-    "linear-gradient" : [
-      "srgb:0.17255,0.17255,0.19216,1.00000",
-      "srgb:0.05098,0.05098,0.05882,1.00000"
-    ]
+    "solid" : "srgb:0.97255,0.80784,0.65098,1.00000"
   },
   "groups" : [
     {
@@ -15,10 +12,11 @@
       ],
       "shadow" : {
         "kind" : "neutral",
-        "opacity" : 0.5
+        "opacity" : 0
       },
+      "specular" : false,
       "translucency" : {
-        "enabled" : true,
+        "enabled" : false,
         "value" : 0.5
       }
     }

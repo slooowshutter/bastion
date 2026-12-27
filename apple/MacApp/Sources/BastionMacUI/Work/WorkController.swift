@@ -744,7 +744,11 @@ public final class WorkController: ObservableObject {
             isListOpen = false
             changed()
         case .newWorkspace(let projectID):
-            Task { await self.newWorkspace(projectID: projectID, onHost: hostID) }
+            Task {
+                if case .failure(let failure) = await self.makeWorkspace(projectID: projectID, onHost: hostID, withChat: true) {
+                    self.notice(failure.message)
+                }
+            }
         case .addProject:
             openAddProject(onHost: hostID)
         case .retry(let workspaceID):
@@ -800,7 +804,7 @@ public final class WorkController: ObservableObject {
     /// `nil` when the host refused: the notice says why.
     @discardableResult
     public func newWorkspace(projectID: String, onHost hostID: String) async -> String? {
-        switch await makeWorkspace(projectID: projectID, onHost: hostID) {
+        switch await makeWorkspace(projectID: projectID, onHost: hostID, withChat: false) {
         case .success(let workspaceID):
             return workspaceID
         case .failure(let failure):
@@ -811,12 +815,20 @@ public final class WorkController: ObservableObject {
 
     /// Makes a workspace in a project and selects it, as the "+" of the project does. The failure says why, with the
     /// name of the host: "Home Mac did not make a workspace: …".
-    private func makeWorkspace(projectID: String, onHost hostID: String) async -> Result<String, CommandFailure> {
+    private func makeWorkspace(projectID: String, onHost hostID: String, withChat: Bool) async -> Result<String, CommandFailure> {
         var create = BNCreateWorkspace()
         create.projectID = projectID
+        let link = withChat ? connection(hostID) : nil
+        let generation = await link?.chatActionGeneration
+        let known = work(of: hostID)?.workspaces.map(\.workspaceID) ?? []
         switch await run(.createWorkspace(create), onHost: hostID) {
         case .success(.workspace(let workspace)):
-            selectCreatedWorkspace(workspace.workspaceID, onHost: hostID)
+            if let link, let generation, workspace.projectID == projectID, !known.contains(workspace.workspaceID),
+               workspace.state == .creating || workspace.state == .ready {
+                openBlankWorkspace(workspace, on: hostID, link: link, generation: generation)
+            } else {
+                selectCreatedWorkspace(workspace.workspaceID, onHost: hostID)
+            }
             return .success(workspace.workspaceID)
         case .success:
             return .failure(CommandFailure(message: "\(name(of: hostID)) did not make a workspace: an answer with no workspace"))
@@ -831,6 +843,40 @@ public final class WorkController: ObservableObject {
         pickedHostID = hostID
         selectedHostID = hostID
         changed()
+    }
+
+    // The creation reply and the host's ready row can arrive in either order.
+    // Only an interactive blank creation requests a chat.
+    private var firstChat: (host: String, link: Connection, generation: Int, workspace: BNWorkspace)?
+
+    private func openBlankWorkspace(_ workspace: BNWorkspace, on host: String, link: Connection, generation: Int) {
+        firstChat = (host, link, generation, workspace)
+        selectCreatedWorkspace(workspace.workspaceID, onHost: host)
+    }
+
+    func openFirstChatIfReady(using chat: ChatController) {
+        guard let request = firstChat else { return }
+        let made = request.workspace
+        let host = request.host
+        guard selectedWorkspaceID == made.workspaceID, selectedHostID == host, currentHostID == host,
+              chiefWorkspace == nil, isConnected(host), connection(host) === request.link else {
+            firstChat = nil
+            return
+        }
+        // A missing row can still arrive. An archived row has already lost selection.
+        guard let workspace = work(of: host)?.workspaces.first(where: { $0.workspaceID == made.workspaceID }) else { return }
+        guard let selection = selected, selection.hostID == host, workspace.createdMs == made.createdMs,
+              workspace.projectID == made.projectID, let project = selection.project, !project.chief, workspace.chiefThreadID.isEmpty,
+              workspace.archivedMs == 0, workspace.movedMs == 0, workspace.moveID.isEmpty,
+              chat.chats(ofWorkspace: made.workspaceID, onHost: host).isEmpty else {
+            firstChat = nil
+            return
+        }
+        if workspace.state == .creating { return }
+        firstChat = nil
+        // An unapproved command waits for Return in Setup. Leave it in view.
+        guard workspace.state == .ready, project.settings.setupCommand.isEmpty || project.setupApproved else { return }
+        chat.openFirstChat(in: selection, on: request.link, generation: request.generation)
     }
 
     private func sidebarAddition(in sidebar: SidebarView) -> SidebarProjectTarget? {
@@ -972,7 +1018,7 @@ public final class WorkController: ObservableObject {
                 if sidebar.window == nil { shell.window?.contentView?.tryToPerform(#selector(HomeActions.leaveHome(_:)), with: sidebar) }
                 else { sidebar.leaveHome() }
                 sidebar.showCreated(made.workspaceID, groupID: made.groupID)
-                selectCreatedWorkspace(made.workspaceID, onHost: host)
+                openBlankWorkspace(made, on: host, link: link, generation: generation)
             }
         }
     }
@@ -1282,7 +1328,7 @@ public final class WorkController: ObservableObject {
             }
             model?.leaveHome()
             if choice.host == id.hostID { self.panel?.sidebar.showCreated(made.workspaceID) }
-            self.selectCreatedWorkspace(made.workspaceID, onHost: id.hostID)
+            self.openBlankWorkspace(made, on: id.hostID, link: link, generation: generation)
             if choice.host != id.hostID { self.panel?.sidebar.showCreated(made.workspaceID) }
         }
         return true
@@ -1748,7 +1794,7 @@ public final class WorkController: ObservableObject {
             $0.error = nil
         }
         Task {
-            switch await self.makeWorkspace(projectID: added.projectID, onHost: hostID) {
+            switch await self.makeWorkspace(projectID: added.projectID, onHost: hostID, withChat: true) {
             case .success:
                 if number == self.sheetNumber { self.closeSheet() }
             case .failure(let failure):

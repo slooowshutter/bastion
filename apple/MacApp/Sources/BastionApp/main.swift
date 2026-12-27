@@ -307,6 +307,16 @@ final class Commands: NSObject, NSApplicationDelegate, NSWindowDelegate {
     }
 }
 
+@MainActor private func regularApplication() -> NSApplication {
+    let app = NSApplication.shared
+    app.setActivationPolicy(.regular)
+    #if SWIFT_PACKAGE
+        // swift run has no app bundle for the Dock to read.
+        app.applicationIconImage = bastionMark
+    #endif
+    return app
+}
+
 guard arguments.contains("--fixture") else {
     MainActor.assumeIsolated {
         // In the app bundle the two engine programs are in Contents/Helpers.
@@ -390,8 +400,7 @@ guard arguments.contains("--fixture") else {
         let commands = Commands(model: model, updater: updater, engine: bin.appendingPathComponent("bastiond"))
         // Card A962. "Start the tour" of the tab "Get started".
         model.getStarted.onStartTour = { [weak commands] in commands?.menu.startTour(handOff: true) }
-        let app = NSApplication.shared
-        app.setActivationPolicy(.regular)
+        let app = regularApplication()
         app.delegate = commands
         app.mainMenu = commands.mainMenu()
         NSWorkspace.shared.notificationCenter.addObserver(
@@ -626,8 +635,7 @@ MainActor.assumeIsolated {
             playTourItem = playTour
         }
 
-        let app = NSApplication.shared
-        app.setActivationPolicy(.regular)
+        let app = regularApplication()
         let menu = NSMenu()
         let appItem = NSMenuItem(title: "Bastion", action: nil, keyEquivalent: "")
         appItem.submenu = NSMenu(title: "Bastion")

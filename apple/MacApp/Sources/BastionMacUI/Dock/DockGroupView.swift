@@ -119,8 +119,23 @@ final class DockGroupView: NSView {
     private var inTopRow: Bool { Quiet.on && frame.minY < 1 }
     private var isSidebarOnly: Bool { group.tabs == [DockWorkShell.panelID] }
     private var isOverview: Bool { dock?.coversWithOverview(group.id) == true }
-    /// The quiet design. The bar shows no tab: the Sidebar's has the window's buttons, the overview's its title.
-    private var quietBare: Bool { Quiet.on && (isSidebarOnly || isOverview) }
+    private var bare: Bool {
+        isOverview || dock?.openingChat == group.active || (isSidebarOnly && (Quiet.on || dock?.fixedPanels == true))
+    }
+
+    private func canClose(_ id: String) -> Bool {
+        guard let dock, dock.fixedPanels else { return true }
+        if id == DockWorkShell.panelID || dock.workspaceTools.contains(id) { return false }
+        if id.hasPrefix("chat:") { return group.tabs.contains { $0 != id && $0.hasPrefix("chat:") } }
+        return true
+    }
+
+    private var creationItem: NSUserInterfaceItemIdentifier? {
+        guard !bare, dock?.fixedPanels == true else { return nil }
+        if group.tabs.contains(where: { $0.hasPrefix("chat:") }) { return DockPlusID.newChat }
+        if group.tabs.contains(where: { $0.hasPrefix("term:") }) { return DockPlusID.newTerminal }
+        return nil
+    }
     /// The quiet design. Back to the overview, before the tabs of the tools.
     private var backRect = CGRect.zero
 
@@ -128,7 +143,8 @@ final class DockGroupView: NSView {
 
     /// The room of the panel's view: all of the group under the tab bar.
     var contentRect: CGRect {
-        CGRect(x: 0, y: tokens.tabBar, width: bounds.width, height: max(0, bounds.height - tokens.tabBar))
+        let top = bare && !inTopRow && !isOverview ? 0 : tokens.tabBar
+        return CGRect(x: 0, y: top, width: bounds.width, height: max(0, bounds.height - top))
     }
 
     /// Card A918. The room that a terminal in this group has: the content
@@ -158,7 +174,7 @@ final class DockGroupView: NSView {
         var x = block
         stripRects = group.tabs.map { id in
             x += spec.tabMarginInline
-            let width = dock.panel(id).map { art.width(of: $0, front: id == group.active) } ?? 0
+            let width = dock.panel(id).map { art.width(of: $0, front: id == group.active && canClose(id)) } ?? 0
             let rect = CGRect(x: x, y: block, width: width, height: height)
             x = rect.maxX + spec.tabMarginInline
             return rect
@@ -184,7 +200,13 @@ final class DockGroupView: NSView {
         // Tabs that do not fit scroll under the strip; the "+" stays at the end of the bar.
         let side = DockMetrics.plusButton
         let plusX = min(x + DockMetrics.plusLead, limit - side - DockMetrics.plusLead)
-        plusRect = CGRect(x: plusX, y: ((tokens.tabBar - DockMetrics.line - side) / 2).rounded(), width: side, height: side)
+        if bare || (dock.fixedPanels && creationItem == nil) {
+            plusRect = .zero
+            tabsEnd = limit
+        } else {
+            plusRect = CGRect(x: plusX, y: ((tokens.tabBar - DockMetrics.line - side) / 2).rounded(), width: side, height: side)
+            tabsEnd = plusX - DockMetrics.plusLead
+        }
         let index = group.tabs.firstIndex(of: group.active)
         // A group shown again (after another was maximized) starts where its strip was, as it was laid out then.
         let kept = before == nil ? dock.strips.kept[group.id] : nil
@@ -253,7 +275,7 @@ final class DockGroupView: NSView {
     private func showSpinners() {
         for (index, id) in group.tabs.enumerated() {
             guard let spinner = spinners[id] else { continue }
-            let box = quietBare ? nil : turningRect(index)
+            let box = bare ? nil : turningRect(index)
             spinner.isHidden = box == nil
             if let box { spinner.frame = box }
             spinner.tokens = tokens
@@ -270,7 +292,7 @@ final class DockGroupView: NSView {
 
     /// Stop at the visible strip. The X sits over the end of a background tab on hover.
     private func hints() -> [TabHint] {
-        guard !quietBare, let dock, dock.draggedPanel == nil, dock.renameField?.superview !== self else { return [] }
+        guard !bare, let dock, dock.draggedPanel == nil, dock.renameField?.superview !== self else { return [] }
         var result: [TabHint] = []
         func add(_ rect: CGRect, _ text: String) {
             let clipped = rect.intersection(bounds)
@@ -284,14 +306,18 @@ final class DockGroupView: NSView {
                 continue
             }
             let close = art.closeRect(in: tabFrames[index])
-            add(rect.intersection(close), "Close")
+            if canClose(panel.id) { add(rect.intersection(close), "Close") }
             if let label = panel.filePath ?? panel.mark?.label {
                 var title = rect
-                title.size.width = max(0, min(rect.maxX, close.minX) - rect.minX)
+                if canClose(panel.id) { title.size.width = max(0, min(rect.maxX, close.minX) - rect.minX) }
                 add(title, label)
             }
         }
-        add(plusRect, "New chat, or open a tool or a closed tab")
+        if let creationItem {
+            add(plusRect, creationItem == DockPlusID.newChat ? "New chat" : "New terminal")
+        } else if !plusRect.isEmpty {
+            add(plusRect, "New chat, or open a tool or a closed tab")
+        }
         return result
     }
 
@@ -342,6 +368,10 @@ final class DockGroupView: NSView {
             NSGraphicsContext.restoreGraphicsState()
             return
         }
+        if bare {
+            NSGraphicsContext.restoreGraphicsState()
+            return
+        }
         tokens.frame.color().setFill()
         CGRect(x: 0, y: 0, width: bounds.width, height: tokens.tabBar).fill()
         if tokens.tabLine {
@@ -357,7 +387,7 @@ final class DockGroupView: NSView {
     private func drawQuietBar() {
         // A picture of the window has no buttons of its own: it gets the three lights.
         if inTopRow, frame.minX < 1, window?.isVisible != true { DockRootView.drawWindowButtons(bar: tokens.tabBar) }
-        guard !isSidebarOnly else { return }
+        guard !bare || isOverview else { return }
         if tokens.tabLine {
             tokens.lineColor.setFill()
             CGRect(x: 0, y: tokens.tabBar - DockMetrics.line, width: bounds.width, height: DockMetrics.line).fill(using: .sourceOver)
@@ -401,8 +431,9 @@ final class DockGroupView: NSView {
             // The tab on its way elsewhere stays, quieter, until it lands.
             if id == dragged { NSGraphicsContext.current?.cgContext.setAlpha(DockMetrics.draggedTabAlpha) }
             art.draw(
-                panel, in: rect, front: front, hover: hovered, close: (front && !Quiet.on) || hovered, closeHover: hover == .close(index), surface: surface,
-                turning: turningRect(index) != nil, groupInFront: inFront)
+                panel, in: rect, front: front, hover: hovered, close: canClose(id) && ((front && !Quiet.on) || hovered),
+                closeHover: hover == .close(index), surface: surface, turning: turningRect(index) != nil, groupInFront: inFront,
+                fixed: dock.fixedPanels && dock.workspaceTools.contains(id))
             NSGraphicsContext.restoreGraphicsState()
         }
         // Tabs cut by an end of the strip dissolve into the bar, as long text does on the web.
@@ -425,6 +456,7 @@ final class DockGroupView: NSView {
             }
             StatusBarLook.drawSymbol("chevron.left", in: backRect, color: (hover == .back ? tokens.text : tokens.soft).color())
         }
+        guard !plusRect.isEmpty else { return }
         if hover == .plus {
             let corner = tokens.corner(tokens.spec.buttonRadius, height: plusRect.height)
             tokens.text.color(tokens.tintAlpha).setFill()
@@ -437,12 +469,12 @@ final class DockGroupView: NSView {
 
     /// Where the visible tabs end: before the "+". The strip runs from the
     /// bar's start to here.
-    private var tabsEnd: CGFloat { plusRect.minX - DockMetrics.plusLead }
+    private var tabsEnd: CGFloat = 0
 
     /// The place in the tab bar for a tab dropped at `point`: before the tab
     /// under it, or at the end over the "+". Nil off the tabs and the "+".
     func tabSlot(at point: CGPoint) -> Int? {
-        guard point.y >= 0, point.y < tokens.tabBar else { return nil }
+        guard !bare, point.y >= 0, point.y < tokens.tabBar else { return nil }
         if plusRect.contains(point) { return group.tabs.count }
         guard point.x < tabsEnd else { return nil }
         return tabFrames.firstIndex { point.x < $0.maxX }
@@ -453,11 +485,11 @@ final class DockGroupView: NSView {
     /// the pointer that moves, which hovers the tab it is on. Only the strip
     /// shows tabs: none is hit past its ends.
     private func spot(at point: CGPoint, hovering: Bool = false) -> Spot? {
-        guard !quietBare else { return nil }
+        guard !bare else { return nil }
         if backRect.contains(point) { return .back }
         if plusRect.contains(point) { return .plus }
         guard point.x >= stripStart, point.x < tabsEnd, let index = tabFrames.firstIndex(where: { $0.contains(point) }) else { return nil }
-        if group.tabs[index] == DockProjectTab.id { return .tab(index) }
+        if group.tabs[index] == DockProjectTab.id || !canClose(group.tabs[index]) { return .tab(index) }
         let shows = hovering || (!Quiet.on && group.tabs[index] == group.active) || hover == .tab(index) || hover == .close(index)
         return shows && DockTabArt(tokens: tokens).closeRect(in: tabFrames[index]).contains(point) ? .close(index) : .tab(index)
     }
@@ -490,7 +522,7 @@ final class DockGroupView: NSView {
         let hit = spot(at: point)
         // Card A979b. The first click may have brought its tab into view, under the pointer or with its X there: the
         // second maximizes, and a second click never closes a tab.
-        if event.clickCount == 2, first != nil, hit != .plus, hit != .back {
+        if event.clickCount == 2, dock?.fixedPanels != true, first != nil, hit != .plus, hit != .back {
             dock?.toggleMaximize(group.id)
             return
         }
@@ -503,7 +535,7 @@ final class DockGroupView: NSView {
             guard event.clickCount < 2 else { return }
             press = .close(group.tabs[index])
         case .tab(let index):
-            if event.clickCount == 2 {
+            if event.clickCount == 2, dock?.fixedPanels != true {
                 dock?.toggleMaximize(group.id)
                 return
             }
@@ -528,7 +560,7 @@ final class DockGroupView: NSView {
         press = nil
         firstClick = nil
         // The quiet design keeps its columns where they are: a tab does not leave its bar.
-        guard !Quiet.on else { return }
+        guard !Quiet.on, !dock.fixedPanels else { return }
         dock.beginDrag(panel: panel, from: group.id, grab: CGPoint(x: start.x - rect.minX, y: start.y - rect.minY), size: rect.size, at: convert(point, to: dock))
         dragOverBars(at: convert(point, to: dock))
     }
@@ -564,6 +596,7 @@ final class DockGroupView: NSView {
     }
 
     private func close(_ panel: String) {
+        guard canClose(panel) else { return }
         dock?.change { $0.close(panel) }
     }
 
@@ -776,8 +809,17 @@ final class DockGroupView: NSView {
             feed: homeOwner?.root.feed?.menuAction(in: self), tools: tools)
     }
 
+    func creationMenu() -> NSMenu {
+        guard !plusRect.isEmpty else { return NSMenu() }
+        let menu = plusMenu()
+        if let creationItem {
+            for item in menu.items where item.identifier != creationItem { menu.removeItem(item) }
+        }
+        return menu
+    }
+
     private func showMenu() {
-        plusMenu().popUp(positioning: nil, at: CGPoint(x: plusRect.minX, y: plusRect.maxY + DockMetrics.plusLead), in: self)
+        creationMenu().popUp(positioning: nil, at: CGPoint(x: plusRect.minX, y: plusRect.maxY + DockMetrics.plusLead), in: self)
     }
 
     /// Card A919. The menu of a tab: "Rename…" on a chat's, which shows
@@ -860,7 +902,7 @@ final class DockGroupView: NSView {
     }
 
     private func inBar(_ point: CGPoint) -> Bool {
-        point.y >= 0 && point.y < tokens.tabBar && point.x >= stripStart && point.x < bounds.width
+        !bare && point.y >= 0 && point.y < tokens.tabBar && point.x >= stripStart && point.x < bounds.width
     }
 
     /// The scroll nearest to the one now that shows the tab at `index`
@@ -942,7 +984,7 @@ final class DockGroupView: NSView {
     /// the dock and as the strip moves: over the whole tab where the strip
     /// puts it, as wide as a longer title needs inside the group.
     func renameRect(_ index: Int) -> CGRect? {
-        guard tabFrames.indices.contains(index) else { return nil }
+        guard !bare, tabFrames.indices.contains(index) else { return nil }
         let tab = tabFrames[index]
         let room = bounds.width - tokens.tabBlock - tab.minX
         return CGRect(x: tab.minX, y: tab.minY, width: max(tab.width, min(DockMetrics.renameMinWidth, room)), height: tab.height)
