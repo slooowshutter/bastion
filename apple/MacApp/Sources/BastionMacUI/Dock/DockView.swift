@@ -153,10 +153,16 @@ public final class DockView: NSView {
     var overviewView: NSView?
     private(set) var showsOverview = true
 
-    /// The group whose place the overview takes: the one of the review's tabs.
+    /// The group whose place the overview takes: the one of the review's tabs, when it holds only tools. The
+    /// overview has no tabs, so a chat under it could not be reached at all.
     var overviewGroup: DockGroup? {
-        guard Quiet.on, overviewView != nil else { return nil }
-        return model.group(holding: DockReviewHost.panelID(.changes))
+        guard Quiet.on, overviewView != nil, let group = model.group(holding: DockReviewHost.panelID(.changes)), !Self.holdsWork(group) else { return nil }
+        return group
+    }
+
+    /// True for a group with a chat, an open file or a terminal among its tabs.
+    static func holdsWork(_ group: DockGroup) -> Bool {
+        group.tabs.contains { id in ["chat:", "file:", "term:"].contains { id.hasPrefix($0) } }
     }
 
     /// True while the overview covers the group `id`.

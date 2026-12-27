@@ -65,7 +65,7 @@ final class ProjectIconView: NSView {
 
     /// `projectID` nil: the project is not known.
     /// The quiet design's row of a workspace: the state alone, in the middle, and no face.
-    private let dotOnly: Bool
+    fileprivate let dotOnly: Bool
 
     init(projectID: String?, state: AgentDot = .idle, dotOnly: Bool = false) {
         shown = ProjectFaces.face(of: projectID)
@@ -197,7 +197,7 @@ final class SidebarMarkView: NSView {
     }
 
     override func draw(_ dirtyRect: NSRect) {
-        if superview is ProjectIconView, !Quiet.on {
+        if let icon = superview as? ProjectIconView, !icon.dotOnly {
             SidebarColors.frame.setFill()
             NSBezierPath(ovalIn: bounds).fill()
         }

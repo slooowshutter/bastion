@@ -129,7 +129,7 @@ extension SidebarView {
     func groupingMenu() -> NSMenu {
         let menu = NSMenu()
         menu.autoenablesItems = false
-        for (title, useOwner) in [("Status", false), ("My groups", true)] {
+        for (title, useOwner) in [(Quiet.on ? "Projects" : "Status", false), ("My groups", true)] {
             let item = DockMenuAction.item(title) { [weak self] in self?.byOwner = useOwner }
             item.state = byOwner == useOwner ? .on : .off
             menu.addItem(item)

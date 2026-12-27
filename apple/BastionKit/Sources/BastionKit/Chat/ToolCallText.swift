@@ -4,11 +4,23 @@ import Foundation
 /// render the result as plain text.
 public enum ToolCallText {
     public static func sensitive(_ value: String) -> Bool {
-        omission(value) != nil
+        checked(value) != nil
     }
 
     public static func safe(_ value: String) -> String {
-        omission(value) ?? value
+        checked(value) ?? value
+    }
+
+    /// The names and titles that were checked and hide nothing: each redraw of a window asks for all of them again.
+    /// One that hides something is not kept here.
+    nonisolated(unsafe) private static let plain = NSCache<NSString, NSNull>()
+
+    private static func checked(_ value: String) -> String? {
+        let short = value.utf8.count <= Limits.titleMaxBytes
+        if short, plain.object(forKey: value as NSString) != nil { return nil }
+        let words = omission(value)
+        if short, words == nil { plain.setObject(NSNull(), forKey: value as NSString) }
+        return words
     }
 
     private static func omission(_ value: String) -> String? {
@@ -55,13 +67,26 @@ public enum ToolCallText {
         return quotes / 2
     }
 
+    // Each pattern is made once. A literal inside a function is read and compiled again at every call: with 47 chats to
+    // read, that was 145 ms of each redraw of the Mac's window.
+    nonisolated(unsafe) private static let secretName =
+        /(?i)(?:^|[^\w])\.env\b|(?:^|[\s"'-])(?:\w+[_-])?(?:pass(?:word|wd)?|pwd|token|key|auth|secret|credentials?|cookie|signature|dsn|api[_-]?key)\b/
+    nonisolated(unsafe) private static let connectionField =
+        /(?i)\b(?:password|passwd|secret|token|key|host|dbname|authorization)\s*[:=]/
+    nonisolated(unsafe) private static let binaryText = /(?i)^\s*(?:\\x[0-9a-f]*|x'[0-9a-f]*'?)\s*$/
+    nonisolated(unsafe) private static let payload = /(?i)data:[^,\s]*,|<svg\b|-----BEGIN |(?:^|\s)(?:bearer|basic)\s+\S+/
+    nonisolated(unsafe) private static let fileSignature = /iVBORw0KGgo|\/9j\/|R0lGOD|UklGR|JVBERi0|UEsDB/
+    nonisolated(unsafe) private static let secretField =
+        /(?i)(?:password|passwd|secret|token|(?:api|access|private)[_-]?key|authorization|credentials?)["']?\s*[:=]/
+    nonisolated(unsafe) private static let tokenPrefix = /(?:^|[\s"'])(?:sk[-_]|gh[pousr]_|github_pat_|xox[baprs]-|eyJ[\w-]+\.)/
+    nonisolated(unsafe) private static let urlAccount = /(?i)[a-z][a-z0-9+.-]*:\/\/[^\s]*@/
+
     private static func masked(_ value: String) -> Bool {
-        unsafeForChat(value) || hasPrivateContent(value)
-            || value.contains(/(?i)(?:^|[^\w])\.env\b|(?:^|[\s"'-])(?:\w+[_-])?(?:pass(?:word|wd)?|pwd|token|key|auth|secret|credentials?|cookie|signature|dsn|api[_-]?key)\b/)
+        unsafeForChat(value) || hasPrivateContent(value) || value.contains(secretName)
     }
 
     public static func unsafeForChat(_ text: String) -> Bool {
-        text.contains("://") || text.contains(/(?i)\b(?:password|passwd|secret|token|key|host|dbname|authorization)\s*[:=]/)
+        text.contains("://") || text.contains(connectionField)
             || text.unicodeScalars.contains {
                 $0.properties.isBidiControl || ($0.properties.generalCategory == .control && !$0.properties.isWhitespace)
             }
@@ -70,11 +95,8 @@ public enum ToolCallText {
     public static func hasPrivateContent(_ text: String) -> Bool {
         // The console's Postgres columns have no types. Check the string
         // representations of bytea and SQLite blobs as well as file signatures.
-        if text.contains(/(?i)^\s*(?:\\x[0-9a-f]*|x'[0-9a-f]*'?)\s*$/) { return true }
-        if text.contains(/(?i)data:[^,\s]*,|<svg\b|-----BEGIN |(?:^|\s)(?:bearer|basic)\s+\S+/) { return true }
-        if text.contains(/iVBORw0KGgo|\/9j\/|R0lGOD|UklGR|JVBERi0|UEsDB/) { return true }
-        if text.contains(/(?i)(?:password|passwd|secret|token|(?:api|access|private)[_-]?key|authorization|credentials?)["']?\s*[:=]/) { return true }
-        if text.contains(/(?:^|[\s"'])(?:sk[-_]|gh[pousr]_|github_pat_|xox[baprs]-|eyJ[\w-]+\.)/) { return true }
-        return text.contains("://") && text.contains(/(?i)[a-z][a-z0-9+.-]*:\/\/[^\s]*@/)
+        if text.contains(binaryText) || text.contains(payload) || text.contains(fileSignature) { return true }
+        if text.contains(secretField) || text.contains(tokenPrefix) { return true }
+        return text.contains("://") && text.contains(urlAccount)
     }
 }

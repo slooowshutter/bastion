@@ -142,6 +142,11 @@ public final class WorkController: ObservableObject {
     var archivedAction: @MainActor (_ action: ArchivedListAction, _ hostID: String) -> Void = { _, _ in }
     /// "Try again" of an archive that stopped at a step.
     var retryArchive: @MainActor (_ workspaceID: String, _ hostID: String) -> Void = { _, _ in }
+    /// What opens the archive of a workspace of the list, in front or not. `nil`: it cannot be archived now.
+    var archive: @MainActor (_ workspaceID: String, _ hostID: String) -> (@MainActor () -> Void)? = { _, _ in nil }
+    /// The archive that can still be undone, for the line at the end of the list, and its "Undo".
+    var heldArchive: @MainActor () -> ArchiveController.Held? = { nil }
+    var undoArchive: @MainActor () -> Void = {}
     /// Card A806. The bar of a selected workspace in `MOVING`
     /// (`MoveBarModel`), or `nil`; and what its buttons do.
     var moveBar: @MainActor (WorkSelection) -> MoveBarModel? = { _ in nil }
@@ -352,6 +357,14 @@ public final class WorkController: ObservableObject {
         }
     }
 
+    /// The workspace below another one in the list, else the one above it: it comes to the front when that one is archived.
+    func neighbour(of workspaceID: String, onHost hostID: String) -> String? {
+        guard hostID == currentHostID else { return nil }
+        let rows = sections.flatMap(\.projects).flatMap(\.rows).map(\.id)
+        guard let index = rows.firstIndex(of: workspaceID) else { return nil }
+        return rows.dropFirst(index + 1).first ?? rows.prefix(index).last
+    }
+
     /// Part 30, card A3001 (CONTRACTS-30.md 10.2 rule 3). The work of a host without Chief's project and its
     /// workspace: Chief's place shows them, and nothing else does (the list, New workspace, a picker of a project).
     public static func withoutChief(_ state: WorkState) -> WorkState {
@@ -519,6 +532,10 @@ public final class WorkController: ObservableObject {
             }
             view.list.rowMenu = rowMenu
             view.sidebar.rowMenu = rowMenu
+            view.sidebar.archive = { [weak self] id in
+                guard let self, let hostID = self.currentHostID else { return nil }
+                return self.archive(id, hostID)
+            }
             // CONTRACTS-2.md 6.7: a title kept in the field of a row goes to the host of the list.
             let renamed: (String, String) -> Void = { [weak self] id, title in
                 guard let self, let hostID = self.currentHostID else { return }
@@ -550,6 +567,7 @@ public final class WorkController: ObservableObject {
         view.sidebar.owner = SidebarOwnerGroups(hostID: currentHostID, work: state)
         view.sidebar.byOwner = groupByOwner
         view.sidebar.groupUndo.refresh(host: currentHostID, connection: currentHostID.flatMap(connection), work: state)
+        view.sidebar.showArchiveUndo(heldArchive()) { [weak self] in self?.undoArchive() }
         view.sidebar.ownerBusy = currentHostID.map(savingGroups.contains) ?? false
         let workspaces = state.workspaces
         let moveStates = Dictionary(

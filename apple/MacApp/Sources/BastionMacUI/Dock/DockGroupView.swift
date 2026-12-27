@@ -397,7 +397,8 @@ final class DockGroupView: NSView {
             return
         }
         let lead: CGFloat = frame.minX < 1 && inTopRow ? dock.topLead + 8 : 16
-        let trail = dock.topTrail.flatMap { $0.group == group.id && inTopRow ? $0.width : nil } ?? 0
+        // Beside a chat, the bar still ends with the button that chooses the blocks.
+        let trail = dock.topTrail.flatMap { $0.group == group.id && inTopRow ? $0.width : nil } ?? (inTopRow ? Quiet.button + 4 : 0)
         let room = bounds.width - lead - trail - 12
         let name = NSAttributedString(string: dock.overviewTitle.name, attributes: [.font: tokens.font(Quiet.text, .medium), .foregroundColor: tokens.text.color()])
         let detail = NSAttributedString(string: dock.overviewTitle.detail, attributes: [.font: tokens.font(Quiet.text), .foregroundColor: Theme.List.mute])

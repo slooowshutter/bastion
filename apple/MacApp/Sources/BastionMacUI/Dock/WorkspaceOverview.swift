@@ -21,6 +21,7 @@ final class WorkspaceOverview: NSView {
 
     /// The blocks that the owner turned off, by their names.
     static let hiddenKey = "bastion.quiet.hiddenBlocks"
+    static let newChatID = "overview.newChat"
 
     struct Answer: Equatable {
         var title: String
@@ -57,6 +58,8 @@ final class WorkspaceOverview: NSView {
     /// All that the panel shows. The views are made again only when it changes.
     struct Shown: Equatable {
         var lead = ""
+        /// A workspace that is ready and has no chat: a button makes one.
+        var startsChat = false
         var source = ""
         var text = ""
         var decisions: [Decision] = []
@@ -128,7 +131,10 @@ final class WorkspaceOverview: NSView {
         let host = selection.hostID
         let workspace = selection.workspace.workspaceID
         let chats = chat.chats(ofWorkspace: workspace, onHost: host)
-        var states: [(BNChat, ChatState?)] = chats.map { ($0, chat.heldState(ofChat: $0.chatID, onHost: host)) }
+        // A chat whose history replays shows its old answers one after the other: it has nothing to say yet.
+        var states: [(BNChat, ChatState?)] = chats.map {
+            ($0, chat.replays(ofChat: $0.chatID, onHost: host) ? nil : chat.heldState(ofChat: $0.chatID, onHost: host))
+        }
         // The chat in front first: the summary is of what the owner reads.
         if let front = chat.shown?.chatID, let index = states.firstIndex(where: { $0.0.chatID == front }) {
             states.insert(states.remove(at: index), at: 0)
@@ -149,6 +155,8 @@ final class WorkspaceOverview: NSView {
             }
         }
         out.lead = Self.lead(chats: chats, waiting: out.decisions.count)
+        out.startsChat = chats.isEmpty && selection.workspace.state == .ready && chat.isReady(host)
+            && !chat.openingFirstChat.contains(workspace)
         return out
     }
 
@@ -330,6 +338,15 @@ final class WorkspaceOverview: NSView {
             add(Head("Summary", detail: shown.source), .fixed(Quiet.row, wide: false), gap: 12)
             add(label(shown.lead, size: 15, weight: .semibold, color: Theme.Color.text, lines: 2), gap: 2)
             if !shown.text.isEmpty { add(label(shown.text, color: Theme.Color.soft, lines: 4), gap: 6) }
+        }
+        if shown.startsChat {
+            let button = Pill("New chat", primary: true)
+            button.identifier = NSUserInterfaceItemIdentifier(Self.newChatID)
+            button.onPress = { [weak self] in self?.owner?.chat?.send(ChatTabsAction.new) }
+            button.frame = CGRect(x: 0, y: 0, width: 96, height: 30)
+            let row = Flipped()
+            row.addSubview(button)
+            add(row, .fixed(30, wide: false), gap: 12)
         }
         if !off.contains(Block.decisions.rawValue), !shown.decisions.isEmpty {
             add(Head("Decisions", detail: "\(shown.decisions.count)", color: Quiet.ask), .fixed(Quiet.row, wide: false), gap: 14)
