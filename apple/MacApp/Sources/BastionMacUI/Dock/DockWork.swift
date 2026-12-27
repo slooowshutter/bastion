@@ -337,6 +337,8 @@ final class DockWorkView: NSView {
     /// The bar of the selected workspace, and its height.
     private(set) var bar: NSView?
     private var barHeight: CGFloat = 0
+    /// What the bar takes of the tab, under the list.
+    var foot: CGFloat { bar == nil ? 0 : barHeight + DockMetrics.line }
     /// Card A914. Called before each placing: the shell gives the list the
     /// marks of the agents.
     var beforePlacing: (() -> Void)?
@@ -387,7 +389,6 @@ final class DockWorkView: NSView {
 
     private func place() {
         beforePlacing?()
-        let foot = bar == nil ? 0 : barHeight + DockMetrics.line
         list?.frame = CGRect(x: 0, y: 0, width: bounds.width + Self.panelEdge, height: max(0, bounds.height - foot))
         bar?.frame = CGRect(x: 0, y: bounds.height - barHeight, width: bounds.width, height: barHeight)
     }

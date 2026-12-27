@@ -525,7 +525,12 @@ final class AppStatusSource: NSObject, StatusBarSource {
         return state
     }
 
+    /// True for a text whose caret the bar shows.
+    var showsCaret: @MainActor (NSTextView) -> Bool = { _ in true }
+
     @objc private func selectionMoved(_ note: Notification) {
+        // Each letter typed in a message, and each text that a chat's list makes, moves a caret that the bar does not show.
+        if let text = note.object as? NSTextView, !showsCaret(text) { return }
         refresh()
     }
 
@@ -535,6 +540,7 @@ final class AppStatusSource: NSObject, StatusBarSource {
     static func make(app: AppModel, dock: DockAppHost, style: StyleModel, settings: StatusBarSettings = .shared) -> AppStatusSource {
         let reader = AppStatusReader(app: app, dock: dock)
         let source = AppStatusSource(settings: settings, actions: reader.actions(style: style), updates: app.updates) { reader.read() }
+        source.showsCaret = { reader.frontText?.view === $0 }
         app.followChanges { [weak source] in source?.refresh() }
         NotificationCenter.default.addObserver(source, selector: #selector(selectionMoved(_:)), name: Connection.roundTripChanged, object: nil)
         NotificationCenter.default.addObserver(source, selector: #selector(selectionMoved(_:)), name: NSTextView.didChangeSelectionNotification, object: nil)
@@ -651,7 +657,7 @@ final class AppStatusReader {
                                  usage: app.usage, connection: app.chat.connection(slot.chat.hostID))
             }
         }
-        state.cursor = cursor(of: app)
+        state.cursor = cursor()
         if let file = app.review.fileInFront {
             let text = file.text as NSString
             // Read again only for another file, or a text of another length.
@@ -697,11 +703,17 @@ final class AppStatusReader {
         }
     }
 
+    /// The file in front and the text view that shows it.
+    var frontText: (path: String, view: NSTextView)? {
+        guard let path = app?.review.fileInFront?.path,
+            let view = dock?.controller.dock.panel(DockReviewHost.filePanelID(path))?.view, let text = Self.textView(in: view)
+        else { return nil }
+        return (path, text)
+    }
+
     /// The line and the column of the caret in the file in front.
-    private func cursor(of app: AppModel) -> AppStatusState.Cursor? {
-        guard let path = app.review.fileInFront?.path, let dock,
-            let view = dock.controller.dock.panel(DockReviewHost.filePanelID(path))?.view, let text = Self.textView(in: view)
-        else {
+    private func cursor() -> AppStatusState.Cursor? {
+        guard let (path, text) = frontText else {
             lastCursor = nil
             return nil
         }

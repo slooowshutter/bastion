@@ -247,6 +247,7 @@ final class SidebarHeading: SidebarButton {
     private let titleField: NSTextField
     private let countField: NSTextField
     private let chevron = NSImageView()
+    private var face: NSImageView?
 
     convenience init(group: SidebarGroup, count: Int, open: Bool) {
         self.init(key: group.rawValue, title: group.title, count: count, open: open)
@@ -274,6 +275,15 @@ final class SidebarHeading: SidebarButton {
         fatalError("SidebarHeading is made in code")
     }
 
+    /// The heading of a project: its face in the box of the icons, so its name starts where the names of its rows do.
+    func showFace(_ shown: ProjectFace, id: String) {
+        let view = NSImageView(image: ProjectIconRender.image(of: shown, side: M.glyph))
+        view.identifier = NSUserInterfaceItemIdentifier(id)
+        view.imageScaling = .scaleNone
+        face = view
+        addSubview(view)
+    }
+
     override func changed(animated: Bool) {
         layer?.backgroundColor = isHovered || isPressed ? SidebarColors.tint.cgColor : nil
         layer?.cornerRadius = SidebarColors.corner(M.headingHeight)
@@ -288,7 +298,15 @@ final class SidebarHeading: SidebarButton {
         let middle = bounds.height / 2
         let title = fittedSize(titleField)
         let count = fittedSize(countField)
-        titleField.frame = NSRect(x: M.headingPaddingX, y: (middle - title.height / 2).rounded(), width: title.width, height: title.height)
+        var left = M.headingPaddingX
+        if let face {
+            face.frame = NSRect(x: M.rowPaddingX, y: middle - M.iconBox / 2, width: M.iconBox, height: M.iconBox)
+            left = face.frame.maxX + M.rowInnerGap
+        }
+        // A long name is cut, so its count and its chevron stay on the row.
+        let room = bounds.width - left - 2 * M.headingGap - count.width - M.chevron - M.headingPaddingX
+        titleField.frame = NSRect(
+            x: left, y: (middle - title.height / 2).rounded(), width: max(0, min(title.width, room)), height: title.height)
         countField.frame = NSRect(
             x: titleField.frame.maxX + M.headingGap, y: (middle - count.height / 2).rounded(), width: count.width, height: count.height)
         chevron.frame = NSRect(x: countField.frame.maxX + M.headingGap, y: (middle - M.chevron / 2).rounded(), width: M.chevron, height: M.chevron)
@@ -366,7 +384,7 @@ final class SidebarWorkspaceRow: SidebarButton {
     /// `homeOn`: a place (Home, Chief's) is in front of the selected workspace, which is drawn lighter. `level`: the
     /// workspace's level when Chief drafts or steers there.
     init(item: SidebarRow, selected: Bool, homeOn: Bool, mark: AgentDot, readOnly: Bool, retrying: Bool,
-         level: BNWorkspaceLevel? = nil, byOwner: Bool = false) {
+         level: BNWorkspaceLevel? = nil, byOwner: Bool = false, showsFace: Bool = false) {
         self.item = item
         self.selected = selected
         self.homeOn = homeOn
@@ -381,7 +399,7 @@ final class SidebarWorkspaceRow: SidebarButton {
         } else {
             chiefMark = nil
         }
-        icon = ProjectIconView(projectID: item.projectID, state: mark, dotOnly: Quiet.on)
+        icon = ProjectIconView(projectID: item.projectID, state: mark, dotOnly: Quiet.on && !showsFace)
         icon.identifier = NSUserInterfaceItemIdentifier(SidebarID.rowIcon(row.id))
         nameField = shellLabel(row.name, font: SidebarColors.font(M.nameSize), color: SidebarColors.soft)
         nameField.identifier = NSUserInterfaceItemIdentifier(SidebarID.rowName(row.id))
@@ -473,9 +491,26 @@ final class SidebarWorkspaceRow: SidebarButton {
         addSubview(button)
     }
 
+    /// The box that archives the workspace: at the end of the row in front, and of the one under the pointer.
+    private var archiveBox: ShellButton?
+
+    func showArchive(_ open: @escaping @MainActor () -> Void) {
+        let button = ShellButton(frame: .zero)
+        button.identifier = NSUserInterfaceItemIdentifier(SidebarID.rowArchive(item.row.id))
+        button.setSymbol("archivebox", size: M.chevron - 1, color: SidebarColors.mute)
+        button.toolTip = "Archive"
+        button.setAccessibilityLabel("Archive \(item.row.name)")
+        button.focusRingType = .exterior
+        button.onClick = open
+        archiveBox = button
+        addSubview(button)
+        changed(animated: false)
+    }
+
     /// Its buttons take their own clicks; anywhere else the row takes it.
     override func hitTest(_ point: NSPoint) -> NSView? {
         if let hit = disclosure?.hitTest(convert(point, from: superview)) { return hit }
+        if let archiveBox, !archiveBox.isHidden, let hit = archiveBox.hitTest(convert(point, from: superview)) { return hit }
         for button in actions where !button.isHidden && button.alphaValue > 0 {
             if let hit = button.hitTest(convert(point, from: superview)) { return hit }
         }
@@ -487,6 +522,7 @@ final class SidebarWorkspaceRow: SidebarButton {
         layer?.backgroundColor = fill?.cgColor
         layer?.cornerRadius = SidebarColors.corner(M.rowHeight)
         nameField.textColor = readOnly ? SidebarColors.faint : selected || isHovered ? SidebarColors.text : SidebarColors.soft
+        archiveBox?.isHidden = !selected && !isHovered
         for button in actions {
             button.alphaValue = isHovered ? 1 : 0
         }
@@ -505,6 +541,11 @@ final class SidebarWorkspaceRow: SidebarButton {
             disclosure.frame = NSRect(x: bounds.width - size, y: middle - size / 2, width: size, height: size)
             end = disclosure.frame.minX
         }
+        if let archiveBox, !archiveBox.isHidden {
+            let right = disclosure == nil ? bounds.width : end
+            archiveBox.frame = NSRect(x: right - Quiet.button, y: middle - Quiet.button / 2, width: Quiet.button, height: Quiet.button)
+            end = archiveBox.frame.minX
+        }
         if let chiefMark {
             chiefMark.frame = NSRect(x: end - ChiefMetrics.rowMark, y: middle - ChiefMetrics.rowMark / 2, width: ChiefMetrics.rowMark, height: ChiefMetrics.rowMark)
             end = chiefMark.frame.minX - ChiefMetrics.rowMarkGap
@@ -518,8 +559,10 @@ final class SidebarWorkspaceRow: SidebarButton {
             right -= width + Theme.List.buttonGap
         }
         right = showsActions ? right + Theme.List.buttonGap - M.rowInnerGap : end
-        retryChip?.isHidden = showsActions
-        if let retryChip, let retryField, !showsActions {
+        // Under the pointer a button takes the place of the marks: they do not move.
+        let coversMarks = showsActions || (archiveBox?.isHidden == false && !selected)
+        retryChip?.isHidden = coversMarks
+        if let retryChip, let retryField, !coversMarks {
             let size = fittedSize(retryField)
             let width = size.width + 2 * Theme.List.chipPaddingX
             retryChip.frame = NSRect(x: right - width, y: (middle - Theme.List.chipHeight / 2).rounded(), width: width, height: Theme.List.chipHeight)
@@ -534,7 +577,7 @@ final class SidebarWorkspaceRow: SidebarButton {
         if !counts.isEmpty {
             let gap = Theme.Review.countGap
             let width = counts.reduce(CGFloat.zero) { $0 + $1.frame.width + gap } - gap
-            let fits = !showsActions && width + M.rowInnerGap + reviewWidth <= room
+            let fits = !coversMarks && width + M.rowInnerGap + reviewWidth <= room
             for field in counts.reversed() {
                 field.isHidden = !fits
                 if fits {
@@ -545,7 +588,7 @@ final class SidebarWorkspaceRow: SidebarButton {
             if fits { right += gap - M.rowInnerGap }
         }
         if let reviewMark {
-            reviewMark.isHidden = showsActions || reviewWidth > room
+            reviewMark.isHidden = coversMarks || reviewWidth > room
             if !reviewMark.isHidden {
                 reviewMark.frame = NSRect(x: right - M.chevron, y: middle - M.chevron / 2, width: M.chevron, height: M.chevron)
                 right -= reviewWidth

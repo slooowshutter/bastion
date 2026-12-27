@@ -1185,6 +1185,9 @@ public final class ChatListView: NSView {
     }
 
     @objc private func frameTick() {
+        // A chat that comes in front with its rows can get this frame before its first layout. With no width no row has
+        // a height, and AppKit ends the app on such a row: the rows go in after the first width.
+        guard currentWidth > 0 else { return invalidateFrame() }
         applyPending()
     }
 
@@ -1197,7 +1200,10 @@ public final class ChatListView: NSView {
         table.frame.size.width = width
         endToggle()
         heightCache.removeAll()
-        guard !tableRows.isEmpty else { return }
+        guard !tableRows.isEmpty else {
+            if window != nil, hasPendingWork { scheduleFrame() }
+            return
+        }
         let wasAtBottom = isAtBottom
         noteHeights(IndexSet(integersIn: 0..<tableRows.count))
         let visible = table.rows(in: table.visibleRect)
@@ -1435,7 +1441,7 @@ public final class ChatListView: NSView {
     }
 
     private func updateEmptyVisibility() {
-        let hidden = !tableRows.isEmpty || isCatchingUp
+        let hidden = !tableRows.isEmpty || isCatchingUp || !shown(pendingRows).isEmpty
         emptyLabel.isHidden = hidden
         emptyTitleLabel.isHidden = hidden
         if hidden {

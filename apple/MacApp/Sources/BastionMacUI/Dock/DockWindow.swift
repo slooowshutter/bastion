@@ -365,12 +365,15 @@ final class DockRootView: NSView {
         dock.placement.groups.map { ($0.id, $0.rect) }.filter { $0.rect.minY < 1 }.sorted { $0.rect.minX < $1.rect.minX }
     }
 
-    /// The group whose bar ends with the state of the workspace: the one left of the tools, else the last.
+    /// The group whose bar ends with the state of the workspace: the one of the chats, else the one left of the
+    /// tools, else the last.
     private var quietMainGroup: String? {
         let top = quietTopGroups
         let tools = dock.overviewGroup?.id
         let sidebar = dock.model.group(holding: DockWorkShell.panelID)?.id
-        return top.last { $0.id != tools && $0.id != sidebar }?.id ?? top.last?.id
+        let main = top.filter { $0.id != tools && $0.id != sidebar }
+        let chats = main.first { place in dock.model.group(place.id)?.tabs.contains { $0.hasPrefix("chat:") } == true }
+        return (chats ?? main.last ?? top.last)?.id
     }
 
     /// The quiet design has no title bar: the bars of the top groups are the window's top row. The Sidebar's
@@ -416,12 +419,13 @@ final class DockRootView: NSView {
             x += side + 2
         }
         let lead = x + 4
-        // Settings: at the end of the Sidebar's foot.
+        // Settings: at the end of the Sidebar's foot, which lies over the line of a setup while there is one.
         quiet.settings.isHidden = sidebarRect == nil
         if let sidebarRect {
             let foot = SidebarMetrics.footerHeight
+            let end = height - (owner?.workShell?.view.foot ?? 0) - SidebarMetrics.inset
             quiet.settings.frame = CGRect(
-                x: sidebarRect.maxX - side - 8, y: (height - SidebarMetrics.inset - foot + (foot - side) / 2).rounded(), width: side, height: side)
+                x: sidebarRect.maxX - side - 8, y: (end - foot + (foot - side) / 2).rounded(), width: side, height: side)
         }
 
         // The right end of the chats' bar: the state of the workspace, its machine, its data, and the
@@ -432,7 +436,10 @@ final class DockRootView: NSView {
         let mainRect = top.first { $0.id == main }?.rect
         var right = (mainRect?.maxX ?? bounds.width) - 8
         let start = right
-        quiet.panel.isHidden = isPlace || tools == nil || dock.model.groups.count < 2
+        // With no chat the overview is all there is: nothing to hide it for, and its own button has the end of the bar.
+        let alone = tools != nil && main == tools?.id
+        if alone { right -= side + 4 }
+        quiet.panel.isHidden = isPlace || tools == nil || dock.model.groups.count < 2 || alone
         quiet.panel.isOn = false
         if !quiet.panel.isHidden {
             quiet.panel.frame = CGRect(x: right - side, y: y, width: side, height: side)

@@ -271,13 +271,19 @@ public final class AppModel {
         work.archivedRows = { [weak self] hostID in self?.archive.rows(ofHost: hostID) ?? [] }
         work.archivedAction = { [weak self] action, hostID in self?.archive.send(action, onHost: hostID) }
         work.retryArchive = { [weak self] workspaceID, hostID in self?.archive.resend(workspaceID, onHost: hostID) }
+        work.archive = { [weak self] workspaceID, hostID in self?.archive.opener(of: workspaceID, onHost: hostID) }
         archive.notice = { [weak self] text in self?.noticeInChat(text) }
         archive.terminalTitle = { [weak self] hostID, terminalID in
             guard let terminal = self?.hosts[hostID]?.state.terminals.first(where: { $0.id == terminalID }) else { return "" }
             return terminal.name.isEmpty ? terminal.title : terminal.name
         }
         archive.showWorkspace = { [weak self] workspaceID, hostID in self?.work.show(workspaceID: workspaceID, onHost: hostID) }
+        work.heldArchive = { [weak self] in self?.archive.held }
+        work.undoArchive = { [weak self] in self?.archive.undo() }
+        archive.toast = { [weak self] text in self?.notice(text) }
+        archive.neighbour = { [weak self] workspaceID, hostID in self?.work.neighbour(of: workspaceID, onHost: hostID) }
         chat.isReady = { [weak self] hostID in self?.hosts[hostID]?.connectionState == .ready }
+        chat.keepsRecent = true
         // Part 30, card A3001: each host's clock, as its last welcome gave it, for the ring of a held action (A3002).
         chat.hostClockOffset = { [weak self] hostID in self?.hosts[hostID]?.clockOffset ?? 0 }
         // Card A948: the agents of a host are the Settings window's Agents page.
@@ -599,6 +605,7 @@ public final class AppModel {
     /// are written first: the app may end before their timer fires (review
     /// finding 19).
     public func stop() async {
+        await archive.finish(local: hosts.values.first { $0.record.isLocal }?.record.id)
         chat.saveDrafts()
         chat.saveSeen()
         stopping = true
@@ -1958,7 +1965,8 @@ public final class AppModel {
             guard let host = hosts[id] else { return nil }
             let record = host.record
             return WorkHost(
-                chip: HostChip(id: record.id, name: record.name, shortName: record.shortName, colorHex: record.colorHex), work: host.work)
+                chip: HostChip(id: record.id, name: record.name, shortName: record.shortName, colorHex: record.colorHex),
+                work: archive.shown(host.work, ofHost: id))
         }
     }
 

@@ -32,6 +32,8 @@ final class DockChatHost: ChatHost {
     /// When that tab goes, the person closed it or put it behind.
     private var placed: String?
     private var behindEditor: (chat: ShownChat, choice: UUID?)?
+    /// Opens a chat's tab when no chat has one: the owner of the dock knows the place (`DockAppHost`).
+    var openFirst: ((String) -> Void)?
 
     /// The chat behind a kept file is already placed. A notification
     /// selecting that same chat again must still bring it forward.
@@ -229,6 +231,8 @@ final class DockChatHost: ChatHost {
                     chat.send(ChatTabsAction.select(next))
                     return
                 }
+                // No chat took its place: its tab closed, or a file went in front. It comes back when it is picked again.
+                if behindEditor == nil, let hidden = chat.shown { behindEditor = (hidden, chat.chatChoices[hidden.workspaceID]) }
             }
         }
         if Set(frontChats) != Set(panes.keys) { chat.frontChanged() }
@@ -264,7 +268,11 @@ final class DockChatHost: ChatHost {
         if let dock, let shown = chat?.shown?.chatID, shown != placed, view(of: shown) != nil, !isFront(shown) {
             let group = ([near].compactMap { $0 } + history).lazy.compactMap { dock.model.group(holding: Self.panelID($0))?.id }.first ?? home
             dock.setGroup(holding: Self.panelID(shown), visible: true)
-            dock.change { $0.add(Self.panelID(shown), to: group) }
+            if group == nil, let openFirst {
+                openFirst(Self.panelID(shown))
+            } else {
+                dock.change { $0.add(Self.panelID(shown), to: group) }
+            }
         }
         arrange()
     }

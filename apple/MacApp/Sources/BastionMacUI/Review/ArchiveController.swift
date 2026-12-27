@@ -30,8 +30,12 @@ public final class ArchiveController {
     var otherSheetIsOpen: @MainActor () -> Bool = { false }
     /// The title of a terminal of a host, for the line "This stops …".
     var terminalTitle: @MainActor (_ hostID: String, _ terminalID: String) -> String = { _, _ in "" }
-    /// Shows a workspace that was restored.
+    /// Shows a workspace that was restored, or the one that follows an archived one.
     var showWorkspace: @MainActor (_ workspaceID: String, _ hostID: String) -> Void = { _, _ in }
+    /// A line at the foot of the window for a moment: a problem of a workspace that is not in front.
+    var toast: @MainActor (String) -> Void = { _ in }
+    /// The workspace beside another one in the list.
+    var neighbour: @MainActor (_ workspaceID: String, _ hostID: String) -> String? = { _, _ in nil }
     /// Card A945c. The name of the record whose `Welcome.host_id` is
     /// `hostID`, as `ChatController.nameOfHostID`: for the reason of a
     /// workspace that moves or moved. `nil`: no record has it.
@@ -43,7 +47,7 @@ public final class ArchiveController {
 
     // MARK: State
 
-    struct Target: Equatable {
+    struct Target: Hashable {
         var hostID: String
         var workspaceID: String
     }
@@ -64,6 +68,33 @@ public final class ArchiveController {
     /// The workspaces whose archive was sent again from the bar.
     private var resending: Set<String> = []
 
+    /// False in the quiet design: a click archives, with no sheet. The window shows the workspace as archived at once
+    /// and the list offers "Undo"; then the host archives it, and everything that git does not keep stays with the
+    /// archive. So nothing is lost, and there is nothing to ask.
+    var asksFirst = !Quiet.on
+    /// How long the list offers "Undo".
+    var undoTime = SidebarUndoBar.time
+
+    /// The archive that can still be undone. Its host knows nothing of it yet: the chats and the terminals go on.
+    struct Held {
+        let target: Target
+        let name: String
+        let wasInFront: Bool
+        /// The chats that the archive stops.
+        let runningChats: Int
+        /// What git does not keep, once the host said it.
+        var plan: ArchivePlan?
+    }
+    private(set) var held: Held?
+    private var holding: Task<Void, Never>?
+
+    /// A workspace that the window shows as archived before its host does.
+    private struct Leaving {
+        let since: Date
+        var isSent = false
+    }
+    private var leaving: [Target: Leaving] = [:]
+
     private var overlay: SheetOverlay?
 
     public init(shell: any WorkShell) {
@@ -74,10 +105,15 @@ public final class ArchiveController {
 
     // MARK: - Archive
 
+    /// The name of the command: "…" only when a question follows.
+    static var title: String { Quiet.on ? "Archive Workspace" : "Archive Workspace…" }
+
     /// Why the selected workspace cannot be archived now, for the menu
     /// item. `nil`: it can.
-    public var blocked: String? {
-        guard let selection = selection() else { return "No workspace is open." }
+    public var blocked: String? { blocked(selection()) }
+
+    private func blocked(_ selection: WorkSelection?) -> String? {
+        guard let selection else { return "No workspace is open." }
         if selection.project?.kind != .git { return "A plain folder is not archived: it is your own folder." }
         switch selection.workspace.state {
         case .ready: return nil
@@ -89,15 +125,30 @@ public final class ArchiveController {
     }
 
     /// The menu item "Archive Workspace…": the sheet opens at once and
-    /// fills when the host has looked at the files. For a workspace whose
-    /// archive stopped at a step, the command is sent again.
-    public func open() {
-        guard blocked == nil, !hasSheet, !otherSheetIsOpen(), let selection = selection() else { return }
+    /// fills when the host has looked at the files (`asksFirst`; else it
+    /// archives). For a workspace whose archive stopped at a step, the
+    /// command is sent again.
+    public func open() { open(selection()) }
+
+    /// What opens the archive of a workspace of the list, the one in front or another, which stays in the back.
+    /// `nil`: it cannot be archived now.
+    func opener(of workspaceID: String, onHost hostID: String) -> (@MainActor () -> Void)? {
+        let find: @MainActor () -> WorkSelection? = { [weak self] in
+            guard let work = self?.work(ofHost: hostID), let workspace = work.workspaces.first(where: { $0.workspaceID == workspaceID }) else { return nil }
+            return WorkSelection(hostID: hostID, workspace: workspace, project: work.projects.first { $0.projectID == workspace.projectID })
+        }
+        guard blocked(find()) == nil else { return nil }
+        return { [weak self] in self?.open(find()) }
+    }
+
+    private func open(_ selection: WorkSelection?) {
+        guard blocked(selection) == nil, !hasSheet, !otherSheetIsOpen(), let selection else { return }
         let target = Target(hostID: selection.hostID, workspaceID: selection.workspace.workspaceID)
         if selection.workspace.state == .archiving {
             resend(target.workspaceID, onHost: target.hostID)
             return
         }
+        guard asksFirst else { return leave(target, WorkspaceHeader.title(selection.workspace)) }
         var model = ArchiveSheetModel()
         model.workspaceName = WorkspaceHeader.title(selection.workspace)
         sheet = model
@@ -162,6 +213,8 @@ public final class ArchiveController {
             sheet?.isArchiving = true
             sheet?.error = ""
             render()
+            // The list loses the row before the answer comes.
+            let next = isInFront(target) ? neighbour(target.workspaceID, target.hostID) : nil
             Task {
                 do {
                     // A new command each time: "Archive" after a failure is
@@ -169,6 +222,7 @@ public final class ArchiveController {
                     try await connection.archiveWorkspace(workspaceID: target.workspaceID, choices: choices)
                     guard self.sheetTarget == target else { return }
                     self.close()
+                    if let next, self.selection() == nil || self.isInFront(target) { self.showWorkspace(next, target.hostID) }
                 } catch {
                     guard self.sheetTarget == target, self.sheet != nil else { return }
                     self.sheet?.isArchiving = false
@@ -200,6 +254,10 @@ public final class ArchiveController {
         movedReason(ofWorkspace: target.workspaceID, onHost: target.hostID)
     }
 
+    private func isInFront(_ target: Target) -> Bool {
+        selection().map { Target(hostID: $0.hostID, workspaceID: $0.workspace.workspaceID) } == target
+    }
+
     private func close() {
         sheet = nil
         sheetTarget = nil
@@ -226,6 +284,132 @@ public final class ArchiveController {
             self.resending.remove(workspaceID)
             self.changed()
         }
+    }
+
+    // MARK: - Archive with one click
+
+    /// The work of a host as the window shows it: a workspace that leaves is in its group "Archived" already.
+    func shown(_ work: WorkState, ofHost hostID: String) -> WorkState {
+        guard !leaving.isEmpty else { return work }
+        var work = work
+        for index in work.workspaces.indices where work.workspaces[index].state != .archived {
+            let target = Target(hostID: hostID, workspaceID: work.workspaces[index].workspaceID)
+            guard let since = leaving[target]?.since else { continue }
+            work.workspaces[index].state = .archived
+            work.workspaces[index].archivedMs = UInt64(since.timeIntervalSince1970 * 1000)
+        }
+        return work
+    }
+
+    private func leave(_ target: Target, _ name: String) {
+        // "Undo" is for the last one: the one before it goes now.
+        sendHeld()
+        let wasInFront = isInFront(target)
+        let next = wasInFront ? neighbour(target.workspaceID, target.hostID) : nil
+        let running = work(ofHost: target.hostID)?.chats.filter { $0.workspaceID == target.workspaceID && $0.state == .running }
+        held = Held(target: target, name: name, wasInFront: wasInFront, runningChats: running?.count ?? 0)
+        leaving[target] = Leaving(since: now())
+        holding = Task { [weak self, undoTime] in
+            try? await Task.sleep(for: undoTime)
+            if !Task.isCancelled { self?.sendHeld() }
+        }
+        Task { [weak self] in await self?.lookAhead(target) }
+        if let next { showWorkspace(next, target.hostID) } else { changed() }
+    }
+
+    /// What the host would refuse is back at once, with why.
+    private func lookAhead(_ target: Target) async {
+        do {
+            let plan = try await look(target)
+            if held?.target == target { held?.plan = plan }
+        } catch {
+            // Sent already: the answer to the archive says it.
+            guard let name = held?.name, held?.target == target else { return }
+            undo()
+            refused(target, name, error)
+        }
+    }
+
+    private func look(_ target: Target) async throws -> ArchivePlan {
+        guard let connection = connection(target.hostID) else { throw Self.noConnection }
+        return ArchivePlan(entries: try await connection.previewArchive(workspaceID: target.workspaceID).lost.map(LostEntry.init))
+    }
+
+    /// "Undo": the host never knew, so the workspace is back as it was.
+    func undo() {
+        guard let undone = held else { return }
+        letGo()
+        leaving[undone.target] = nil
+        if undone.wasInFront { showWorkspace(undone.target.workspaceID, undone.target.hostID) } else { changed() }
+    }
+
+    private func letGo() {
+        holding?.cancel()
+        holding = nil
+        held = nil
+    }
+
+    /// The time of "Undo" is over: the host gets the archive.
+    private func sendHeld() {
+        guard let sent = held else { return }
+        letGo()
+        changed()
+        Task {
+            do {
+                try await self.archiveKeepingAll(sent.target, sent.plan)
+                self.leaving[sent.target] = nil
+                // "Restore" was clicked before the archive had ended.
+                if self.restoring.remove(sent.target.workspaceID) != nil { self.restore(sent.target.workspaceID, onHost: sent.target.hostID) }
+            } catch {
+                self.leaving[sent.target] = nil
+                self.restoring.remove(sent.target.workspaceID)
+                self.refused(sent.target, sent.name, error)
+            }
+            self.changed()
+        }
+    }
+
+    /// Everything that git does not keep stays with the archive. A file that comes after the look makes the host
+    /// refuse: it looks again, three times at most.
+    private func archiveKeepingAll(_ target: Target, _ known: ArchivePlan?) async throws {
+        var plan = known
+        for attempt in 1... {
+            let choices = if let plan { plan.choices } else { try await look(target).choices }
+            guard let connection = connection(target.hostID) else { throw Self.noConnection }
+            leaving[target]?.isSent = true
+            do {
+                try await connection.archiveWorkspace(workspaceID: target.workspaceID, choices: choices)
+                return
+            } catch let error as CommandError where attempt < 3 && (error.code == .invalidArgument || error.message == Self.filesChanged) {
+                plan = nil
+            }
+        }
+    }
+
+    private func refused(_ target: Target, _ name: String, _ error: any Error) {
+        var why = Self.text(of: error)
+        if why == Self.otherBranch, let branch = work(ofHost: target.hostID)?.workspaces.first(where: { $0.workspaceID == target.workspaceID })?.branch {
+            why = "its folder is on another branch. Go back to \(branch) there, then archive it"
+        }
+        toast("“\(name)” is not archived: \(why).")
+    }
+
+    /// The text of the host when an agent changed the branch in the folder (CONTRACTS-6.md 7.2).
+    static let otherBranch = "the worktree is not on the branch of this workspace"
+
+    private static let noConnection = CommandError(code: .failedPrecondition, message: "no connection to this host")
+
+    /// The app quits: an archive that waits for its "Undo" goes now, and its host ends it by itself. The engine of
+    /// `local` stops with the app, so the app waits for the end of its archive.
+    /// ponytail: a host that hangs holds the app for these seconds at most; then the workspace is not archived.
+    func finish(local: String?) async {
+        func wait(tenths: Int, while goesOn: (Target, Leaving) -> Bool) async {
+            for _ in 0..<tenths where leaving.contains(where: { goesOn($0.key, $0.value) }) { try? await Task.sleep(for: .milliseconds(100)) }
+        }
+        sendHeld()
+        await wait(tenths: 50) { !$1.isSent }
+        await wait(tenths: 10) { _, _ in true }
+        await wait(tenths: 100) { target, _ in target.hostID == local }
     }
 
     // MARK: - The archived group
@@ -262,6 +446,7 @@ public final class ArchiveController {
         case .restore(let workspaceID):
             restore(workspaceID, onHost: hostID)
         case .delete(let workspaceID):
+            if held?.target.workspaceID == workspaceID { sendHeld() }
             guard !hasSheet, !otherSheetIsOpen(), !deleting.contains(workspaceID), !restoring.contains(workspaceID) else { return }
             guard let workspace = work(ofHost: hostID)?.workspaces.first(where: { $0.workspaceID == workspaceID }) else { return }
             var model = DeleteWorkspaceModel()
@@ -276,6 +461,16 @@ public final class ArchiveController {
     /// host answers; a failure shows in the row, with both buttons on again.
     public func restore(_ workspaceID: String, onHost hostID: String) {
         guard !restoring.contains(workspaceID), !deleting.contains(workspaceID) else { return }
+        let target = Target(hostID: hostID, workspaceID: workspaceID)
+        if held?.target == target {
+            undo()
+            return showWorkspace(workspaceID, hostID)
+        }
+        if leaving[target] != nil {
+            // The archive ends first (`sendHeld`).
+            restoring.insert(workspaceID)
+            return changed()
+        }
         guard let connection = connection(hostID) else {
             failures[workspaceID] = "No connection to this host"
             changed()
