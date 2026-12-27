@@ -24,11 +24,18 @@ public enum Quiet {
             display: .system, ui: nil),
         custom: ThemeCustom(split: .line, radius: 0, tabBar: Double(bar), depth: 100))
 
-    /// The look that these settings show: the design's own colors over the untouched first theme.
     static func look(of settings: StyleSettings) -> ThemeLook {
-        let first = Themes.all[0].id
-        guard on, settings.themeID == first, settings.customs[first] == nil else { return settings.look }
-        return look
+        let theme = Themes.named(settings.themeID) ?? Themes.all[0]
+        return look(for: theme, custom: settings.customs[theme.id] ?? ThemeCustom())
+    }
+
+    /// Keep panels flush when switching colors or tab shapes unless the owner chose a gap.
+    static func look(for theme: ThemeDef, custom: ThemeCustom, enabled: Bool = Quiet.on) -> ThemeLook {
+        guard enabled else { return ThemeLook(theme, custom: custom) }
+        if theme.id == Themes.all[0].id, custom.isEmpty { return look }
+        var custom = custom
+        if custom.split == nil { custom.split = .line }
+        return ThemeLook(theme, custom: custom)
     }
 
     /// A row of a list, and the bar at the top of a column.

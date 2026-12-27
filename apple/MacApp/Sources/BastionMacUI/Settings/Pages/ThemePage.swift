@@ -252,7 +252,7 @@ private struct ThemeCard: View {
             model.set(.preset, to: theme.id)
         } label: {
             VStack(alignment: .leading, spacing: SettingsMetrics.cardNameTop) {
-                ThemeSwatch(look: ThemeLook(theme, custom: model.style.settings.customs[theme.id] ?? ThemeCustom()))
+                ThemeSwatch(look: Quiet.look(for: theme, custom: model.style.settings.customs[theme.id] ?? ThemeCustom()))
                     .padding(SettingsMetrics.cardPadding)
                     .ring(
                         on ? Color(tokens.accent) : tokens.lineShade, width: on ? SettingsMetrics.cardOutlineOn : SettingsMetrics.cardOutline,
