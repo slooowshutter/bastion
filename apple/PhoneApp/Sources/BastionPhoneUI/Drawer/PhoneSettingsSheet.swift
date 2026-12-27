@@ -219,12 +219,18 @@ struct PhoneSettingsSheet<Voice: View>: View {
         let name = selected?.machine.name ?? "Bastion"
         let detail = [organization, machineCount, "this iPhone"].compactMap { $0 }.joined(separator: " · ")
         return HStack(spacing: 12) {
-            Text(verbatim: String(name.prefix(1)).uppercased())
-                .phoneFont(20, .semibold)
-                .foregroundStyle(.white)
-                .frame(width: 48, height: 48)
-                .background(Circle().fill(C.accent))
-                .accessibilityHidden(true)
+            if selected == nil, let mark = bastionMark {
+                mark.resizable()
+                    .frame(width: 48, height: 48)
+                    .accessibilityHidden(true)
+            } else {
+                Text(verbatim: String(name.prefix(1)).uppercased())
+                    .phoneFont(20, .semibold)
+                    .foregroundStyle(.white)
+                    .frame(width: 48, height: 48)
+                    .background(Circle().fill(C.accent))
+                    .accessibilityHidden(true)
+            }
             VStack(alignment: .leading, spacing: 2) {
                 Text(verbatim: name).phoneFont(17, .semibold).foregroundStyle(C.text)
                 Text(verbatim: detail).phoneFont(13.5).foregroundStyle(C.soft)

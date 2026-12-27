@@ -1917,16 +1917,23 @@ public final class ChatListView: NSView {
     }
 
     /// The line above a bubble that the owner did not write (CONTRACTS-30.md 10.3 rule 4): Chief's mark and
-    /// "Chief" in the accent, or a sign and the author's name ("Bastion" with a gear), at the bubble's right.
+    /// "Chief" in the accent, or a mark and the author's name at the bubble's right.
     private func makeAuthorLine(_ author: PromptAuthor, width: CGFloat, rowID: String) -> NSView {
         let look = Theme.ChiefChat.self
         let chief = author == .chief
         let name = oneLineLabel(
             author.name, font: Theme.Font.ui(scaled(look.authorSize), .medium), color: chief ? ChiefChatColors.accent : Theme.Color.soft)
-        let icon: NSView =
-            chief
-            ? ChiefMarkGlyph(side: look.authorIcon)
-            : symbolView(Self.authorSymbol(author), size: look.authorIcon, color: Theme.Color.soft)
+        let icon: NSView
+        if chief {
+            icon = ChiefMarkGlyph(side: look.authorIcon)
+        } else if author == .bastion, let bastionMark {
+            let mark = NSImageView(image: bastionMark)
+            mark.imageScaling = .scaleProportionallyUpOrDown
+            mark.frame.size = NSSize(width: look.authorIcon, height: look.authorIcon)
+            icon = mark
+        } else {
+            icon = symbolView(Self.authorSymbol(author), size: look.authorIcon, color: Theme.Color.soft)
+        }
         let nameWidth = min(ceil(name.fittingSize.width) + 2, max(0, width - look.authorIcon - look.authorIconGap))
         let total = look.authorIcon + look.authorIconGap + nameWidth
         let line = ChatFlipView(frame: NSRect(x: width - Theme.Chat.userTimeRight - total, y: 0, width: total, height: look.authorLine))

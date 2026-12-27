@@ -1260,19 +1260,24 @@ struct PhoneDrawerAccount: View {
         .accessibilityIdentifier(rail ? "rail.settings" : "drawer.settings")
     }
 
-    private var avatar: some View {
-        Group {
-            if rail && values.accountName.isEmpty {
-                Image(systemName: "person.fill")
-            } else {
-                Text(String(values.accountName.first.map(String.init) ?? "B").uppercased())
-                    .lineLimit(1)
+    @ViewBuilder private var avatar: some View {
+        if values.accountName.isEmpty, let mark = bastionMark {
+            mark.resizable()
+                .frame(width: D.avatar, height: D.avatar)
+        } else {
+            Group {
+                if rail && values.accountName.isEmpty {
+                    Image(systemName: "person.fill")
+                } else {
+                    Text(String(values.accountName.first.map(String.init) ?? "B").uppercased())
+                        .lineLimit(1)
+                }
             }
+            .phoneFont(D.avatarSize, .semibold)
+            .foregroundStyle(.white)
+            .frame(width: D.avatar, height: D.avatar)
+            .background(Circle().fill(C.accent))
         }
-        .phoneFont(D.avatarSize, .semibold)
-        .foregroundStyle(.white)
-        .frame(width: D.avatar, height: D.avatar)
-        .background(Circle().fill(C.accent))
     }
 }
 

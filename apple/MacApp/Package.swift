@@ -23,12 +23,13 @@ let package = Package(
                 .product(name: "SwiftTerm", package: "SwiftTerm"),
             ],
             exclude: ["Settings/Vault/README.md"],
-            resources: [.copy("Resources/Fixtures")],
+            resources: [.copy("Resources/Fixtures"), .copy("Resources/bastion-mark.png")],
             swiftSettings: [.swiftLanguageMode(.v6)]
         ),
         .executableTarget(
             name: "BastionApp",
             dependencies: ["BastionMacUI"],
+            exclude: ["AppIcon.icon"],
             swiftSettings: [.swiftLanguageMode(.v6)]
         ),
         .testTarget(
