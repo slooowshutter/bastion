@@ -75,6 +75,22 @@ public final class DockView: NSView {
     // Temporary visibility is per window and never alters the saved layout.
     private var hiddenGroups: Set<String> = []
     private var revealedBesideMax: Set<String> = []
+    private(set) var openingChat: String?
+    private var revealedWhileOpening: Set<String> = []
+
+    // The app supplies its built-in sections. Standalone docks and
+    // the Classic layout still arrange arbitrary panels.
+    var workspaceTools: Set<String> = []
+    var fixedPanels: Bool {
+        !workspaceTools.isEmpty && AppearanceSettings.current.layout == .notion
+    }
+
+    func showOpeningChat(_ panel: String?) {
+        guard openingChat != panel else { return }
+        openingChat = panel
+        revealedWhileOpening.removeAll()
+        place()
+    }
 
     /// `layout` is the first layout and the one "Reset the layout" goes back
     /// to. A tab whose panel is not in `panels` is closed.
@@ -174,7 +190,17 @@ public final class DockView: NSView {
     private func visiblePlacement() -> DockPlacement {
         var layout = model
         if !revealedBesideMax.isEmpty { layout.restore() }
-        return layout.placement(in: rootRect, gap: tokens.groupGap, hidingGroups: hiddenGroups)
+        var hidden = hiddenGroups
+        // Keep Setup alive and the saved layout intact. A deliberate reveal
+        // wins, including when a late terminal changes the group's contents.
+        if let openingChat, model.group(holding: openingChat)?.active == openingChat {
+            for group in model.groups where !revealedWhileOpening.contains(group.id) {
+                if workspaceTools.contains(group.active) || group.active.hasPrefix("term:") {
+                    hidden.insert(group.id)
+                }
+            }
+        }
+        return layout.placement(in: rootRect, gap: tokens.groupGap, hidingGroups: hidden)
     }
 
     @discardableResult
@@ -196,8 +222,9 @@ public final class DockView: NSView {
             let group = model.group(holding: panel), model.groups.count > 1,
             (placement.rect(of: group.id) != nil) != visible
         else { return false }
-        let previous = (hiddenGroups, revealedBesideMax)
+        let previous = (hiddenGroups, revealedBesideMax, revealedWhileOpening)
         if visible {
+            if openingChat != nil { revealedWhileOpening.insert(group.id) }
             hiddenGroups.remove(group.id)
             if let maximized = model.maximized, group.id != maximized {
                 revealedBesideMax.insert(group.id)
@@ -208,14 +235,14 @@ public final class DockView: NSView {
         }
         let proposed = visiblePlacement()
         guard !proposed.groups.isEmpty else {
-            (hiddenGroups, revealedBesideMax) = previous
+            (hiddenGroups, revealedBesideMax, revealedWhileOpening) = previous
             return false
         }
         if let window, let focused = window.firstResponder as? NSView,
             let group = groupViews.first(where: { focused.isDescendant(of: $0.value) }),
             proposed.rect(of: group.key) == nil, !window.makeFirstResponder(nil)
         {
-            (hiddenGroups, revealedBesideMax) = previous
+            (hiddenGroups, revealedBesideMax, revealedWhileOpening) = previous
             return false
         }
         place()
@@ -378,6 +405,8 @@ public final class DockView: NSView {
         let known = DockView.known(layout, in: byID)
         guard !known.groups.isEmpty else { return }
         clearVisibility()
+        openingChat = nil
+        revealedWhileOpening.removeAll()
         model = known
         place()
     }

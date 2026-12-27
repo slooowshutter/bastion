@@ -130,9 +130,9 @@ struct DockTabArt {
     /// edge in the quiet text, as the web's group that is not active.
     func draw(
         _ panel: DockPanel, in rect: CGRect, front: Bool, hover: Bool, close: Bool, closeHover: Bool, surface: NSColor, turning: Bool = false,
-        groupInFront: Bool = true
+        groupInFront: Bool = true, fixed: Bool = false
     ) {
-        if Quiet.on, !panel.isProjectTab {
+        if (Quiet.on || fixed), !panel.isProjectTab {
             drawQuiet(panel, in: rect, front: front, hover: hover, close: close, closeHover: closeHover, surface: surface, turning: turning)
             return
         }

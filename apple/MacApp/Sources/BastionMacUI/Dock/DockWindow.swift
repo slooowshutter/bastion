@@ -337,11 +337,10 @@ final class DockRootView: NSView {
     private struct QuietButtons {
         let sidebar = QuietIcon("sidebar.left", id: "quiet.sidebar", help: "Show or hide the Sidebar (⌘B)")
         let search = QuietIcon("magnifyingglass", id: "quiet.search", help: "Search files, commands and settings (⌘P)")
-        let new = QuietIcon("plus", id: "quiet.new", help: "New chat, terminal or tab")
         let panel = QuietIcon("sidebar.right", id: "quiet.panel", help: "Show or hide the workspace panel (⌥⌘B)")
         let blocks = QuietIcon("slider.horizontal.3", id: "quiet.blocks", help: "Choose what this panel shows")
         let settings = QuietIcon("gearshape", id: "quiet.settings", help: "Settings (⌘,)")
-        var all: [QuietIcon] { [sidebar, search, new, panel, blocks, settings] }
+        var all: [QuietIcon] { [sidebar, search, panel, blocks, settings] }
     }
 
     private lazy var quiet: QuietButtons = {
@@ -350,10 +349,6 @@ final class DockRootView: NSView {
         buttons.sidebar.onPress = { [weak self] in _ = self?.dock.toggleGroup(holding: DockWorkShell.panelID) }
         buttons.search.onPress = { [weak self] in (self?.window?.windowController as? DockWindowController)?.openPalette() }
         buttons.panel.onPress = { [weak self] in _ = self?.dock.toggleGroup(holding: DockReviewHost.panelID(.changes)) }
-        buttons.new.onPress = { [weak self, weak button = buttons.new] in
-            guard let self, let button, let group = self.quietMainGroup, let view = self.dock.groupView(group) else { return }
-            view.plusMenu().popUp(positioning: nil, at: NSPoint(x: 0, y: button.bounds.maxY + 4), in: button)
-        }
         buttons.settings.onPress = { [weak self] in
             guard let self else { return }
             SettingsWindowController.show(style: self.style)
@@ -379,7 +374,7 @@ final class DockRootView: NSView {
     }
 
     /// The quiet design has no title bar: the bars of the top groups are the window's top row. The Sidebar's
-    /// holds the lights and three buttons, the chats' ends with the state of the workspace, and the banners
+    /// holds the lights, sidebar and search buttons, the chats' ends with the state of the workspace, and the banners
     /// of a host lie under the dock.
     private func layoutQuiet() {
         let bar = statusBar?.height ?? 0
@@ -421,10 +416,6 @@ final class DockRootView: NSView {
             x += side + 2
         }
         let lead = x + 4
-        quiet.new.isHidden = !sidebarLeads
-        if let sidebarRect, sidebarLeads {
-            quiet.new.frame = CGRect(x: sidebarRect.maxX - side - 8, y: y, width: side, height: side)
-        }
         // Settings: at the end of the Sidebar's foot.
         quiet.settings.isHidden = sidebarRect == nil
         if let sidebarRect {

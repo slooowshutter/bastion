@@ -128,6 +128,7 @@ public final class ChatController {
     private(set) var chatChoices: [String: UUID] = [:]
     /// A chat that this app just made, until its host lists it.
     private var made: [ChatKey: BNChat] = [:]
+    private var firstChats = Set<ChatKey>()
     private var expanded: [String: Set<String>] = [:]
     private var fullChiefTranscripts = Set<ChatKey>()
     private var drafts: [String: String] = [:]
@@ -921,12 +922,23 @@ public final class ChatController {
         // Card A1704b: the line of a machine that does not answer has its button while it is that line.
         pane.connectAgain = moved == nil ? slot.unanswered.flatMap { $0.text == slot.lastError ? unanswered[$0.hostID] : nil } : nil
         pane.limit = limitModel(of: shown, record: record, state: state, names: names)
+        if firstChats.contains(transcript), !ChatStarter.empty(record, in: shown) || !state.entries.isEmpty || !state.queue.isEmpty
+            || chats(ofWorkspace: shown.workspaceID, onHost: shown.hostID).count > 1 {
+            firstChats.remove(transcript)
+        }
+        let opening = firstChats.contains(transcript)
+        let centered = opening && (loading || list.emptyForStarters) && pane.notice == nil && pane.limit == nil
+        if list.isHidden != centered {
+            list.isHidden = centered
+            pane.needsLayout = true
+        }
         // Card A1711: the line of the workspace's stage above the chat. Card A3002: none in Chief's own workspace.
         let work = workHost(shown.hostID)?.work
-        pane.progress = work?.isChiefWorkspace(shown.workspaceID) == true ? nil : WorkspaceStages.progress(ofWorkspace: shown.workspaceID, in: work)
+        pane.progress = opening || work?.isChiefWorkspace(shown.workspaceID) == true ? nil : WorkspaceStages.progress(ofWorkspace: shown.workspaceID, in: work)
         // Card A3002: the strip above the box, the level chip right of the stage, the wakes of a thread folded.
         renderChief(slot, work: work)
         if slot === frontSlot {
+            (shell as? DockAppHost)?.controller.dock.showOpeningChat(opening ? DockChatHost.panelID(shown.chatID) : nil)
             pane.refreshPage = { [weak self] in self?.refreshChatPage() }
             refreshChatPage()
         } else {
@@ -993,7 +1005,7 @@ public final class ChatController {
 
     private func starterChoices(_ slot: ChatPaneSlot, record: BNChat, state: ChatState) -> [ChatStarter] {
         let chat = slot.chat
-        guard ChatStarter.empty(record, in: chat), ChatStarter.empty(state.chat, in: chat),
+        guard !slot.pane.list.isHidden, ChatStarter.empty(record, in: chat), ChatStarter.empty(state.chat, in: chat),
             state.lastSeq == 0, !state.hasOlder, state.entries.isEmpty, state.queue.isEmpty, state.approvals.isEmpty,
             state.startSteps == nil, state.retry == nil, state.nestedRuns.isEmpty, slot.nested.isEmpty, !replays(slot),
             slot.pane.composer.acceptsStarter, draft(of: chat.chatID).isEmpty,
@@ -1513,6 +1525,64 @@ public final class ChatController {
     /// The chat that the selected workspace shows.
     var shownChatID: String? { target()?.chatID }
 
+    private func newChatRequest(_ workspaceID: String, on hostID: String, agent: String?, model: String?,
+                                project: ProjectChatDefaults.Choice?) -> BNCreateChat {
+        let agentID = agentForNewChat(inWorkspace: workspaceID, onHost: hostID, chosen: agent ?? project?.agent ?? chatSettings.newChatAgent)
+        let saved = newChatChoices(agent: agentID, onHost: hostID)
+        return .with {
+            $0.workspaceID = workspaceID
+            $0.agent = agentID
+            $0.model = model ?? project?.model ?? saved.model
+            $0.effort = model == nil ? (project?.effort ?? saved.effort) : ""
+        }
+    }
+
+    func openFirstChat(in space: WorkSelection, on link: Connection, generation: Int) {
+        let host = space.hostID
+        let id = space.workspace.workspaceID
+        let project = projectChatChoice(id, on: host)
+        let request = newChatRequest(id, on: host, agent: nil, model: nil, project: project)
+        let current = { [weak self] in
+            guard let self, self.connection(host) === link, self.isReady(host), self.hasHostSnapshot(host),
+                  self.selection() == space else { return false }
+            return self.chats(ofWorkspace: id, onHost: host).isEmpty
+        }
+        let create = enqueue(on: link, ofHost: host, checking: { [weak self] in
+            current() && self?.projectChatChoice(id, on: host) == project
+        }) {
+            try await $0.runWorkspaceStart(.createChat(request), generation: generation)
+        }
+        Task {
+            do {
+                let result = try await create.value
+                if case .error(let error) = result.result { throw CommandError(code: error.code, message: error.message) }
+                // A stream event may already have opened the chat. Never raise it
+                // again over a tab the owner has since selected.
+                guard await link.chatActionGeneration == generation, connection(host) === link, selection() == space else { return }
+                guard case .chat(let chat) = result.result, chat.workspaceID == id, BastionID.isValid(chat.chatID),
+                      chat.parentChatID.isEmpty, AgentKinds.orClaude(chat.agent) == AgentKinds.orClaude(request.agent) else {
+                    notice("The first chat was not confirmed. Check the workspace before opening another chat.")
+                    return
+                }
+                let opened = ShownChat(hostID: host, workspaceID: id, chatID: chat.chatID)
+                let key = ChatKey(hostID: host, chatID: chat.chatID)
+                if shown == opened {
+                    firstChats.insert(key)
+                    renderPane()
+                    return
+                }
+                guard current(), !currentHosts().contains(where: { $0.work.chats.contains { $0.chatID == chat.chatID } }) else { return }
+                firstChats.insert(key)
+                made[key] = chat
+                changed()
+            } catch is Unsent {
+                notice("The workspace or chat settings changed before the first chat could open.")
+            } catch {
+                notice("Could not confirm the first chat: \(Self.text(of: error))")
+            }
+        }
+    }
+
     /// "+": a new chat with the defaults of the host, selected. Returns its
     /// ID, or `nil` when the host refused: the notice says why. `agent`
     /// (card A42): an explicit choice; otherwise the saved default, then the
@@ -1532,19 +1602,16 @@ public final class ChatController {
             return nil
         }
         let project = agent == nil && selectedModel == nil ? projectChatChoice(workspaceID, on: hostID) : nil
-        let agentID = agentForNewChat(inWorkspace: workspaceID, onHost: hostID, chosen: agent ?? project?.agent ?? chatSettings.newChatAgent)
-        let saved = newChatChoices(agent: agentID, onHost: hostID)
-        let model = selectedModel ?? project?.model ?? saved.model
-        let effort = selectedModel == nil ? (project?.effort ?? saved.effort) : ""
+        let request = newChatRequest(workspaceID, on: hostID, agent: agent, model: selectedModel, project: project)
         let create = enqueue(on: connection, ofHost: hostID, checking: { [weak self] in
             project == nil || self?.projectChatChoice(workspaceID, on: hostID) == project
         }) {
-            try await $0.createChat(workspaceID: workspaceID, model: model, effort: effort, agent: agentID)
+            try await $0.createChat(workspaceID: workspaceID, model: request.model, effort: request.effort, agent: request.agent)
         }
         do {
             let chat = try await create.value
             // The agent of the menu is the one that "+" takes from now on.
-            if agent != nil, !agentID.isEmpty { rememberAgent(agentID, inWorkspace: workspaceID) }
+            if agent != nil, !request.agent.isEmpty { rememberAgent(request.agent, inWorkspace: workspaceID) }
             made[ChatKey(hostID: hostID, chatID: chat.chatID)] = chat
             select(chat.chatID, inWorkspace: workspaceID)
             changed()
