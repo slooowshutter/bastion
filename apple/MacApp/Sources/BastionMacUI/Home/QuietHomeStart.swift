@@ -2,8 +2,8 @@ import BastionKit
 import SwiftUI
 
 enum QuietHomeMetrics {
-    static let column: CGFloat = 1200
-    static let side: CGFloat = 24
+    static let column: CGFloat = 1220
+    static let side: CGFloat = 28
     static let top: CGFloat = 16
     static let partGap: CGFloat = 28
     static let inset: CGFloat = 8
@@ -45,14 +45,16 @@ struct HomeDashboard: View {
     @Environment(\.notionTokens) var tokens
     @State private var revision = UUID()
 
-    var gap: CGFloat { design == .console ? Q.inset : Q.gap }
+    var gap: CGFloat { design == .briefing ? Q.partGap : design == .console ? Q.inset : Q.gap }
     var wide: Bool { width >= 2 * HomeOverviewMetrics.runningMin + HomeOverviewMetrics.columnGap }
     var sources: [HomeSource] { HomeSource.allCases.filter { model.isFixture || access.enabled.contains($0) } }
 
     var body: some View {
         VStack(alignment: .leading, spacing: gap) {
             header
-            if !wide {
+            if design == .briefing {
+                briefing
+            } else if !wide {
                 summary
                 if design == .planner || design == .panorama {
                     agenda
@@ -88,6 +90,22 @@ struct HomeDashboard: View {
                 VStack(alignment: .leading, spacing: 0) { title; date }
             }
             Spacer(minLength: 0)
+            if wide, design == .briefing {
+                Button { [visit = model.overviewVisit] in
+                    guard model.acceptsOverviewAction(visit),
+                          let panel = model.owner?.workShell?.view.list as? WorkPanelView else { return }
+                    panel.sidebar.showNewWorkspaceMenu(at: NSEvent.mouseLocation)
+                } label: {
+                    Label("New workspace", systemImage: "plus")
+                        .font(tokens.ui(14, .medium))
+                        .padding(.horizontal, HomeOverviewMetrics.topGap)
+                        .frame(height: SidebarMetrics.rowHeight)
+                        .background(tokens.tintShade, in: RoundedRectangle(cornerRadius: Quiet.radius))
+                        .overlay(RoundedRectangle(cornerRadius: Quiet.radius).strokeBorder(tokens.lineShade))
+                }
+                .buttonStyle(.plain)
+                .accessibilityIdentifier("home.newWorkspace")
+            }
             if !sources.isEmpty {
                 Button { revision = UUID() } label: {
                     Image(systemName: "arrow.clockwise").frame(width: Quiet.button, height: Quiet.button)
@@ -108,7 +126,7 @@ struct HomeDashboard: View {
             .buttonStyle(.plain)
         }
         .foregroundStyle(Color(tokens.text))
-        .padding(.bottom, Q.inset)
+        .padding(.horizontal, design == .briefing ? Q.inset : 0)
         .accessibilityIdentifier(HomeOverviewID.top)
     }
 
@@ -241,7 +259,7 @@ struct HomeBoardHeading: View {
 
     var body: some View {
         HStack(spacing: Q.inset) {
-            Text(title).font(tokens.ui(HomeOverviewMetrics.sinceFont, .semibold))
+            Text(title).font(tokens.ui(15, .semibold))
                 .foregroundStyle(Color(tokens.text)).accessibilityAddTraits(.isHeader)
             if let count {
                 Text(String(count))

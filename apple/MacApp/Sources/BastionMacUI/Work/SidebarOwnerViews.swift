@@ -107,7 +107,7 @@ final class SidebarOwnerHeading: SidebarButton {
     override func changed(animated: Bool) {
         layer?.backgroundColor = isEnabled && (isHovered || isPressed) ? SidebarColors.tint.cgColor : nil
         layer?.cornerRadius = SidebarColors.corner(M.headingHeight)
-        label.textColor = picker ? SidebarColors.faint : SidebarColors.mute
+        label.textColor = picker ? SidebarColors.faint : (Quiet.on ? SidebarColors.text : SidebarColors.mute)
         countField.textColor = picker ? SidebarColors.soft : SidebarColors.faint
         more.contentTintColor = SidebarColors.mute
         more.isHidden = !picker && (!isHovered || groupID.isEmpty)

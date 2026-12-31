@@ -241,6 +241,7 @@ public final class AppModel {
         self.host = host
         self.dock = dock
         self.work = WorkController(shell: host)
+        self.work.hostDefaults = defaults
         self.chat = ChatController(shell: host, defaults: defaults)
         self.review = ReviewController(shell: host)
         self.usage = UsageController(shell: host)
@@ -571,6 +572,11 @@ public final class AppModel {
 
     // MARK: - Start and stop
 
+    /// Put Home in front before the window is ordered on screen. Connections can arrive much later.
+    public func openHomeAtLaunch() {
+        dock.controller.showHome(nil)
+    }
+
     /// Starts the Local engine and connects to every host of the host file.
     public func start() async throws {
         let file = HostRecordFile(url: config.hostsFile)
@@ -593,6 +599,7 @@ public final class AppModel {
         // host added in that time keeps its place, after those of the file.
         let ids = records.map(\.id)
         order = ids + order.filter { !ids.contains($0) }
+        if dock.controller.home.isOn { work.restoreHost(from: records) }
         presence.start()
         for record in records {
             try await connect(record)
@@ -1686,7 +1693,7 @@ public final class AppModel {
         try await newTerminal(onHost: hostID, workspaceID: workspaceID)
     }
 
-    /// At the start of the app: one terminal on the Local engine when no
+    /// For a scripted start: one terminal on the Local engine when no
     /// terminal exists, so the window is not empty. It waits for the
     /// connection, at most 10 seconds.
     public func openFirstTerminal() async {
@@ -2057,6 +2064,7 @@ public final class AppModel {
             openedTabID = reply
             self.openingTab = nil
         }
+        let requestedTerminal = openedTabID
         if let opened = openedTabID, tabs.contains(where: { $0.id == opened }) {
             selectedTabID = opened
             openedTabID = nil
@@ -2133,7 +2141,10 @@ public final class AppModel {
             // Under an open sheet the keyboard stays with the sheet. A
             // terminal in a closed drawer is not on the screen.
             // A late Setup tab can open beside the chat without taking its keyboard.
-            if let view, view.window != nil, !anySheetOpen(), selected?.id != automaticSetup || !chat.hasKeyboard {
+            // Restored terminals must not dismiss Home by taking the keyboard.
+            if let view, view.window != nil, !anySheetOpen(),
+               !dock.controller.home.isOn || (selected?.id == requestedTerminal && automaticSetup == nil),
+               selected?.id != automaticSetup || !chat.hasKeyboard {
                 host.window?.makeFirstResponder(view)
             }
         }

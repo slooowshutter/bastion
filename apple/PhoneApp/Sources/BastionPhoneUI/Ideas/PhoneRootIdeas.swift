@@ -27,6 +27,13 @@ extension PhoneRoot {
         buildDefaults: UserDefaults = .standard,
         xFetch: @escaping @Sendable (URL) async throws -> Data = XStore.download
     ) -> (IdeasStore, VoiceTalk) {
+        if let shared {
+            do {
+                try folder.recoverHosts(from: shared.hosts, keys: model.keys)
+            } catch {
+                ideasLog.error("Could not recover the paired Macs: \(String(describing: error), privacy: .private)")
+            }
+        }
         #if targetEnvironment(simulator)
         var host = IdeasHost.firstRecord(of: model)
         if FixtureTalkControls.enabled { host.talk = { _ in FixtureTalkControls.link() } }
@@ -49,7 +56,10 @@ extension PhoneRoot {
             talk?.ownerChanged()
             talk?.settings.ownerChanged(records.first)
             do {
-                try hosts?.write(records)
+                // A missing file or a locked phone must never erase the only surviving copy.
+                if !records.isEmpty || FileManager.default.fileExists(atPath: folder.url.appendingPathComponent("hosts.json").path) {
+                    try hosts?.write(records)
+                }
             } catch {
                 ideasLog.error("the host records cannot be shared with the extension: \(String(describing: error), privacy: .public)")
             }

@@ -642,6 +642,9 @@ public final class PhoneModel {
 
     // What the model keeps for its own work (card A707).
     @ObservationIgnored private var started = false
+    // A user who removed every Mac must not regain access on a path change.
+    @ObservationIgnored var firstLaunchFolder: PhoneFolder?
+    var homeRetry = 0
     /// The connection of each record that has one, by record ID.
     @ObservationIgnored private var links: [String: PhoneLink] = [:]
     /// Part 26 (CONTRACTS-26.md): Phone Bridge manager attached to this model.
@@ -780,11 +783,13 @@ extension PhoneModel {
     public func start() {
         guard !started else { return }
         started = true
-        var list: [HostRecord] = []
+        let list: [HostRecord]
         do {
             list = try records.load()
         } catch {
-            modelLog.error("the host records cannot be read: \(String(describing: error), privacy: .public)")
+            modelLog.error("the host records cannot be read: \(String(describing: error), privacy: .private)")
+            started = false
+            return
         }
         hosts = list.map(PhoneHost.init(paired:))
         recordsChanged?(list)

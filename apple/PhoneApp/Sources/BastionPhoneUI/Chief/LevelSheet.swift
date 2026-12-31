@@ -141,7 +141,6 @@ struct LevelSheet: View {
         .presentationBackground(C.surface)
         .presentationCornerRadius(N.radius)
         .interactiveDismissDisabled(sending != nil)
-        .preferredColorScheme(.dark)
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier(ChiefPhoneID.levelSheet)
     }

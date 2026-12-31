@@ -569,8 +569,7 @@ public struct PhoneRoot: View {
 
 /// What the root shows over everything (9.3, 5.2).
 enum PhoneRootScreen: Equatable, Sendable {
-    /// The pairing screens (card A709): no host record, a pairing request
-    /// that runs, a link that opened the app, or "Pair again".
+    /// An explicitly opened setup screen, link or recovery request.
     case pairing
     /// The workspaces, and the chat and terminal above them.
     case workspaces
@@ -679,6 +678,7 @@ struct PhoneLiveRoot: View {
     /// `start()` ran: before it the model has no record yet, and the first
     /// screen of pairing must not flash for a phone that has one.
     @State private var loaded = false
+    @State private var access = PhoneHomeAccess()
     /// The workspaces made on this phone in this run: their first chat
     /// starts by itself once they are ready.
     @State private var madeHere: Set<PhoneLiveRoute> = []
@@ -720,7 +720,7 @@ struct PhoneLiveRoot: View {
     @State private var threadsMadeHere: Set<String> = []
 
     private var liveContent: some View {
-        let screen = PhoneRoot.screen(hosts: model.hosts, pairingState: PhoneRoot.pairingState(of: model), flowOpen: flow.isOpen)
+        let screen = PhoneRoot.liveScreen(model: model, flow: flow, access: access)
         return Group {
             if !loaded {
                 PhoneTheme.Color.bg.ignoresSafeArea()
@@ -752,8 +752,9 @@ struct PhoneLiveRoot: View {
         .task {
             notifier.begin()
             notifier.push?.begin()
-            PhoneRoot.began(model: model, flow: flow)
-            opening.begin(home: opensOnHome == true, saved: lastChat, hosts: model.hosts)
+            flow.canReturnHome = true
+            PhoneRoot.began(model: model, flow: flow, access: access)
+            opening.begin(home: opensOnHome != false, saved: lastChat, hosts: model.hosts)
             loaded = true
             // A talk or a dictation keeps the app and its connections alive (CONTRACTS-28.md 4.3).
             await AppLife(model: model, talk: PhoneMicUses([talk, dictation])).run()
@@ -789,12 +790,18 @@ struct PhoneLiveRoot: View {
                 }
             }
         }
-        .onChange(of: PhoneRoot.progress(of: model), initial: true) { _, progress in flow.follow(progress) }
+        .onChange(of: PhoneRoot.progress(of: model), initial: true) { _, progress in
+            access.follow(progress, model: model, flow: flow)
+        }
+        .task(id: access.attempt(model, flow: flow, active: loaded && scenePhase == .active)) {
+            guard loaded, scenePhase == .active else { return }
+            await access.connect(model, flow: flow)
+        }
         .onChange(of: model.hosts.isEmpty, initial: true) { _, none in flow.hasRecords = !none }
         .onChange(of: screen) { old, new in
             if old == .pairing, new == .workspaces { flow.close() }
         }
-        .onChange(of: loaded && screen == .workspaces, initial: true) { _, shown in
+        .onChange(of: loaded && screen == .workspaces && !model.hosts.isEmpty, initial: true) { _, shown in
             if shown { Task { await notifier.workspacesShown() } }
         }
     }
@@ -806,7 +813,7 @@ struct PhoneLiveRoot: View {
     private var openingDecision: PhoneOpening.Decision? {
         guard opening.pending, !notifier.morning.checkingTap, !notifier.morning.openHome else { return nil }
         let onHome = onDashboard && needsPath.isEmpty && chiefPath.isEmpty && ideaPath.isEmpty
-            && !flow.isOpen && opensOnHome != true && scenePhase != .background
+            && !flow.isOpen && opensOnHome == false && scenePhase != .background
         let sheet = showing != nil || ideaFlow.sheet != nil || ideaFlow.viewing != nil || searchStart != nil
         return opening.decision(model.hosts, onHome: onHome, sheet: sheet,
                                 drafting: !homeStart.draft.isEmpty, notification: notifier.opening != nil)
@@ -1112,6 +1119,7 @@ struct PhoneLiveRoot: View {
                             let usageHosts = contents.groupHosts.filter { $0.recordID == record }
                             PhoneHomeScreen(
                                 values: home,
+                                connection: access.connection(model, flow: flow),
                                 actions: PhoneHomeActions(
                                     talk: startTalk, openNeedsYou: { needsPath = []; tab = .needsYou },
                                     openAgent: { openRow($0, chatID: $1, in: home) },
@@ -1750,7 +1758,7 @@ struct PhoneLiveRoot: View {
                 drawerOpen && showing == nil && scenePhase == .active
                     && (project.map { drawer == .project($0.id) && $0.current(model) } ?? true)
                     && (drawer != .commands || (atRoot && contents.place == drawerPlace))
-                    && PhoneRoot.screen(hosts: model.hosts, pairingState: PhoneRoot.pairingState(of: model), flowOpen: flow.isOpen) == .workspaces
+                    && PhoneRoot.liveScreen(model: model, flow: flow, access: access) == .workspaces
                     && contents.samePlaces(hosts: model.hosts, ideasVersion: ideas.x.hostVersion)
             },
             searchIdea: PhoneDrawerSearchIdea(
@@ -2483,9 +2491,12 @@ extension PhoneRoot {
             // Without the mark a record would go into a backup and come back
             // on another phone with no key: so nothing is read or written.
             try folder.prepare()
+            // Protected or damaged records need the storage retry screen, never a new pairing.
+            _ = try folder.records.load()
             let model = PhoneModel(
                 records: folder.records, pairing: folder.pairing, keys: KeychainDeviceKeys(service: PhoneFolder.keychainService), life: life,
                 names: names, colorFor: PhoneTheme.nextFreeColor, build: appBuild)
+            model.firstLaunchFolder = folder
             model.loadModelPreferences(.standard)
             return model
         case .fixture:
@@ -2514,6 +2525,13 @@ extension PhoneRoot {
         case .sample:
             throw PhoneStartError.noModel
         }
+    }
+
+    static func liveScreen(model: PhoneModel, flow: PairingFlow, access: PhoneHomeAccess) -> PhoneRootScreen {
+        if model.hosts.isEmpty && !flow.isOpen && (pairingState(of: model) == nil || access.ownsRequest(model)) {
+            return .workspaces
+        }
+        return screen(hosts: model.hosts, pairingState: pairingState(of: model), flowOpen: flow.isOpen)
     }
 
     /// `pairing` when `hosts` is empty, `pairingState` is set, or the flow
@@ -3180,7 +3198,8 @@ extension PhoneRoot {
             let xFetch = XStore.download
             buildDefaults = .standard
             #endif
-            let (ideas, talk) = ideasParts(model: model, folder: folder, buildDefaults: buildDefaults, xFetch: xFetch)
+            let (ideas, talk) = ideasParts(model: model, folder: folder, shared: start == .live ? SharedFolder.standard() : nil,
+                                          buildDefaults: buildDefaults, xFetch: xFetch)
             // Card A2803: one mic for the app, beside the talk.
             let dictation = Self.dictation(of: talk)
             return .ready(
@@ -3359,9 +3378,13 @@ extension PhoneRoot {
     /// The start of the live app: the model starts (it reads its records and
     /// takes up a `pairing.json`), and the flow follows the request at once,
     /// so that the first frame is the right screen.
-    static func began(model: PhoneModel, flow: PairingFlow) {
+    static func began(model: PhoneModel, flow: PairingFlow, access: PhoneHomeAccess? = nil) {
         model.start()
-        flow.follow(progress(of: model))
+        if let access {
+            access.follow(progress(of: model), model: model, flow: flow)
+        } else {
+            flow.follow(progress(of: model))
+        }
     }
 
     /// A change of the scene phase goes to the life of the app (section 10).

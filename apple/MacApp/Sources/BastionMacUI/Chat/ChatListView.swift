@@ -206,13 +206,12 @@ public struct ChatListChange: Equatable, Sendable {
 ///     border. "Copy" clears `pasteboard` and puts the code on it as a
 ///     string. It sends no action. Its title is "Copied" for 1.5 seconds
 ///     after a click.
-///   - `.table`: a grid with a border of 1 in `line`, corners of
-///     `tableRadius`, and lines of 1 in `line` between its rows and its
-///     columns. A cell is `Theme.Font.ui(tableTextSize)` on one line of the
-///     height `tableLineHeight`, with `tableCellPadding` at each side and
-///     half of it above and under. The head is semibold in `text`, the
-///     other rows are `body`. A column is as wide as its widest cell. A
-///     table that is wider than the column scrolls sideways inside its row.
+///   - `.table`: Open Rows fills the text column. A smaller muted header
+///     and medium-weight first column orient the reader. A single line
+///     under each row spans the table. Cells wrap at their column width.
+///     If the columns cannot fit at readable widths, the table still
+///     scrolls sideways inside the row. The same layout measures both
+///     messages and replies, including changes to the chat text size.
 ///   - `.rule`: a line of `ruleHeight` in `line` across the column, with
 ///     `ruleSpace` above and under it.
 /// - `.turnEnd`: one line of the height `turnEndLineHeight`, in
@@ -860,7 +859,8 @@ public final class ChatListView: NSView {
             for (i, row) in newRows.enumerated() where oldIndex[row.id] == nil { inserted.insert(i) }
 
             // A pending request can replace a group, then return its ID with a different height.
-            for i in removed where oldDecisions[oldRows[i].id] != nil || oldArtifacts[oldRows[i].id] != nil
+            // Rows in a fold can change while they are off screen, including their output height.
+            for i in removed where Quiet.on || oldDecisions[oldRows[i].id] != nil || oldArtifacts[oldRows[i].id] != nil
                 || oldDataChips[oldRows[i].id] != nil {
                 heightCache.removeValue(forKey: cacheKey(oldRows[i].id))
             }
@@ -1357,6 +1357,15 @@ public final class ChatListView: NSView {
     /// a turn's end with no times reduced to its status. `rows` itself when
     /// nothing is hidden.
     private func shown(_ rows: [ChatRow]) -> [ChatRow] {
+        let rows = Quiet.on ? ChatActivity.rows(
+            rows.filter {
+                if case .reasoning(let thought) = $0 {
+                    return look.showsThinking && (thought.isStreaming || thought.redacted || !thought.preview.isEmpty)
+                }
+                return true
+            }, expanded: currentExpanded, opensTools: look.opensTools,
+            decisions: pendingDecisions, artifacts: pendingArtifacts
+        ) : rows
         guard !look.showsThinking || !look.showsTimes else { return rows }
         var shown: [ChatRow] = []
         shown.reserveCapacity(rows.count)
@@ -1595,7 +1604,7 @@ public final class ChatListView: NSView {
         case .code(_, let code):
             return codeBlockHeight(code)
         case .table(let header, let rows):
-            return tableHeight(header: header, rows: rows)
+            return ChatMarkdownTable(header: header, rows: rows, width: width, scale: look.scale).height
         case .rule:
             return 2 * Theme.Chat.ruleSpace + Theme.Chat.ruleHeight
         }
@@ -1610,11 +1619,6 @@ public final class ChatListView: NSView {
     private func codeBlockHeight(_ code: String) -> CGFloat {
         let lines = codeLineCount(code)
         return Theme.Chat.codeBlockHeadHeight + 1 + 2 * Theme.Chat.codeBlockPaddingY + CGFloat(lines) * scaled(Theme.Chat.codeBlockLineHeight) + 2
-    }
-
-    private func tableHeight(header: [[InlineRun]], rows: [[[InlineRun]]]) -> CGFloat {
-        let total = 1 + rows.count
-        return 2 + CGFloat(total) * scaled(Theme.Chat.tableLineHeight) + CGFloat(total - 1)
     }
 
     private func codeLineCount(_ code: String) -> Int {
@@ -1971,7 +1975,13 @@ public final class ChatListView: NSView {
         let look = Theme.ChiefChat.self
         switch author {
         case .owner:
-            bubble.layer?.backgroundColor = Theme.Color.raised.cgColor
+            if Quiet.on, Theme.style.isLight {
+                bubble.layer?.backgroundColor = Theme.mix(Theme.Color.blue, Theme.Color.bg, 0.11).cgColor
+            } else if Quiet.on {
+                bubble.layer?.backgroundColor = Theme.mix(Theme.Color.blue, Theme.Color.raised, 0.06).cgColor
+            } else {
+                bubble.layer?.backgroundColor = Theme.Color.raised.cgColor
+            }
         case .chief:
             let accent = ChiefChatColors.accent
             bubble.layer?.backgroundColor = Theme.mix(accent, Theme.Color.bg, look.chiefFill).cgColor
@@ -2193,81 +2203,11 @@ public final class ChatListView: NSView {
     }
 
     private func makeTable(header: [[InlineRun]], rows: [[[InlineRun]]], width: CGFloat) -> NSView {
-        let columns = max(1, header.count)
-        var widths = [CGFloat](repeating: 0, count: columns)
-        for c in 0..<columns {
-            widths[c] = max(widths[c], cellWidth(header[c], bold: true))
-        }
-        for row in rows {
-            for c in 0..<columns where c < row.count {
-                widths[c] = max(widths[c], cellWidth(row[c], bold: false))
-            }
-        }
-        let tableWidth = 2 + widths.reduce(0, +) + CGFloat(columns - 1)
-        let total = 1 + rows.count
-        let height = 2 + CGFloat(total) * scaled(Theme.Chat.tableLineHeight) + CGFloat(total - 1)
-
-        let grid = ChatFlipView(frame: NSRect(x: 0, y: 0, width: tableWidth, height: height))
-        grid.wantsLayer = true
-        grid.layer?.borderWidth = 1
-        grid.layer?.borderColor = Theme.Color.line.cgColor
-        grid.layer?.cornerRadius = Theme.Chat.tableRadius
-        grid.layer?.masksToBounds = true
-
-        // Column separators.
-        var x: CGFloat = 1
-        for c in 0..<columns {
-            x += widths[c]
-            if c < columns - 1 {
-                let line = ChatFlipView(frame: NSRect(x: x, y: 0, width: 1, height: height))
-                line.wantsLayer = true
-                line.layer?.backgroundColor = Theme.Color.line.cgColor
-                grid.addSubview(line)
-                x += 1
-            }
-        }
-        // Row separators.
-        var y: CGFloat = 1 + scaled(Theme.Chat.tableLineHeight)
-        for _ in 0..<(total - 1) {
-            let line = ChatFlipView(frame: NSRect(x: 0, y: y, width: tableWidth, height: 1))
-            line.wantsLayer = true
-            line.layer?.backgroundColor = Theme.Color.line.cgColor
-            grid.addSubview(line)
-            y += 1 + scaled(Theme.Chat.tableLineHeight)
-        }
-        // Cells.
-        func addCell(_ cell: [InlineRun], column: Int, top: CGFloat, bold: Bool) {
-            let x = 1 + widths.prefix(column).reduce(0, +) + CGFloat(column)
-            let text = cellText(cell)
-            let label = oneLineLabel(text, font: Theme.Font.ui(scaled(Theme.Chat.tableTextSize), bold ? .semibold : .regular), color: bold ? Theme.Color.text : Theme.Color.body, truncating: false)
-            label.frame = NSRect(x: x + Theme.Chat.tableCellPadding, y: top + (scaled(Theme.Chat.tableLineHeight) - label.fittingSize.height) / 2, width: label.fittingSize.width, height: label.fittingSize.height)
-            grid.addSubview(label)
-        }
-        var top: CGFloat = 1
-        for c in 0..<columns { addCell(c < header.count ? header[c] : [], column: c, top: top, bold: true) }
-        top += scaled(Theme.Chat.tableLineHeight) + 1
-        for row in rows {
-            for c in 0..<columns { addCell(c < row.count ? row[c] : [], column: c, top: top, bold: false) }
-            top += scaled(Theme.Chat.tableLineHeight) + 1
-        }
-
-        if tableWidth > width + 0.5 {
-            return makeHorizontalScroll(frame: NSRect(x: 0, y: 0, width: width, height: height), document: grid)
-        }
-        // The cell forces the width of the content, so the grid sits in a
-        // full-width container: the border hugs the columns.
-        let container = ChatFlipView(frame: NSRect(x: 0, y: 0, width: width, height: height))
-        container.addSubview(grid)
-        return container
-    }
-
-    private func cellText(_ cell: [InlineRun]) -> String {
-        cell.map(\.text).joined()
-    }
-
-    private func cellWidth(_ cell: [InlineRun], bold: Bool) -> CGFloat {
-        let font = Theme.Font.ui(scaled(Theme.Chat.tableTextSize), bold ? .semibold : .regular)
-        return measuredLabelWidth(cellText(cell), font: font) + 2 * Theme.Chat.tableCellPadding
+        let layout = ChatMarkdownTable(header: header, rows: rows, width: width, scale: look.scale)
+        let grid = ChatFlipView(frame: NSRect(x: 0, y: 0, width: layout.width, height: layout.height))
+        layout.addRows(to: grid)
+        guard layout.width > width else { return grid }
+        return makeHorizontalScroll(frame: NSRect(x: 0, y: 0, width: width, height: layout.height), document: grid)
     }
 
     // MARK: - The end of a turn, a notice, "Working"
@@ -2831,7 +2771,7 @@ private struct RowLook: Equatable {
 
 extension ChatRow {
     /// The same row with another gap above it.
-    fileprivate func withGap(_ gap: ChatGap) -> ChatRow {
+    func withGap(_ gap: ChatGap) -> ChatRow {
         switch self {
         case .user(var row): row.gapAbove = gap; return .user(row)
         case .text(var row): row.gapAbove = gap; return .text(row)
@@ -2993,7 +2933,14 @@ final class ChatTextView: NSTextView {
             NSBezierPath(roundedRect: box, xRadius: Theme.Chat.codeRadius, yRadius: Theme.Chat.codeRadius).fill()
         }
         for mark in fileGlyphs() where rect.intersects(mark.rect) {
-            PaletteGlyph.file(mark.file.path).draw(in: mark.rect, size: mark.rect.width, color: Theme.Color.soft, stroke: Theme.Bar.fileStroke)
+            if Quiet.on, isStepName, ToolLine.isImagePath(mark.file.path),
+               let image = NSImage(systemSymbolName: "photo.fill", accessibilityDescription: nil)?
+                .withSymbolConfiguration(.init(hierarchicalColor: Theme.Color.add)) {
+                image.draw(in: mark.rect, from: .zero, operation: .sourceOver, fraction: 1, respectFlipped: true, hints: nil)
+            } else {
+                let color = Quiet.on && isStepName ? Theme.Color.blue : Theme.Color.soft
+                PaletteGlyph.file(mark.file.path).draw(in: mark.rect, size: mark.rect.width, color: color, stroke: Theme.Bar.fileStroke)
+            }
         }
     }
 
