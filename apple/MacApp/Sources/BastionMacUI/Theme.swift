@@ -228,15 +228,20 @@ public enum Theme {
         public static let codeBlockHeadHeight: CGFloat = 28
         public static let codeBlockHeadSize: CGFloat = 11.5
 
-        // MARK: A table (ours)
+        // MARK: Open Rows
 
-        /// A cell: this much space at each side of its text, and half of it
-        /// above and under. Lines of 1 in `line` between rows and columns and
-        /// around the table. The head row is semibold in `text`.
-        public static let tableCellPadding: CGFloat = 12
         public static let tableTextSize: CGFloat = 13
-        public static let tableLineHeight: CGFloat = 21
-        public static let tableRadius: CGFloat = 10
+        public static let tableLineHeight: CGFloat = 20
+        public static let tableCellPadding: CGFloat = 15
+        public static let tableRadius: CGFloat = 0
+        static let tableHeaderSize: CGFloat = 11.5
+        static let tableHeaderLineHeight: CGFloat = 18
+        static let tableHeaderTop: CGFloat = 7
+        static let tableHeaderBottom: CGFloat = 12
+        static let tableColumnGap: CGFloat = 16
+        static let tableFirstColumnWidth: CGFloat = 158
+        static let tableWrapWidth: CGFloat = 96
+        static var tableDetail: NSColor { Theme.mix(Color.body, Color.soft, 0.6) }
 
         // MARK: The end of a turn, a notice, "Working"
 
