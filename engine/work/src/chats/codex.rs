@@ -982,7 +982,7 @@ impl Engine {
     fn codex_parts(&self, chat: &Chat, blocks: &[pb::PromptBlock]) -> Result<Vec<(Option<String>, String)>, EngineError> {
         let workspace = self.workspace(&chat.workspace_id)?;
         let project = self.project(&workspace.project_id)?;
-        let folder = workspace_folder(self.paths(), &project, &workspace);
+        let folder = super::attachment_root(self.paths(), &project, &workspace);
         Ok(tokio::task::block_in_place(|| {
             blocks
                 .iter()

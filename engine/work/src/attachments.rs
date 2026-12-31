@@ -22,7 +22,7 @@ use std::path::Path;
 use std::time::{Duration, SystemTime};
 
 use bastion_core::EngineError;
-use bastion_core::limits::{ATTACHMENT_MAX_BYTES, UPLOAD_CHUNK_MAX_BYTES};
+use bastion_core::limits::{ATTACHMENT_IMAGE_MAX_BYTES, ATTACHMENT_MAX_BYTES, UPLOAD_CHUNK_MAX_BYTES};
 use bastion_protocol::ids::is_valid_id;
 use bastion_protocol::pb;
 
@@ -175,6 +175,65 @@ fn write_failed(cause: io::Error) -> EngineError {
     EngineError::new(pb::ErrorCode::ToolFailed, WRITE_FAILED)
 }
 
+fn chief_image_name(media_type: &str) -> Option<String> {
+    crate::chats::IMAGE_TYPES
+        .contains(&media_type)
+        .then(|| media_type.replace('/', "."))
+}
+
+/// A prompt cannot name a partial upload or relabel an image.
+pub(crate) fn is_chief_image(attachment: &pb::Attachment) -> bool {
+    let Some((id, name)) = attachment
+        .path
+        .strip_prefix(".context/attachments/")
+        .and_then(|path| path.split_once('/'))
+    else {
+        return false;
+    };
+    is_valid_id(id) && chief_image_name(&attachment.media_type).as_deref() == Some(name)
+}
+
+pub(crate) async fn upload_chief_image(state: &Path, mut part: pb::UploadAttachment) -> Result<pb::UploadStatus, EngineError> {
+    part.name = chief_image_name(&part.media_type).ok_or_else(crate::chief::home::own)?;
+    if part.total_bytes > ATTACHMENT_IMAGE_MAX_BYTES {
+        return Err(EngineError::invalid(format!(
+            "Chief accepts images up to {ATTACHMENT_IMAGE_MAX_BYTES} bytes."
+        )));
+    }
+    upload_to(state, &part, true).await
+}
+
+/// Check the assembled signature before the final write. It may span
+/// several parts and the first part can predate an engine restart.
+fn prepare_chief_image(state: &Path, id: &str, media_type: &str, offset: u64, data: &[u8], last: bool) -> Result<(), EngineError> {
+    use rustix::fs::{Mode, OFlags, openat};
+    use std::io::Read;
+
+    let state = open_folder(state).map_err(write_failed)?;
+    let context = open_below(state, ".context", Some(0o700)).map_err(write_failed)?;
+    if !last {
+        return Ok(());
+    }
+    // The longest signature is RIFF, four length bytes and WEBP.
+    let mut prefix = Vec::new();
+    if offset != 0 {
+        let attachments = open_below(context, "attachments", None).map_err(write_failed)?;
+        let folder = open_below(attachments, id, None).map_err(write_failed)?;
+        let flags = OFlags::RDONLY | OFlags::NOFOLLOW | OFlags::CLOEXEC;
+        let fd = openat(&folder, PART_NAME, flags, Mode::empty()).map_err(|error| write_failed(error.into()))?;
+        std::fs::File::from(fd).take(12).read_to_end(&mut prefix).map_err(write_failed)?;
+    }
+    prefix.extend(data.iter().take(12 - prefix.len()));
+    let matches = match media_type {
+        "image/png" => prefix.starts_with(b"\x89PNG\r\n\x1a\n"),
+        "image/jpeg" => prefix.starts_with(b"\xff\xd8\xff"),
+        "image/gif" => prefix.starts_with(b"GIF87a") || prefix.starts_with(b"GIF89a"),
+        "image/webp" => prefix.starts_with(b"RIFF") && prefix.get(8..) == Some(b"WEBP"),
+        _ => false,
+    };
+    if matches { Ok(()) } else { Err(crate::chief::home::own()) }
+}
+
 /// The write of step 7 and the end of step 8, on a blocking thread:
 /// `fsync` and rename are blocking calls. Returns the size of `.part` after
 /// the write.
@@ -268,6 +327,10 @@ fn write_part(attachments: &Path, folder: &Path, part_path: &Path, complete: &Pa
 ///
 /// No blocking call: `tokio::fs`, or `spawn_blocking`.
 pub async fn upload(workspace: &Path, part: &pb::UploadAttachment) -> Result<pb::UploadStatus, EngineError> {
+    upload_to(workspace, part, false).await
+}
+
+async fn upload_to(workspace: &Path, part: &pb::UploadAttachment, chief: bool) -> Result<pb::UploadStatus, EngineError> {
     if !is_valid_id(&part.upload_id) {
         return Err(EngineError::invalid("upload_id is not a UUID v4"));
     }
@@ -315,10 +378,14 @@ pub async fn upload(workspace: &Path, part: &pb::UploadAttachment) -> Result<pb:
 
     let data = part.data.clone();
     let last = part.last;
-    let written = tokio::task::spawn_blocking(move || write_part(&attachments, &folder, &part_path, &complete, &data, last))
-        .await
-        .map_err(|e| EngineError::internal("the attachment write task", e))?
-        .map_err(write_failed)?;
+    let image = chief.then(|| (workspace.to_path_buf(), part.upload_id.clone(), part.media_type.clone()));
+    let written = crate::helpers::blocking(move || {
+        if let Some((state, id, media_type)) = image {
+            prepare_chief_image(&state, &id, &media_type, received, &data, last)?;
+        }
+        write_part(&attachments, &folder, &part_path, &complete, &data, last).map_err(write_failed)
+    })
+    .await?;
 
     if part.last {
         Ok(pb::UploadStatus {

@@ -530,7 +530,13 @@ A thread is made with `create_chat` on that workspace, as any chat. Its title is
 
 ### 4.2 What the engine refuses for Chief's project
 
-`remove_project`, `update_project`, `create_workspace`, `archive_workspace`, `delete_workspace`, `discard_workspace`, `start_build`, `write_file`, `upload_attachment`, a move to another host, and `open_project` on `<root>/chief`: `FAILED_PRECONDITION`, "This is Chief's own project."
+`remove_project`, `update_project`, `create_workspace`, `archive_workspace`, `delete_workspace`, `discard_workspace`, `start_build`, `write_file`, a move to another host, and `open_project` on `<root>/chief`: `FAILED_PRECONDITION`, "This is Chief's own project."
+
+**Images in a thread.** The app can use `upload_attachment` for the pictures of CONTRACTS-3.md 6.3 (PNG, JPEG, GIF and WebP) up to `ATTACHMENT_IMAGE_MAX_BYTES`. Other files and mismatched image signatures keep the refusal above. A larger image gets `INVALID_ARGUMENT` with the size limit. No upload writes in `<root>/chief`.
+
+The host has one Chief workspace. Its uploads follow CONTRACTS-3.md 15.1 under `<root>/state/.context/attachments/<upload_id>/`. The host supplies the name `image.png`, `image.jpeg`, `image.gif` or `image.webp` from the media type. Check the signature before completing the upload, including after a restart. Only a completed image with the matching relative path and media type may enter a thread. Resolve that path in the same place for a queued prompt, a retry and a steer. Keep the existing delivery to each agent and the sweep of old partial uploads.
+
+Deploy the engine alone. Existing clients send the same parts and use the returned path. An older host still refuses Chief uploads. Other workspaces retain their usual attachments. Verify the app upload through agent input, interrupted and repeated parts, CLI refusal, malformed files, workspace separation and an untouched Chief folder.
 
 ### 4.3 The process of a thread
 
@@ -550,7 +556,7 @@ On each new or resumed Chief process in Codex Auto, keep `approvalPolicy` at `ne
 
 A thread reads no settings, hooks, MCP servers or instructions from its folder: for Claude `--setting-sources user --strict-mcp-config` (the hub is its only MCP server; the owner's servers reach it through the hub), and the same for Codex and OpenCode where their flags allow it. Anything an agent writes into `<root>/chief` changes nothing that Chief reads.
 
-The command line device touches no thread and nothing of Chief's workspace: `send_prompt`, `answer_approval`, `interrupt_chat`, `stop_chat`, `cancel_prompt`, `retry_chat`, `update_chat` and `create_chat` naming a thread or Chief's workspace are refused with "Use the app." `open_chief` is app only.
+The command line device touches no thread and nothing of Chief's workspace: `send_prompt`, `answer_approval`, `interrupt_chat`, `stop_chat`, `cancel_prompt`, `retry_chat`, `update_chat`, `create_chat` and `upload_attachment` naming a thread or Chief's workspace are refused with "Use the app." `open_chief` is app only.
 
 A thread runs on Claude Code, Codex or OpenCode. An agent whose tools the engine cannot turn off is refused for a thread, at `create_chat` and at `update_chat`: `FAILED_PRECONDITION`, "Chief runs on Claude Code, Codex or OpenCode."
 

@@ -783,7 +783,7 @@ impl Engine {
             .iter()
             .filter_map(|workspace| {
                 let project = self.project(&workspace.project_id).ok()?;
-                Some(crate::engine::workspace_folder(self.paths(), &project, workspace))
+                Some(super::attachment_root(self.paths(), &project, workspace))
             })
             .collect();
         let swept = tokio::task::spawn_blocking(move || {
