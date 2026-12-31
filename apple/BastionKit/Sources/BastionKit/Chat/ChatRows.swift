@@ -290,7 +290,6 @@ public struct ToolLine: Equatable, Sendable, Identifiable {
         var copy = self
         copy.command = ""
         if redacted {
-            copy.name = ""
             copy.inputJSON = "Sensitive content hidden."
             copy.output = "Sensitive content hidden."
         } else {
@@ -699,7 +698,7 @@ public enum ChatRows {
             let title: String
             if group.count > 1 {
                 title = "\(group.count) tool calls"
-            } else if first.item.redacted {
+            } else if first.item.redacted && first.item.title.isEmpty {
                 title = lines[0].verb
             } else if first.item.toolKind == .execute && !first.item.title.isEmpty {
                 title = first.item.title
@@ -1111,6 +1110,8 @@ public enum ChatRows {
     }
 
     private static func toolName(item: BNItem, input: [String: Any]?) -> String {
+        // Keep the supplied title, without deriving a label from hidden arguments or a server name.
+        if item.redacted { return item.title }
         if item.toolKind == .execute {
             let command = input?["command"] as? String ?? ""
             let firstLine = command.split(separator: "\n", omittingEmptySubsequences: false).first.map(String.init) ?? ""
