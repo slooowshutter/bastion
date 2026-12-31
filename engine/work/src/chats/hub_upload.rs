@@ -44,14 +44,16 @@ impl Engine {
             return Err(failed(ErrorCode::FailedPrecondition, "this workspace is not ready"));
         }
         let project = self.project(&workspace.project_id)?;
-        // Part 30 (CONTRACTS-30.md 4.2): nothing is written where Chief reads.
-        crate::chief::home::refuse_own(&project)?;
-        let folder = workspace_folder(self.paths(), &project, &workspace);
+        let folder = super::attachment_root(self.paths(), &project, &workspace);
         // ponytail: one lock for every upload. A part is at most 512 KiB, so a
         // second upload waits a few milliseconds. Locks by upload if two
         // devices ever send big files at the same time.
         let _one = self.chats().uploads.lock().await;
-        attachments::upload(&folder, &part).await
+        if project.chief {
+            attachments::upload_chief_image(&folder, part).await
+        } else {
+            attachments::upload(&folder, &part).await
+        }
     }
 
     /// Section 16.2 of CONTRACTS-3.md. Card E420 switched this body to the
