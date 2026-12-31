@@ -251,10 +251,10 @@ struct PhoneDrawer: View {
             .task(id: reply?.id) { await checkReply() }
     }
 
-    @ViewBuilder private func panel(_ results: PhoneDrawerSearchResults, current: PhoneDrawerSelection?,
-                                    previews: [String: PhoneDrawerReply]) -> some View {
+    private func controls(_ results: PhoneDrawerSearchResults, current: PhoneDrawerSelection?,
+                          previews: [String: PhoneDrawerReply]) -> some View {
         let mark = visible && selection?.matches(current) == true && actions.canOpenPlaces() ? current?.mark : nil
-        let controls = VStack(spacing: 0) {
+        return VStack(spacing: 0) {
             if let project, let rail {
                 HStack(spacing: D.rowInset) {
                     Button { rail.pick(.all) } label: {
@@ -352,6 +352,10 @@ struct PhoneDrawer: View {
             .scrollIndicators(.hidden)
             if cancelCommand == nil && project == nil { foot }
         }
+    }
+
+    private func panel(_ results: PhoneDrawerSearchResults, current: PhoneDrawerSelection?,
+                       previews: [String: PhoneDrawerReply]) -> some View {
         // Keep grouping and search state alive while the rail covers the drawer.
         VStack(spacing: 0) {
             if visible, let home = rail?.home {
@@ -361,7 +365,7 @@ struct PhoneDrawer: View {
             } else if visible, let ideas = rail?.ideas {
                 ideas.transition(.identity)
             } else if !railCovered {
-                controls
+                PhoneDeferredView { controls(results, current: current, previews: previews) }
             }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
