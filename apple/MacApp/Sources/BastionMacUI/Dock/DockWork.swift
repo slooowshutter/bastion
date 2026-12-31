@@ -70,7 +70,7 @@ final class DockWorkShell: WorkShell {
     private func showMarks() {
         guard let panel = view.list as? WorkPanelView else { return }
         let list = panel.list
-        let dots = agentDots()
+        let dots = showChats(on: panel.sidebar)
         if list.agentDots != dots { list.agentDots = dots }
         // Card A1901: the workspaces whose agent retries a request.
         let retrying = retryingWorkspaces()
@@ -78,7 +78,6 @@ final class DockWorkShell: WorkShell {
         // Part 22, card A2205: the Sidebar shows the same marks.
         panel.sidebar.agentDots = dots
         panel.sidebar.retrying = retrying
-        if Quiet.on { showChats(on: panel.sidebar) }
         panel.sidebar.checkAccountMenu()
         showCounts()
     }
@@ -181,32 +180,32 @@ final class DockWorkShell: WorkShell {
         return chat.retryingWorkspaces(onHost: hostID)
     }
 
-    /// The quiet design: the chats of each workspace under it in the Sidebar. A click shows that chat.
-    private func showChats(on sidebar: SidebarView) {
+    /// The workspace and the chats under it share the same reading of the chat dots.
+    private func showChats(on sidebar: SidebarView) -> [String: AgentDot] {
         guard let work, let hostID = work.currentHostID, let chat = (dock?.window?.windowController as? DockWindowController)?.chat,
             let state = work.work(ofHost: hostID)
         else {
-            sidebar.chats = [:]
-            return
+            if Quiet.on { sidebar.chats = [:] }
+            return [:]
         }
+        let grouped = chat.chatsByWorkspace(chat.work(ofHost: hostID)?.chats ?? [], onHost: hostID)
+        var dots: [String: AgentDot] = [:]
         var all: [String: [SidebarChat]] = [:]
         for workspace in state.workspaces where workspace.state == .ready {
-            let chats = chat.chats(ofWorkspace: workspace.workspaceID, onHost: hostID)
-            guard !chats.isEmpty else { continue }
-            all[workspace.workspaceID] = chats.map { SidebarChat(id: $0.chatID, title: $0.title, dot: chat.dot(of: $0, onHost: hostID)) }
+            guard let chats = grouped[workspace.workspaceID] else { continue }
+            let marks = chats.map { chat.dot(of: $0, onHost: hostID) }
+            dots[workspace.workspaceID] = AgentDot.of(workspace: marks)
+            if Quiet.on {
+                all[workspace.workspaceID] = zip(chats, marks).map { SidebarChat(id: $0.chatID, title: $0.title, dot: $1) }
+            }
         }
+        guard Quiet.on else { return dots }
         sidebar.chats = all
         sidebar.shownChatID = chat.shownChatID
-        sidebar.onChat = { [weak chat] workspaceID, chatID in chat?.pick(chatID, inWorkspace: workspaceID) }
-    }
-
-    private func agentDots() -> [String: AgentDot] {
-        guard let work, let hostID = work.currentHostID, let chat = (dock?.window?.windowController as? DockWindowController)?.chat,
-            let state = work.work(ofHost: hostID)
-        else { return [:] }
-        var dots: [String: AgentDot] = [:]
-        for workspace in state.workspaces where workspace.state == .ready && !chat.chats(ofWorkspace: workspace.workspaceID, onHost: hostID).isEmpty {
-            dots[workspace.workspaceID] = chat.dot(ofWorkspace: workspace.workspaceID, onHost: hostID)
+        sidebar.onChat = { [weak chat] workspaceID, chatID in
+            // In the app the workspace selection draws the chat. The standalone dock draws them separately.
+            if chat?.shell is DockAppHost { chat?.select(chatID, inWorkspace: workspaceID) }
+            else { chat?.pick(chatID, inWorkspace: workspaceID) }
         }
         return dots
     }

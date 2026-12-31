@@ -257,12 +257,15 @@ final class SidebarView: FlippedView {
         didSet {
             guard selectedWorkspaceID != oldValue else { return }
             workspaceVisit += 1
-            if revealingCreation != selectedWorkspaceID { revealingCreation = nil }
+            if let revealingCreation, revealingCreation != selectedWorkspaceID {
+                self.revealingCreation = nil
+                invalidate()
+            }
             if selectedWorkspaceID != createdWorkspaceID {
                 createdWorkspaceID = nil
                 if let selectedWorkspaceID { reveal(selectedWorkspaceID) }
             }
-            invalidate()
+            updateSelection()
         }
     }
     /// The progress of the workspaces that show a stage (`WorkspaceStages.shown`): their group and their lines.
@@ -287,7 +290,7 @@ final class SidebarView: FlippedView {
         }
     }
     var shownChatID: String? {
-        didSet { if shownChatID != oldValue { invalidate() } }
+        didSet { if shownChatID != oldValue { updateSelection() } }
     }
     var onChat: ((_ workspaceID: String, _ chatID: String) -> Void)?
     /// The workspaces with an agent that retries a request.
@@ -336,7 +339,9 @@ final class SidebarView: FlippedView {
     /// The menu of a row: the old list's items, before "Project settings…".
     var rowMenu: ((String) -> NSMenu?)?
     /// What opens the archive of a workspace. `nil`: it cannot be archived now, and its row shows no box.
-    var archive: ((String) -> (@MainActor () -> Void)?)?
+    var archive: ((String) -> (@MainActor () -> Void)?)? {
+        didSet { invalidate() }
+    }
     /// CONTRACTS-2.md 6.7: the field of a workspace renamed from its row.
     let renamer = WorkspaceRenamer()
 
@@ -444,6 +449,20 @@ final class SidebarView: FlippedView {
         return faces
     }
 
+    /// Selection alone changes neither the order of the rows nor their controls.
+    private func updateSelection() {
+        guard !needsRebuild else { return }
+        let covered = isHomeOn || isChiefOn
+        for block in blocks {
+            if let row = block.view as? SidebarWorkspaceRow {
+                row.updateSelection(selected: row.item.row.id == selectedWorkspaceID, homeOn: covered)
+            } else if let chat = block.view as? SidebarChatRow {
+                chat.lit = !covered && chat.workspaceID == selectedWorkspaceID && chat.chatID == shownChatID
+            }
+        }
+        needsLayout = true
+    }
+
     /// The views are made again at the next layout.
     private func invalidate() {
         if let workspacePress, !canContinue(workspacePress) { cancelWorkspacePress() }
@@ -490,7 +509,7 @@ final class SidebarView: FlippedView {
         isHomeOn = on
         workspaceVisit += 1
         lightHome()
-        invalidate()
+        updateSelection()
     }
 
     @objc private func homePageChanged(_ note: Notification) {
@@ -516,7 +535,7 @@ final class SidebarView: FlippedView {
         isChiefOn = on
         workspaceVisit += 1
         chiefRow.isActive = on
-        invalidate()
+        updateSelection()
     }
 
     /// Asks the window, through the responder chain: nothing happens while nobody answers.
@@ -971,9 +990,12 @@ final class SidebarView: FlippedView {
     /// A workspace picked: Home goes first, then the workspace shows (CONTRACTS-22.md 5.1), on `chat` when one was
     /// picked. The workspace in front picked again shows its chat again, whose tab can be closed or behind a file.
     private func pick(_ workspaceID: String, chat: String? = nil) {
-        if let chat = chat ?? (workspaceID == selectedWorkspaceID ? shownChatID : nil) { onChat?(workspaceID, chat) }
-        leaveHome()
+        if let chat = chat ?? (workspaceID == selectedWorkspaceID && !isChiefOn ? shownChatID : nil) { onChat?(workspaceID, chat) }
+        // Selecting replaces Chief in one draw. Leaving first would reopen the workspace behind it.
+        if !isChiefOn { leaveHome() }
         onAction?(.select(workspaceID: workspaceID))
+        // A pending or failed Chief setup has no workspace to replace.
+        if isChiefOn { leaveHome() }
     }
 
     private func fold(_ group: SidebarGroup) {

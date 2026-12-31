@@ -595,6 +595,14 @@ enum PhoneLiveRoute: Hashable, Sendable {
     }
 }
 
+/// Build large views in a separate SwiftUI body. Carrying the whole drawer
+/// through every launch modifier overflows the iPhone's main stack.
+struct PhoneDeferredView<Content: View>: View {
+    let content: () -> Content
+
+    var body: some View { content() }
+}
+
 /// The app on a `PhoneModel`, live or fixture: the pairing screens or the
 /// stack of the workspaces, the chat and the terminal, each from the values
 /// that `PhoneRoot` builds and with the actions that it wires (9.3). It runs
@@ -728,7 +736,7 @@ struct PhoneLiveRoot: View {
             } else {
                 VStack(spacing: 0) {
                     PhoneDrawerIdeaToast(notices: ideas.notices, owner: ideas.x.hostVersion, undo: archiveUndo)
-                    stack
+                    PhoneDeferredView { stack }
                     PhoneArchiveUndoBar(undo: archiveUndo, actions: .live(model)) {
                         guard showing == nil else { return }
                         drawerOpen = false

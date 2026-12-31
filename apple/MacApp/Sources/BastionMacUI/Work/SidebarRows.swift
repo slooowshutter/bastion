@@ -368,8 +368,8 @@ final class SidebarWorkspaceRow: SidebarButton {
     let item: SidebarRow
     let icon: ProjectIconView
     let nameField: NSTextField
-    private let selected: Bool
-    private let homeOn: Bool
+    private var selected: Bool
+    private var homeOn: Bool
     private let readOnly: Bool
     private let detailField: NSTextField?
     private let retryChip: NSView?
@@ -478,6 +478,14 @@ final class SidebarWorkspaceRow: SidebarButton {
     @available(*, unavailable)
     required init?(coder: NSCoder) {
         fatalError("SidebarWorkspaceRow is made in code")
+    }
+
+    func updateSelection(selected: Bool, homeOn: Bool) {
+        guard self.selected != selected || (selected && self.homeOn != homeOn) else { return }
+        self.selected = selected
+        self.homeOn = homeOn
+        setAccessibilitySelected(selected)
+        changed(animated: false)
     }
 
     private var disclosure: ShellButton?
