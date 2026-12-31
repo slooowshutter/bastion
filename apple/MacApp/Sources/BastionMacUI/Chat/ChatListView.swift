@@ -156,7 +156,7 @@ public struct ChatListChange: Equatable, Sendable {
 ///   `userTimeSize`, `mute`, `userTimeRight` from the right, on a line
 ///   `userTimeLineHeight` high. In the bubble, the
 ///   blocks in `Theme.Font.ui(userTextSize, userTextWeight)`, in `text`,
-///   with the line height `userTextLineHeight` and inline code of
+///   centered in each line of height `userTextLineHeight` with inline code of
 ///   `userCodeSize`. Its blocks are drawn as the blocks of a text of the
 ///   agent are, with `gapParagraph` between two blocks and `gapListItem`
 ///   between two list items. A verified Data chip of this visit goes above
@@ -1539,6 +1539,17 @@ public final class ChatListView: NSView {
         var textColor: NSColor
         var codeSize: CGFloat
         var lineHeight: CGFloat
+        var inBubble = false
+
+        func attributes(color: NSColor, paragraph: NSParagraphStyle, font: NSFont? = nil) -> [NSAttributedString.Key: Any] {
+            let font = font ?? baseFont
+            var attrs: [NSAttributedString.Key: Any] = [.font: font, .foregroundColor: color, .paragraphStyle: paragraph]
+            if inBubble {
+                // TextKit leaves the extra line height above the text. Split it across both edges.
+                attrs[.baselineOffset] = (paragraph.minimumLineHeight - font.pointSize) / 2
+            }
+            return attrs
+        }
     }
 
     private var agentSpec: TextSpec {
@@ -1550,7 +1561,7 @@ public final class ChatListView: NSView {
     private var userSpec: TextSpec {
         TextSpec(
             baseFont: Theme.Font.ui(scaled(Theme.Chat.userTextSize), Theme.Chat.userTextWeight), baseSize: scaled(Theme.Chat.userTextSize),
-            textColor: Theme.Color.text, codeSize: scaled(Theme.Chat.userCodeSize), lineHeight: scaled(Theme.Chat.userTextLineHeight))
+            textColor: Theme.Color.text, codeSize: scaled(Theme.Chat.userCodeSize), lineHeight: scaled(Theme.Chat.userTextLineHeight), inBubble: true)
     }
 
     /// Card A951. A size of the chat's text at the chat text size of the
@@ -1705,7 +1716,7 @@ public final class ChatListView: NSView {
     /// Card A3002. The head of a voice message: its first blocks, smaller and quiet.
     private var voiceHeadSpec: TextSpec {
         let size = scaled(Theme.ChiefChat.voiceHeadSize)
-        return TextSpec(baseFont: Theme.Font.ui(size), baseSize: size, textColor: Theme.Color.soft, codeSize: size, lineHeight: (size * 1.5).rounded())
+        return TextSpec(baseFont: Theme.Font.ui(size), baseSize: size, textColor: Theme.Color.soft, codeSize: size, lineHeight: (size * 1.5).rounded(), inBubble: true)
     }
 
     /// Card A3002. A fenced block of a voice message is speech, not code: the owner's words as the ears heard
@@ -1717,8 +1728,8 @@ public final class ChatListView: NSView {
         var words = code
         while words.last?.isNewline == true { words.removeLast() }
         let color = isOwnersWords(user, at: index) ? Theme.Color.text : Theme.Color.soft
-        return NSAttributedString(
-            string: words, attributes: [.font: userSpec.baseFont, .foregroundColor: color, .paragraphStyle: paragraphStyle(lineHeight: userSpec.lineHeight)])
+        let spec = userSpec
+        return NSAttributedString(string: words, attributes: spec.attributes(color: color, paragraph: paragraphStyle(lineHeight: spec.lineHeight)))
     }
 
     /// The first fenced block of a voice message: the owner's own words.
@@ -2486,7 +2497,7 @@ public final class ChatListView: NSView {
             style.headIndent = textIndent
             style.tabStops = [NSTextTab(textAlignment: .left, location: textIndent)]
             let mark = ordinal.map { "\($0)." } ?? "•"
-            let result = NSMutableAttributedString(string: mark + "\t", attributes: [.font: spec.baseFont, .foregroundColor: Theme.Color.faint, .paragraphStyle: style])
+            let result = NSMutableAttributedString(string: mark + "\t", attributes: spec.attributes(color: Theme.Color.faint, paragraph: style))
             result.append(makeAttributed(runs, spec: spec, color: spec.textColor, paragraph: style))
             return result
         case .quote(let runs):
@@ -2503,7 +2514,7 @@ public final class ChatListView: NSView {
             let size = baseSize ?? spec.baseSize
             if run.style.contains(.bold) { runFont = Theme.Font.ui(size, Theme.Chat.boldWeight) }
             if run.style.contains(.italic) { runFont = italicFont(runFont) }
-            var attrs: [NSAttributedString.Key: Any] = [.font: runFont, .foregroundColor: color, .paragraphStyle: paragraph]
+            var attrs = spec.attributes(color: color, paragraph: paragraph, font: runFont)
             if run.style.contains(.code) {
                 attrs[.font] = Theme.Font.mono(spec.codeSize)
                 // The quiet design keeps code in the text color: red is for what failed.
@@ -2652,7 +2663,7 @@ public final class ChatListView: NSView {
         return layout.usedRect(for: container).height
     }
 
-    /// The width of the longest line of `attr` laid out at `width`.
+    /// A space at a soft wrap belongs to the text but shouldn't widen the bubble.
     private func measuredUsedWidth(_ attr: NSAttributedString, width: CGFloat) -> CGFloat {
         guard attr.length > 0 else { return 0 }
         let storage = NSTextStorage(attributedString: attr)
@@ -2664,7 +2675,23 @@ public final class ChatListView: NSView {
         layout.addTextContainer(container)
         storage.addLayoutManager(layout)
         layout.ensureLayout(for: container)
-        return layout.usedRect(for: container).width
+        let all = layout.glyphRange(for: container)
+        var widest: CGFloat = 0
+        layout.enumerateLineFragments(forGlyphRange: all) { _, used, _, glyphs, _ in
+            guard used.maxX > widest else { return }
+            var right = used.maxX
+            if NSMaxRange(glyphs) < NSMaxRange(all) {
+                var visible = glyphs
+                while visible.length > 0, layout.propertyForGlyph(at: NSMaxRange(visible) - 1).contains(.elastic) {
+                    visible.length -= 1
+                }
+                if visible != glyphs, visible.length > 0 {
+                    right = min(right, layout.boundingRect(forGlyphRange: visible, in: container).maxX)
+                }
+            }
+            widest = max(widest, right)
+        }
+        return widest
     }
 
     private func measuredTextWidth(_ attr: NSAttributedString) -> CGFloat {
