@@ -281,6 +281,24 @@ public struct ToolLine: Equatable, Sendable, Identifiable {
     /// `input_json` of the item, as it is. `ChatStore` keeps the input that
     /// a call had when a newer item has none (CONTRACTS-3.md 5.10 rule 1).
     public var inputJSON: String
+    fileprivate var inputCut = false
+    fileprivate var redacted = false
+
+    /// Keep the recorded bytes intact for matching evidence. Mask the copy that goes to the UI.
+    public var forDisplay: ToolLine {
+        guard redacted || inputCut else { return self }
+        var copy = self
+        copy.command = ""
+        if redacted {
+            copy.name = ""
+            copy.inputJSON = "Sensitive content hidden."
+            copy.output = "Sensitive content hidden."
+        } else {
+            copy.inputJSON = #"{"cut":true}"#
+        }
+        return copy
+    }
+
     /// Changes confirmed by this call, independent of the workspace's diff.
     public fileprivate(set) var editCount: EditCount?
     /// The recorded outside server and tool, independent of the agent's title.
@@ -681,6 +699,8 @@ public enum ChatRows {
             let title: String
             if group.count > 1 {
                 title = "\(group.count) tool calls"
+            } else if first.item.redacted {
+                title = lines[0].verb
             } else if first.item.toolKind == .execute && !first.item.title.isEmpty {
                 title = first.item.title
             } else {
@@ -1067,19 +1087,14 @@ public enum ChatRows {
     }
 
     private static func toolLine(_ item: BNItem, recorded: Bool, fileReferences: Bool) -> ToolLine {
-        var item = item
-        if item.redacted {
-            item.inputJson = "Sensitive content hidden."
-            item.output = "Sensitive content hidden."
-        } else if item.inputCut {
-            item.inputJson = #"{"cut":true}"#
-        }
-        let input = jsonObject(item.inputJson)
+        let input = item.redacted || item.inputCut ? nil : jsonObject(item.inputJson)
         let isExecute = item.toolKind == .execute
         let command = isExecute ? (input?["command"] as? String ?? "") : ""
         var line = ToolLine(
             id: item.itemID, verb: verb(item.toolKind), name: toolName(item: item, input: input), isPath: item.toolKind == .read || item.toolKind == .edit,
             status: status(item.status), command: command, output: item.output, outputCut: item.outputCut, inputJSON: item.inputJson)
+        line.inputCut = item.inputCut
+        line.redacted = item.redacted
         if recorded, item.toolKind != .edit, let input {
             line.recordedResult = ToolCallResult.summary(item, input: input)
         }

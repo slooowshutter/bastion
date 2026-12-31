@@ -39,3 +39,28 @@ import Testing
     guard case .reasoning(let thought) = rows().dropFirst().first else { Issue.record("Missing summary"); return }
     #expect(thought.text == delta.itemDelta.text)
 }
+
+@Test func chatActivity_displayMaskKeepsTheRecordedToolEvidence() throws {
+    for hidden in [false, true] {
+        let item = BNItem.with {
+            $0.itemID = "call"
+            $0.kind = .toolCall
+            $0.toolKind = .execute
+            $0.status = .completed
+            $0.inputJson = #"{"command":"echo sample"}"#
+            $0.output = "sample"
+            $0.inputCut = !hidden
+            $0.redacted = hidden
+        }
+        var state = ChatState()
+        state.entries = [ChatEntry(id: item.itemID, turnID: "turn", tsMs: 1, body: .item(item))]
+        let rows = ChatRows.make(state, timeZone: .gmt, locale: .current)
+        guard case .tools(let tools) = rows.first else { Issue.record("Missing tool"); return }
+        let line = try #require(tools.lines.first)
+        let display = line.forDisplay
+        #expect(line.inputJSON == item.inputJson && line.output == item.output)
+        #expect(!tools.title.contains("sample") && !display.name.contains("sample"))
+        #expect(display.command.isEmpty && !display.inputJSON.contains("sample"))
+        #expect(display.output == (hidden ? "Sensitive content hidden." : item.output))
+    }
+}

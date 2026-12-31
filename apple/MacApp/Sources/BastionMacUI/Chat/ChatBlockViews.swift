@@ -347,7 +347,7 @@ public enum ChatBlockViews {
             guard expanded.contains(tools.id) else { return Theme.Chat.toolHeadHeight }
             height = Theme.Chat.toolHeadHeight + Theme.Chat.toolLinesTop + 2 * Theme.Chat.toolBoxPaddingY + CGFloat(tools.lines.count) * Theme.Chat.toolLineHeight
         }
-        for line in tools.lines where isLineOpen(line, expanded) {
+        for line in tools.lines.lazy.map(\.forDisplay) where isLineOpen(line, expanded) {
             height += Quiet.on
                 ? toolSections(line, width: max(0, width - Theme.Chat.toolBoxPaddingX), expanded: expanded).height
                 : detailHeight(line, expanded)
@@ -381,7 +381,7 @@ public enum ChatBlockViews {
             let inset = Theme.Chat.toolBoxPaddingX
             let lineWidth = max(0, width - inset)
             view.addSubview(activityRule(x: 0, y: 0, height: view.frame.height))
-            for line in tools.lines {
+            for line in tools.lines.lazy.map(\.forDisplay) {
                 let row = makeActivityLine(line, width: lineWidth, scale: scale, open: isLineOpen(line, expanded),
                                            showsTimes: showsTimes, fileView: fileView, onAction: onAction)
                 row.frame.origin = NSPoint(x: inset, y: y)
@@ -423,7 +423,7 @@ public enum ChatBlockViews {
 
         let column = verbColumn(tools.lines)
         var y = linesTop
-        for line in tools.lines {
+        for line in tools.lines.lazy.map(\.forDisplay) {
             let (row, name) = makeToolLine(line, column: column, width: lineWidth, notion: notion, showsTimes: showsTimes, onAction: onAction)
             row.frame.origin = NSPoint(x: lineX, y: y)
             view.addSubview(row)
