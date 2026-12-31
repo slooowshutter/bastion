@@ -1161,8 +1161,8 @@ public enum ChatBlockViews {
         guard Motion.moves, width > 0 else { return }
         title.wantsLayer = true
         let mask = CAGradientLayer()
-        let dim = NSColor.white.withAlphaComponent(0.58).cgColor
-        mask.colors = [dim, NSColor.white.cgColor, dim]
+        let dim = Theme.Color.text.withAlphaComponent(0.58).cgColor
+        mask.colors = [dim, Theme.Color.text.cgColor, dim]
         mask.locations = [0.35, 0.5, 0.65]
         mask.startPoint = CGPoint(x: 0, y: 0.5)
         mask.endPoint = CGPoint(x: 1, y: 0.5)
