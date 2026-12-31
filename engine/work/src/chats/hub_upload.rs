@@ -123,7 +123,7 @@ impl Engine {
         if tool.asks {
             let unasked = match self.hub_approval_mode(&chat_facts, &chat.agent) {
                 pb::ApprovalMode::Auto => matches!(tool.kind, HubToolKind::Outside { .. }),
-                pb::ApprovalMode::ApproveAll if self.from_chat_or_engine(caller, &chat.chat_id).await => {
+                pb::ApprovalMode::ApproveAll if self.is_chat_or_engine_caller(caller, &chat.chat_id).await => {
                     let state = live.state.lock().await;
                     self.approve_all_active(&live, &state)
                 }
@@ -185,7 +185,7 @@ impl Engine {
     /// connection without one). A refusal is logged once for each
     /// connection, with the pid and the chat, never the arguments.
     pub(crate) async fn chief_answers(&self, caller: &Caller, chat_id: &str) -> bool {
-        if self.from_chat_or_engine(caller, chat_id).await {
+        if self.is_chat_or_engine_caller(caller, chat_id).await {
             return true;
         }
         let Some(ProcessIdentity { pid, .. }) = caller.peer_pid else {
@@ -202,7 +202,7 @@ impl Engine {
         false
     }
 
-    async fn from_chat_or_engine(&self, caller: &Caller, chat_id: &str) -> bool {
+    async fn is_chat_or_engine_caller(&self, caller: &Caller, chat_id: &str) -> bool {
         caller.local && (caller.peer_pid.is_none() || self.call_is_from_chat(caller, chat_id).await)
     }
 
