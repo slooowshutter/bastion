@@ -20,15 +20,17 @@ enum ChatActivity {
             let work = stretch[...last]
             var lines: [ToolLine] = []
             var messages = 0
+            var summaries = 0
             for row in work {
                 switch row {
                 case .tools(let tools): lines.append(contentsOf: tools.lines)
                 case .text(let text) where text.id.hasSuffix("#0"): messages += 1
+                case .reasoning(let thought) where !thought.redacted && !thought.text.isEmpty: summaries += 1
                 case .reasoning: messages += 1
                 default: break
                 }
             }
-            guard let first = lines.first, lines.count > 1 || messages > 0 else {
+            guard let first = lines.first, lines.count > 1 || messages > 0 || summaries > 0 else {
                 visible.append(contentsOf: stretch)
                 return
             }
@@ -40,6 +42,7 @@ enum ChatActivity {
             }
             let agents = lines.count { $0.activityKind == .agent }
             var parts = ["\(lines.count) \(lines.count == 1 ? "tool" : "tools")"]
+            if summaries > 0 { parts.append("\(summaries) \(summaries == 1 ? "summary" : "summaries")") }
             if messages > 0 { parts.append("\(messages) \(messages == 1 ? "message" : "messages")") }
             if agents > 0 { parts.append("\(agents) \(agents == 1 ? "subagent" : "subagents")") }
             let header = ToolsRow(id: key, gapAbove: rows[start].gapAbove, lines: lines,
