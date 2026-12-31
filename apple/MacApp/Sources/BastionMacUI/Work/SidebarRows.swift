@@ -287,7 +287,7 @@ final class SidebarHeading: SidebarButton {
     override func changed(animated: Bool) {
         layer?.backgroundColor = isHovered || isPressed ? SidebarColors.tint.cgColor : nil
         layer?.cornerRadius = SidebarColors.corner(M.headingHeight)
-        titleField.textColor = SidebarColors.mute
+        titleField.textColor = Quiet.on ? SidebarColors.text : SidebarColors.mute
         countField.textColor = SidebarColors.faint
         chevron.contentTintColor = SidebarColors.mute
         chevron.alphaValue = !open || isHovered ? 1 : 0
@@ -384,7 +384,7 @@ final class SidebarWorkspaceRow: SidebarButton {
     /// `homeOn`: a place (Home, Chief's) is in front of the selected workspace, which is drawn lighter. `level`: the
     /// workspace's level when Chief drafts or steers there.
     init(item: SidebarRow, selected: Bool, homeOn: Bool, mark: AgentDot, readOnly: Bool, retrying: Bool,
-         level: BNWorkspaceLevel? = nil, byOwner: Bool = false, showsFace: Bool = false) {
+         level: BNWorkspaceLevel? = nil, byOwner: Bool = false) {
         self.item = item
         self.selected = selected
         self.homeOn = homeOn
@@ -399,13 +399,16 @@ final class SidebarWorkspaceRow: SidebarButton {
         } else {
             chiefMark = nil
         }
-        icon = ProjectIconView(projectID: item.projectID, state: mark, dotOnly: Quiet.on && !showsFace)
+        icon = ProjectIconView(projectID: item.projectID, state: mark)
         icon.identifier = NSUserInterfaceItemIdentifier(SidebarID.rowIcon(row.id))
         nameField = shellLabel(row.name, font: SidebarColors.font(M.nameSize), color: SidebarColors.soft)
         nameField.identifier = NSUserInterfaceItemIdentifier(SidebarID.rowName(row.id))
         nameField.wantsLayer = true
         detailField = row.detail.isEmpty ? nil : shellLabel(row.detail, font: SidebarColors.font(M.detailSize), color: SidebarColors.faint)
         detailField?.identifier = NSUserInterfaceItemIdentifier(SidebarID.rowDetail(row.id))
+        detailField?.maximumNumberOfLines = 1
+        detailField?.lineBreakMode = .byTruncatingTail
+        detailField?.toolTip = row.detail
         if retrying {
             let field = shellLabel("retrying", font: SidebarColors.font(Theme.List.chipSize), color: Theme.Color.amber)
             field.identifier = NSUserInterfaceItemIdentifier(SidebarID.rowRetrying(row.id))
@@ -439,13 +442,14 @@ final class SidebarWorkspaceRow: SidebarButton {
         super.init()
         identifier = NSUserInterfaceItemIdentifier(SidebarID.row(row.id))
         func count(_ value: UInt32, added: Bool) {
+            let words = "\(value) \(value == 1 ? "line" : "lines") \(added ? "added" : "removed")"
+            tip.append(words)
+            spoken.append(words)
+            guard !Quiet.on else { return }
             let text = added ? DiffCount.addedText(UInt64(value)) : "−" + DiffCount.compact(UInt64(value))
             let field = shellLabel(text, font: SidebarColors.digits(M.linesSize), color: added ? Theme.Color.add : Theme.Color.del)
             field.identifier = NSUserInterfaceItemIdentifier(added ? SidebarID.rowAdded(row.id) : SidebarID.rowRemoved(row.id))
             field.frame.size = fittedSize(field)
-            let words = "\(value) \(value == 1 ? "line" : "lines") \(added ? "added" : "removed")"
-            tip.append(words)
-            spoken.append(words)
             counts.append(field)
             addSubview(field)
         }
@@ -491,7 +495,7 @@ final class SidebarWorkspaceRow: SidebarButton {
         addSubview(button)
     }
 
-    /// The box that archives the workspace: at the end of the row in front, and of the one under the pointer.
+    /// Archive stays in the context menu even when the pointer leaves the row.
     private var archiveBox: ShellButton?
 
     func showArchive(_ open: @escaping @MainActor () -> Void) {
@@ -518,11 +522,12 @@ final class SidebarWorkspaceRow: SidebarButton {
     }
 
     override func changed(animated: Bool) {
-        let fill: NSColor? = selected ? (homeOn ? SidebarColors.tint : SidebarColors.press) : isPressed ? SidebarColors.press : isHovered ? SidebarColors.tint : nil
+        let active = selected && (!Quiet.on || !homeOn)
+        let fill: NSColor? = active ? (homeOn ? SidebarColors.tint : SidebarColors.press) : isPressed ? SidebarColors.press : isHovered ? SidebarColors.tint : nil
         layer?.backgroundColor = fill?.cgColor
         layer?.cornerRadius = SidebarColors.corner(M.rowHeight)
-        nameField.textColor = readOnly ? SidebarColors.faint : selected || isHovered ? SidebarColors.text : SidebarColors.soft
-        archiveBox?.isHidden = !selected && !isHovered
+        nameField.textColor = readOnly ? SidebarColors.faint : active || isHovered ? SidebarColors.text : SidebarColors.soft
+        archiveBox?.isHidden = !isHovered && (Quiet.on || !selected)
         for button in actions {
             button.alphaValue = isHovered ? 1 : 0
         }
@@ -532,12 +537,13 @@ final class SidebarWorkspaceRow: SidebarButton {
     override func layout() {
         super.layout()
         let middle = M.rowHeight / 2
-        icon.frame = NSRect(x: M.rowPaddingX, y: middle - M.iconBox / 2, width: M.iconBox, height: M.iconBox)
+        icon.frame = NSRect(x: M.workspaceInset, y: middle - M.iconBox / 2, width: M.iconBox, height: M.iconBox)
         let left = icon.frame.maxX + M.rowInnerGap
         // Card A3001: Chief's mark ends the row; the rest sits left of it.
         var end = bounds.width - M.rowPaddingX
         if let disclosure {
             let size = Quiet.button
+            disclosure.alphaValue = !Quiet.on || isHovered || disclosure.isAccessibilityExpanded() ? 1 : 0.55
             disclosure.frame = NSRect(x: bounds.width - size, y: middle - size / 2, width: size, height: size)
             end = disclosure.frame.minX
         }

@@ -42,7 +42,7 @@ struct DashboardView: View {
             .frame(width: proxy.size.width, height: proxy.size.height, alignment: .top)
         }
         .background(Color(model.look.tokens.work))
-        .environment(\.colorScheme, .dark)
+        .environment(\.colorScheme, model.look.tokens.isLight ? .light : .dark)
         .onChange(of: model.showingProjects, initial: true) { _, projects in
             if projects { model.announcements.unmount() } else { model.announcements.mount(model) }
         }

@@ -746,10 +746,14 @@ final class SidebarView: FlippedView {
         return menu
     }
 
-    private func showNewWorkspaceMenu() {
+    func showNewWorkspaceMenu(at screenPoint: NSPoint? = nil) {
         let menu = newWorkspaceMenu()
         shownMenu = menu
-        menu.popUp(positioning: nil, at: NSPoint(x: M.rowPaddingX, y: newRow.bounds.height + 2), in: newRow)
+        if let screenPoint {
+            menu.popUp(positioning: nil, at: screenPoint, in: nil)
+        } else {
+            menu.popUp(positioning: nil, at: NSPoint(x: M.rowPaddingX, y: newRow.bounds.height + 2), in: newRow)
+        }
         shownMenu = nil
     }
 
@@ -826,7 +830,7 @@ final class SidebarView: FlippedView {
                 for item in pins {
                     let groupID = owner.members[item.row.id]?.groupID
                     let name = owner.groups.first { $0.groupID == groupID }?.name ?? "No group"
-                    addRow(item, group: byOwner ? name : nil, showsFace: true)
+                    addRow(item, group: byOwner ? name : nil)
                 }
             }
         }
@@ -842,7 +846,7 @@ final class SidebarView: FlippedView {
                 guard open else { return }
                 let stages = Dictionary(grouping: items) { SidebarGroup.of($0.progress?.stage) }
                 for stage in SidebarGroup.allCases {
-                    for item in stages[stage] ?? [] { addRow(item, group: group?.name ?? "No group", showsFace: true) }
+                    for item in stages[stage] ?? [] { addRow(item, group: group?.name ?? "No group") }
                 }
             }
             for group in owner.groups { addGroup(group) }
@@ -912,14 +916,13 @@ final class SidebarView: FlippedView {
         }
     }
 
-    /// `showsFace`: the row is not under the heading of its project, so it has the project's face.
-    private func addRow(_ item: SidebarRow, group: String? = nil, showsFace: Bool = false) {
+    private func addRow(_ item: SidebarRow, group: String? = nil) {
         let id = item.row.id
         let moving = moveStates[id]
         let view = SidebarWorkspaceRow(
             item: item, selected: id == selectedWorkspaceID, homeOn: isHomeOn || isChiefOn,
             mark: WorkspaceListView.mark(of: item.row, dot: agentDots[id], moving: moving == .moving), readOnly: moving != nil,
-            retrying: retrying.contains(id), level: levels[id], byOwner: byOwner, showsFace: showsFace)
+            retrying: retrying.contains(id), level: levels[id], byOwner: byOwner)
         view.onClick = { [weak self] in self?.pick(id) }
         if let group {
             view.dragSidebar = self
@@ -1035,7 +1038,7 @@ final class SidebarView: FlippedView {
         let footTop = footer.isHidden ? bounds.height : bounds.height - M.inset - M.footerHeight
         // The quiet design keeps the end of the foot for the window's Settings button.
         footer.frame = NSRect(x: M.inset, y: footTop, width: max(0, inner - (Quiet.on ? Quiet.button + 4 : 0)), height: M.footerHeight)
-        var listEnd = footTop
+        var listEnd = footTop - (Quiet.on && !footer.isHidden ? M.inset : 0)
         for bar in [archiveUndo, groupUndo] where !bar.isHidden {
             listEnd -= bar.height
             bar.frame = NSRect(x: M.inset, y: listEnd, width: inner, height: bar.height)
