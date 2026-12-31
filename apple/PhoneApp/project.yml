@@ -203,3 +203,14 @@ schemes:
       targets:
         - BastionPhoneUITests
         - BastionPhoneSimTests
+  # Match the Release app's static linkage for the launch regression.
+  # The hosted Keychain tests make Xcode link BastionKit as a framework.
+  BastionPhoneLaunch:
+    build:
+      targets:
+        BastionPhone: all
+        BastionPhoneUITests: [test]
+    test:
+      config: Release
+      targets:
+        - BastionPhoneUITests
