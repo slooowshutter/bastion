@@ -286,16 +286,31 @@ public final class ChatController {
     public func chats(ofWorkspace workspaceID: String, onHost hostID: String) -> [BNChat] {
         let key = hostID + "/" + workspaceID
         if let known = passChats?[key] { return known }
-        var chats = work(ofHost: hostID)?.chats(ofWorkspace: workspaceID) ?? []
-        if !made.isEmpty {
-            for chat in chats { made[ChatKey(hostID: hostID, chatID: chat.chatID)] = nil }
-            for (key, chat) in made where key.hostID == hostID && chat.workspaceID == workspaceID {
-                chats.append(chat)
-            }
-        }
-        let sorted = chats.sorted { ($0.createdMs, $0.chatID) < ($1.createdMs, $1.chatID) }
+        let listed = work(ofHost: hostID)?.chats(ofWorkspace: workspaceID) ?? []
+        let sorted = orderedChats(includingMade(listed, onHost: hostID, workspaceID: workspaceID))
         passChats?[key] = sorted
         return sorted
+    }
+
+    /// A rail or sidebar visits every workspace. Group this snapshot once instead of filtering it for every row.
+    func chatsByWorkspace(_ listed: [BNChat], onHost hostID: String) -> [String: [BNChat]] {
+        let chats = includingMade(listed, onHost: hostID, workspaceID: nil)
+        return Dictionary(grouping: chats, by: \.workspaceID).mapValues { orderedChats($0) }
+    }
+
+    /// A create reply can reach this Mac before the host lists the new chat.
+    private func includingMade(_ listed: [BNChat], onHost hostID: String, workspaceID: String?) -> [BNChat] {
+        guard !made.isEmpty else { return listed }
+        var chats = listed
+        for chat in listed { made[ChatKey(hostID: hostID, chatID: chat.chatID)] = nil }
+        for (key, chat) in made where key.hostID == hostID && (workspaceID == nil || chat.workspaceID == workspaceID) {
+            chats.append(chat)
+        }
+        return chats
+    }
+
+    private func orderedChats(_ chats: [BNChat]) -> [BNChat] {
+        chats.sorted { ($0.createdMs, $0.chatID) < ($1.createdMs, $1.chatID) }
     }
 
     /// Runs `body` as one pass over a stream event: the hosts' chats are read
@@ -618,8 +633,9 @@ public final class ChatController {
         for host in currentHosts() {
             // An archived workspace is not in the rail: its chats do not count.
             let rows = WorkspaceList.sections(WorkController.active(host.work)).flatMap(\.projects).flatMap(\.rows)
+            let chats = chatsByWorkspace(host.work.chats, onHost: host.chip.id)
             for row in rows {
-                for chat in chats(ofWorkspace: row.id, onHost: host.chip.id) {
+                for chat in chats[row.id] ?? [] {
                     guard include(ShownChat(hostID: host.chip.id, workspaceID: row.id, chatID: chat.chatID)) else { continue }
                     // The tool of the oldest approval: known for the chats on the screen.
                     let tool = slots[chat.chatID] != nil ? (state(of: chat.chatID, onHost: host.chip.id)?.approvals.first?.request.toolName ?? "") : ""
@@ -720,8 +736,10 @@ public final class ChatController {
             return
         }
         let chats = chats(ofWorkspace: selection.workspace.workspaceID, onHost: selection.hostID)
-        // A workspace that is not ready has no agent yet: no "+".
-        if chats.isEmpty && selection.workspace.state != .ready {
+        let hasTabs = !chats.isEmpty || selection.workspace.state == .ready
+        // The dock draws its own tabs. It still needs the agent menu anchor and a refresh of its marks.
+        header.tabs.showsAgentMenu = hasTabs && !agents(onHost: selection.hostID).isEmpty
+        if !hasTabs || shell is DockAppHost || shell is DockChatHost {
             shell.setHeaderCenter(nil, width: 0)
         } else {
             // A nested chat sits right after its parent (CONTRACTS-4.md 11.6).
@@ -730,9 +748,6 @@ public final class ChatController {
             }
             if header.tabs.tabs != tabs { header.tabs.tabs = tabs }
             if header.tabs.selectedID != shown?.chatID { header.tabs.selectedID = shown?.chatID }
-            // Card A42: the arrow of the agent menu, for a host with a registry.
-            let showsAgentMenu = !agents(onHost: selection.hostID).isEmpty
-            if header.tabs.showsAgentMenu != showsAgentMenu { header.tabs.showsAgentMenu = showsAgentMenu }
             shell.setHeaderCenter(header, width: header.fittingSize.width)
             header.needsLayout = true
         }
