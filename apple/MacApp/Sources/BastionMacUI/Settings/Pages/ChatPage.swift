@@ -111,10 +111,9 @@ struct ChatSetting: Identifiable, Hashable, Sendable {
         description: "Steer: the agent reads your message at its next step. Queue: it waits until the agent is done.",
         keywords: "steer queue running working busy follow-up", control: .segmented,
         choices: [ThemeChoice(value: "steer", label: "Steer"), ThemeChoice(value: "queue", label: "Queue")], initial: "steer")
-    // The web's line reads "Thought for 12s."; the Mac's reads "Thought.", with no time: the words say what it shows.
     static let thinking = ChatSetting(
         id: "chat.thinking", group: "What a chat shows", label: "What the agent thought",
-        description: "The short line that starts with “Thought”.", keywords: "thinking reasoning", control: .toggle, initial: "true")
+        description: "Show reasoning summaries when the agent shares them.", keywords: "thinking reasoning", control: .toggle, initial: "true")
     static let toolsOpen = ChatSetting(
         id: "chat.toolsOpen", group: "What a chat shows", label: "Open tool groups",
         description: "Show each file read, search and command without a click.", control: .toggle, initial: "false")

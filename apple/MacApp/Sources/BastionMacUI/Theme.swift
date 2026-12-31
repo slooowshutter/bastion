@@ -304,14 +304,10 @@ public enum Theme {
 
         // MARK: Reasoning
 
-        /// The thought (555): "Thought." in `soft`, then its first line in
-        /// `mute`, the chat size less 0.5, `leading-[1.55]`.
+        /// The summary and its preview follow the chat size.
         public static let reasoningSize: CGFloat = 13
         public static let reasoningLineHeight: CGFloat = 20
-        /// Between the title and the first line: the labels' own insets
-        /// make the space.
-        public static let reasoningGap: CGFloat = 0
-        /// The open text, in `mute`: its line height. Ours.
+        public static let reasoningGap: CGFloat = 4
         public static let reasoningTextLineHeight: CGFloat = 20
 
         // MARK: An approval card
