@@ -1,4 +1,5 @@
 import BastionKit
+import os
 import SwiftUI
 
 #if canImport(UIKit)
@@ -7,59 +8,61 @@ import UIKit
 import AppKit
 #endif
 
-/// The look of the phone app as numbers. The sizes come from design 15,
-/// "Focus", on a phone (card A701, `design/reference/SHEET.md`); the colors
-/// are those of the Drawer design (1 Dec 2026), in light and dark. A view takes every
-/// color, size and font from here and writes no number of its own.
-enum PhoneTheme {
-    // MARK: Colors (the Drawer design, light and dark)
+/// Select the palette before creating the first view. Embedded Drawer clients retain their original colors.
+extension PhoneRoot {
+    public static func useStudioAppearance() {
+        PhoneTheme.studio.withLock { $0 = true }
+    }
+}
 
-    /// The two palettes of the Drawer design the owner chose on 1 Dec 2026
-    /// (`testing-ui/app/phone/variants/d1-claude.tsx`): Claude's warm paper
-    /// and terracotta, and the same in Claude's dark. Each color follows the
-    /// iPhone's Light or Dark setting, so a view names a role and never a mode.
-    /// The Mac keeps its Graphite theme.
+enum PhoneTheme {
+    fileprivate static let studio = OSAllocatedUnfairLock(initialState: false)
+
     enum Color {
+        private static func surfacePair(_ light: UInt32, _ dark: UInt32, paper: UInt32, studio: UInt32) -> SwiftUI.Color {
+            PhoneTheme.studio.withLock { $0 } ? pair(paper, studio) : pair(light, dark)
+        }
+
         /// The screen, behind everything.
-        static let bg = pair(0xFAF9F5, 0x262624)
+        static let bg = surfacePair(0xFAF9F5, 0x262624, paper: 0xFFFEFA, studio: 0x181615)
         /// The drawer, a step darker than the screen.
-        static let drawer = pair(0xF1EEE6, 0x1C1B19)
+        static let drawer = surfacePair(0xF1EEE6, 0x1C1B19, paper: 0xEEEFEA, studio: 0x201E1C)
         /// Cards, the composer, sheets.
-        static let surface = pair(0xFFFFFF, 0x30302E)
+        static let surface = surfacePair(0xFFFFFF, 0x30302E, paper: 0xFFFFFF, studio: 0x252220)
         /// Sunk fields and the grouped background of a sheet.
-        static let sunk = pair(0xF0EDE5, 0x1F1E1C)
+        static let sunk = surfacePair(0xF0EDE5, 0x1F1E1C, paper: 0xF6F7F3, studio: 0x1E1C1A)
         /// Pills, the row in front, the owner's bubble.
-        static let raised = pair(0xECE7DD, 0x141413)
+        static let raised = surfacePair(0xECE7DD, 0x141413, paper: 0xE7EFEB, studio: 0x302925)
         /// Under the finger, and the key that is on.
-        static let hover = pair(0xE9E7E1, 0x3A3936)
+        static let hover = surfacePair(0xE9E7E1, 0x3A3936, paper: 0xD7E3DB, studio: 0x35312E)
         /// The ink at 8 percent: every thin line.
         static let line = pair(0x1F1E1B, 0xF5F3EE, light: 0.08, dark: 0.08)
         /// The same at 14 percent.
         static let lineStrong = pair(0x1F1E1B, 0xF5F3EE, light: 0.14, dark: 0.14)
-        static let text = pair(0x1F1E1B, 0xF5F3EE)
+        static let text = surfacePair(0x1F1E1B, 0xF5F3EE, paper: 0x212B28, studio: 0xF0EEEC)
         /// What sits on `text` when `text` is a fill (the dark Allow button).
-        static let onText = pair(0xFFFFFF, 0x1F1E1C)
-        static let body = pair(0x3D3A35, 0xDEDAD2)
-        static let soft = pair(0x74706A, 0xA29E96)
-        static let mute = pair(0x8C877E, 0x86827A)
-        static let faint = pair(0xA9A49B, 0x6F6B64)
-        /// Terracotta: the one warm mark of the design.
-        static let accent = pair(0xC96442, 0xD97757)
-        /// Terracotta washed out: the fill behind an accent icon.
-        static let accentSoft = pair(0xF5E6DE, 0xD97757, light: 1, dark: 0.16)
+        static let onText = surfacePair(0xFFFFFF, 0x1F1E1C, paper: 0xFFFEFA, studio: 0x181615)
+        static let body = surfacePair(0x3D3A35, 0xDEDAD2, paper: 0x384A43, studio: 0xE1DCD8)
+        static let soft = surfacePair(0x74706A, 0xA29E96, paper: 0x56645D, studio: 0xC3BEBA)
+        static let mute = surfacePair(0x8C877E, 0x86827A, paper: 0x65706B, studio: 0xA39D98)
+        static let faint = surfacePair(0xA9A49B, 0x6F6B64, paper: 0x6F7973, studio: 0x9B9590)
+        /// The active control and link color.
+        static let accent = surfacePair(0xC96442, 0xD97757, paper: 0x28715C, studio: 0xE6B490)
+        /// The fill behind an accent icon.
+        static let accentSoft = accent.opacity(0.13)
         /// The sand of the Talk button, and its ink.
         static let sand = pair(0xE9DCC2, 0x4A4033)
         static let sandInk = pair(0x3B3226, 0xF2E6CF)
-        static let add = pair(0x2F8F55, 0x5FBF83)
-        static let del = pair(0xC2453A, 0xEC7B6D)
+        static let add = surfacePair(0x2F8F55, 0x5FBF83, paper: 0x1B7355, studio: 0x81D6A5)
+        static let del = surfacePair(0xC2453A, 0xEC7B6D, paper: 0xB24739, studio: 0xF49389)
         /// The states of an agent (working, needs you, unread).
-        static let amber = pair(0xD49A1A, 0xE3B040)
+        static let amber = surfacePair(0xD49A1A, 0xE3B040, paper: 0x915E11, studio: 0xE8BB75)
         static let orange = pair(0xD9622B, 0xE8834F)
-        static let blue = pair(0x3A78DC, 0x6FA3F5)
+        static let blue = surfacePair(0x3A78DC, 0x6FA3F5, paper: 0x2B6591, studio: 0x95BBEE)
         /// A merged pull request.
         static let merged = pair(0x8250DF, 0xA57FF0)
         /// The placeholder of the composer.
-        static let placeholder = pair(0xA9A49B, 0x77736B)
+        static let placeholder = surfacePair(0xA9A49B, 0x77736B, paper: 0x65706B, studio: 0xA39D98)
         /// Inline code in the text of the agent.
         static let codeWash = pair(0xEEEAE1, 0xF5F3EE, light: 1, dark: 0.08)
         /// The line under a file link.

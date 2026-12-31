@@ -4,6 +4,7 @@ import os
 
 #if os(iOS)
 import UIKit
+import Network
 #endif
 
 // Card A721. The life of the app on iOS (CONTRACTS-7.md section 10) and the
@@ -163,12 +164,31 @@ public final class AppLife {
         self.talk = talk
     }
 
-    /// Follows `model.life.phases` until the stream ends, by the rows above.
-    /// `PhoneRoot` runs it in the `task` of its view.
+    private var foreground = false
+
+    // A VPN can finish connecting after the first foreground connection stopped.
+    func networkChanged() {
+        guard foreground, model.hosts.contains(where: { $0.row == .noTailnet }), model.hasTailnet() else { return }
+        for host in model.hosts where host.state == .disconnected && host.row == .noTailnet {
+            model.start(recordID: host.id)
+        }
+    }
+
+    /// Follows the scene phases until the stream ends.
     public func run() async {
+        #if os(iOS)
+        let monitor = NWPathMonitor()
+        monitor.pathUpdateHandler = { [weak self] _ in
+            Task { @MainActor in self?.networkChanged() }
+        }
+        monitor.start(queue: .main)
+        defer { monitor.cancel() }
+        #endif
+        defer { foreground = false }
         var started = false
         var trip: BackgroundTrip?
         for await phase in model.life.phases {
+            foreground = phase == .active
             switch phase {
             case .inactive:
                 break

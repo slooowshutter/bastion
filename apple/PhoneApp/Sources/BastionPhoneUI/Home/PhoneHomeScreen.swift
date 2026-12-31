@@ -12,7 +12,7 @@ extension PhoneTheme {
         static let titleSize: CGFloat = 28
         static let summarySize: CGFloat = 15.5
         static let sectionSize: CGFloat = 18
-        static let sectionTop: CGFloat = 28
+        static let sectionTop: CGFloat = 22
         static let cardRadius: CGFloat = 18
         static let continueCount = 6
         static let continueWidth: CGFloat = 214
@@ -239,8 +239,6 @@ struct PhoneHomeScreen: View {
                                     .foregroundStyle(C.soft)
                                     .padding(.top, 6)
                             }
-                            PhoneCommandCard()
-                            talk
                             waitingChats(clear: overview.clear && failures.isEmpty)
                             additionalFailures(details)
                             if let controls, !failures.isEmpty {
@@ -250,15 +248,9 @@ struct PhoneHomeScreen: View {
                                     inspect(agent, workingOnly: false)
                                 }
                             }
-                            if let source = actions.usageSource {
-                                PhoneHomeUsage(
-                                    machines: values.machines, shown: available,
-                                    source: source, settings: {
-                                        guard available else { return }
-                                        actions.openSettings()
-                                    }, spending: spending)
-                                .padding(.top, H.sectionTop)
-                            }
+                            let listed = Set(values.shipping.map(\.id))
+                            let working = values.working.filter { !listed.contains($0.id) }
+                            if !working.isEmpty { section("Agents at work", rows: working, details: details) }
                             PhoneHomeWorkspaces(
                                 cards: cards, details: details, now: now, shown: shown, replies: continueReplies,
                                 clocks: clocks, open: actions.openAgent,
@@ -269,6 +261,17 @@ struct PhoneHomeScreen: View {
                                         return
                                     }
                                 }, interacted: actions.interacted, inspect: { inspect($0, workingOnly: false) })
+                            PhoneCommandCard()
+                            talk
+                            if let source = actions.usageSource {
+                                PhoneHomeUsage(
+                                    machines: values.machines, shown: available,
+                                    source: source, settings: {
+                                        guard available else { return }
+                                        actions.openSettings()
+                                    }, spending: spending)
+                                .padding(.top, H.sectionTop)
+                            }
                         }
                     }
                     if available, let machineHealth {
@@ -276,9 +279,6 @@ struct PhoneHomeScreen: View {
                     }
                     PhoneHomePipelineCard(pipeline: PhoneHomePipeline(values))
                     if !values.shipping.isEmpty { section("Ready to ship", rows: values.shipping, shipping: true) }
-                    let listed = Set(values.shipping.map(\.id))
-                    let working = values.working.filter { !listed.contains($0.id) }
-                    if !working.isEmpty { section("Working now", rows: working, details: details) }
                     if !values.machines.isEmpty { machines(details) }
                     let hosts = actions.usageSource.flatMap {
                         PhoneToolActivity.hosts(values, shown: available, source: $0)
@@ -312,7 +312,7 @@ struct PhoneHomeScreen: View {
                         }
                     }
                 }
-                .padding(.horizontal, PhoneTheme.Metric.side + 4)
+                .padding(.horizontal, PhoneTheme.Metric.side)
                 .padding(.bottom, H.sectionTop)
             }
             .scrollIndicators(.hidden)
@@ -333,6 +333,7 @@ struct PhoneHomeScreen: View {
         .background(C.bg.ignoresSafeArea())
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier("screen.home")
+        .tint(C.accent)
         .onChange(of: shown) { if !shown { library = nil } }
         .onChange(of: phase) { if phase != .active && library == .artifacts { library = nil } }
         .onChange(of: tests != nil) { if tests == nil { leaveTests() } }
@@ -408,14 +409,20 @@ struct PhoneHomeScreen: View {
         HStack {
             if let menu {
                 Button { menu() } label: {
-                    Image(systemName: "line.3.horizontal")
-                        .phoneFont(PhoneTheme.ChatsSheet.icon)
-                        .foregroundStyle(C.text)
-                        .frame(width: PhoneTheme.Metric.tap, height: PhoneTheme.Metric.tap)
-                        .contentShape(Rectangle())
+                    ViewThatFits(in: .horizontal) {
+                        Label("Workspaces", systemImage: "sidebar.left")
+                            .font(.subheadline.weight(.medium))
+                            .padding(.leading, H.gap)
+                            .fixedSize()
+                        Image(systemName: "sidebar.left")
+                            .phoneFont(PhoneTheme.ChatsSheet.icon)
+                    }
+                    .foregroundStyle(C.text)
+                    .frame(minWidth: PhoneTheme.Metric.tap, minHeight: PhoneTheme.Metric.tap)
+                    .contentShape(Rectangle())
                 }
                 .buttonStyle(PhonePlainStyle())
-                .accessibilityLabel("Show the drawer")
+                .accessibilityLabel("Show workspaces")
                 .accessibilityIdentifier("home.menu")
             }
             Spacer()
@@ -458,7 +465,7 @@ struct PhoneHomeScreen: View {
     }
 
     @ViewBuilder private var dashboard: some View {
-        let title = Text("Dashboard")
+        let title = Text("Today")
             .phoneFont(H.titleSize, .bold)
             .foregroundStyle(C.text)
             .accessibilityAddTraits(.isHeader)
@@ -498,6 +505,7 @@ struct PhoneHomeScreen: View {
         } label: {
             Label(page.rawValue, systemImage: symbol)
                 .font(.subheadline.weight(.medium))
+                .foregroundStyle(C.soft)
                 .frame(minHeight: PhoneTheme.Metric.tap)
         }
         .disabled(!available)
