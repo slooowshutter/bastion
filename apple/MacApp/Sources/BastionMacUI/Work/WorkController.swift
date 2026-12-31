@@ -481,7 +481,7 @@ public final class WorkController: ObservableObject {
             // Part 22, card A2205 (CONTRACTS-22.md 5.1): a workspace picked in the old list leaves Home first, as
             // one picked in the Sidebar does (which leaves it itself). Both send their actions here: one path.
             view.list.onAction = { [weak self, weak view] action in
-                if case .select = action { view?.leaveHome() }
+                if case .select = action, view?.sidebar.isChiefOn != true || self?.chiefWorkspace == nil { view?.leaveHome() }
                 self?.send(action)
             }
             view.sidebar.workspaceTarget = { [weak self, weak view] id in
