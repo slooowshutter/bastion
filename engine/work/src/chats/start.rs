@@ -84,7 +84,7 @@ impl ToolStart {
     pub(super) fn servers_off(&self, configured: &[String]) -> Vec<String> {
         configured
             .iter()
-            .filter(|name| self.mode != pb::ApprovalMode::Auto || *name == HUB || self.bastion_off().any(|off| off == *name))
+            .filter(|name| !self.mode.is_automatic() || *name == HUB || self.bastion_off().any(|off| off == *name))
             .cloned()
             .collect()
     }

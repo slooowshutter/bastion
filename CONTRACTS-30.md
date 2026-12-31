@@ -546,6 +546,8 @@ Chief's tools are offered to no other chat. A call of one from another chat is r
 
 A Codex thread also runs in Codex's read-only sandbox, since Codex has no switch for `apply_patch` alone.
 
+On each new or resumed Chief process in Codex Auto, keep `approvalPolicy` at `never` (CONTRACTS-12.md 9.6). Set `mcp_servers.bastion.tools.archive_workspace.approval_mode="approve"` for that process only. This lets the call reach Bastion's archive question (5.2). Without it, Codex can reject the call before the owner sees the preview. A failed call is never retried automatically. Ask retains Codex's own prompt, and other tools and ordinary chats in Auto keep their existing policies.
+
 A thread reads no settings, hooks, MCP servers or instructions from its folder: for Claude `--setting-sources user --strict-mcp-config` (the hub is its only MCP server; the owner's servers reach it through the hub), and the same for Codex and OpenCode where their flags allow it. Anything an agent writes into `<root>/chief` changes nothing that Chief reads.
 
 The command line device touches no thread and nothing of Chief's workspace: `send_prompt`, `answer_approval`, `interrupt_chat`, `stop_chat`, `cancel_prompt`, `retry_chat`, `update_chat` and `create_chat` naming a thread or Chief's workspace are refused with "Use the app." `open_chief` is app only.
@@ -598,7 +600,7 @@ All on the hub (`mcp__bastion__<name>`), served by `HubToolKind::Chief(ChiefTool
 
 **The text an agent gets** from Chief starts with one line, then an empty line, then the text: `From Chief, the owner's main agent, for the owner:`. A prompt with author `bastion` starts with `From Bastion, not from the owner:`. A prompt with author `cli` starts with `From the bastion command line, not from the app:`. The line is part of the prompt's text; the apps hide it and draw the author's mark (section 10).
 
-**The four tools that ask** (`open_pull_request`, `push_branch`, `merge_pull_request`, `archive_workspace`) ask in Chief's thread with the engine question of the hub (`hub_approval::ask`): the whole of what will happen in its words, for example "Merge PR #42 of Bastion / beijing into main". They offer Allow once and Deny only, never "always", in every approval mode, whatever the tool states say. They do not look at the level: the owner's yes is the rule.
+**The four tools that ask** (`open_pull_request`, `push_branch`, `merge_pull_request`, `archive_workspace`) show the full preview in Chief's thread via `hub_approval::ask_once` in Auto and Ask. They offer Allow once and Deny only, regardless of tool state and workspace level. Only the owner's explicit Approve all mode for Chief's agent on this machine (CONTRACTS-12.md 9.6.1) authorizes these operations without a card. Each call still builds and rechecks the same preview. A change of mode never answers an existing card.
 
 **What the yes is for, exactly.** The words name the commit (its short SHA and subject) and, for a merge, the base branch. After the yes the engine checks that nothing moved: the branch still points at that commit (a push pushes that commit, `<sha>:refs/heads/<branch>`, never the branch as it is then), the PR is still open with the same head and base, the archive's files are as previewed. Anything moved: the action is not done, and Chief is told what moved. A title or a body from an agent is quoted in the words, never written as part of the sentence.
 

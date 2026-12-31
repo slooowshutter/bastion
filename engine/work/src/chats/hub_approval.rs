@@ -10,7 +10,7 @@
 //! line to the agent.
 //!
 //! In the approval mode `AUTO` of the chat (CONTRACTS-12.md 9.6, card
-//! E1203; `Engine::runs_unasked`), an outside tool of a chat of Claude,
+//! E1203; `Engine::hub_approval_mode`), an outside tool of a chat of Claude,
 //! Codex or OpenCode asks nothing: it runs as in `ALWAYS`, and the hub
 //! (`hub_call_steps`) does not come here. `run_agent` still asks, and
 //! `device_run` keeps the device's card.
@@ -22,8 +22,8 @@
 //! (the decoder already ended it at a turn end or a process end).
 //!
 //! Part 30 (CONTRACTS-30.md 5.2), card E3003: a tool of Chief that cannot be
-//! undone asks with `ask_once`, from its own call, in every approval mode
-//! and whatever the tool states say. Its question has a title and words of
+//! undone uses `ask_once`, regardless of tool state. Only an explicit
+//! Approve all grant can skip the card. Its question has a title and words of
 //! its own, and the options `ALLOW_ONCE` and `DENY` only: `ALLOW_ALWAYS` is
 //! not offered, an answer with it is refused, and no row `always` is written.
 
@@ -177,8 +177,7 @@ pub(crate) async fn ask(engine: &Engine, chat_id: &str, tool: &HubTool, argument
 /// Part 30 (CONTRACTS-30.md 5.2): the question of the tool `hub_name` of
 /// Chief, one that cannot be undone, in the thread `chat_id`. As `ask`, with
 /// its own `title` and with `words`, the whole of what will happen, as its
-/// description. It offers `ALLOW_ONCE` and `DENY` only. The caller asks at
-/// every call: nothing here reads the approval mode or a tool state.
+/// description. It offers `ALLOW_ONCE` and `DENY` only.
 pub(crate) async fn ask_once(
     engine: &Engine,
     chat_id: &str,
@@ -227,11 +226,8 @@ async fn ask_question(engine: &Engine, chat_id: &str, question: Question<'_>, ar
         false => notes::hub_approval(&request_id, &tool_name, title, description, arguments, server),
     };
     match write_question(engine, chat_id, &request_id, waiter, &note).await {
-        Ok(true) => {}
-        Ok(false) => {
-            tracing::info!(chat = chat_id, tool = %hub_name, "an engine question came with no open turn: the call ends");
-            return Asked::Ended;
-        }
+        Ok(None) => {}
+        Ok(Some(outcome)) => return outcome,
         Err(error) => {
             tracing::error!(%error, chat = chat_id, tool = %hub_name, "an engine question could not be asked");
             return not_asked();
@@ -287,21 +283,28 @@ async fn answered_or_closed(engine: &Engine, chat_id: &str, request_id: &str, an
     }
 }
 
-/// Under the lock of the chat: with a turn open and not stopped by the
-/// owner, the waiter goes in, then the note `hub_approval`, its events, and
-/// the chat published. False, with nothing written, when no such turn is
-/// open. The check and the note are under one lock, so a turn end cannot
-/// come between them.
-async fn write_question(engine: &Engine, chat_id: &str, request_id: &str, waiter: Waiter, note: &[u8]) -> Result<bool, EngineError> {
+/// Decide before publishing a card, under the same lock as turn end.
+/// None means the question was posted and needs an answer.
+async fn write_question(
+    engine: &Engine,
+    chat_id: &str,
+    request_id: &str,
+    waiter: Waiter,
+    note: &[u8],
+) -> Result<Option<Asked>, EngineError> {
     let chat = engine.chat(chat_id)?;
     let mut st = chat.state.lock().await;
     if !st.turn.as_ref().is_some_and(|turn| !turn.interrupted) {
-        return Ok(false);
+        return Ok(Some(Asked::Ended));
+    }
+    if engine.approve_all_active(&st) {
+        tracing::info!(chat = chat_id, tool = %waiter.hub_name, "tool authorized by Approve all");
+        return Ok(Some(Asked::Run));
     }
     engine.inner.questions.lock().insert(request_id.to_string(), waiter);
     engine.record(&chat, &mut st, Source::Engine, note)?;
     engine.publish_chat(&mut st);
-    Ok(true)
+    Ok(None)
 }
 
 /// The note `approval` of a question that the time limit or an end took,

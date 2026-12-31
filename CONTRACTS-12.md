@@ -277,6 +277,33 @@ CREATE TABLE agent_approval_mode (
 - The mode is part of the digest of the process (CONTRACTS-4.md 10.3 rule 2) for every kind: a change restarts each live process at its next prompt (an `IDLE` one at once), so a process started in `AUTO` never keeps running after the owner chose `ASK`. A test proves it for each kind.
 - `SessionStarted.permission_mode` already shows the mode that the agent reports.
 
+#### 9.6.1 Approve all
+
+The Mac offers **Approve all** alongside Auto and Ask when the selected machine advertises
+`AgentApprovalMode.supports_approve_all` for that entry. Only Claude Code, Codex and OpenCode
+entries support it. Confirm the machine, agent and consequences before sending
+`set_approval_mode` with `APPROVAL_MODE_APPROVE_ALL` (3). The switch affects all chats of
+that entry on that host, including Chief. Auto remains the default. Older hosts retain the
+two original choices. Older clients may display the new value as Auto and can still select Ask.
+
+The new mode inherits Auto's server choices and disabled tools. Claude uses
+`bypassPermissions`. Codex lets the enabled Bastion tools reach the host while keeping
+its sandbox. Eligible tool permission requests with an Allow once option are answered
+automatically. Chief can archive workspaces, push branches, open and merge pull requests
+without a confirmation card. Nesting takes the least permissive mode along the caller chain.
+Device permissions, trust in project configuration, owner questions, plan decisions, caller
+checks, workspace levels and action validation keep their existing rules.
+
+The choice takes effect on the next prompt. Pending cards remain pending. A stopped turn,
+a stale process or a failed mode lookup cannot grant a new automatic approval. A running
+agent may retain its launch flags until the turn ends. Changing back to Auto or Ask clears
+the grant. Store the grant in the existing engine table, keyed by agent, atomically with
+removal of the legacy row. Older engines fall back to Auto, and any subsequent legacy mode
+write takes precedence. Removing an entry or changing what it runs revokes the grant.
+
+Verify the wire round trip, app-only writes, real store restart, nested modes, revocation,
+protected actions and the Mac confirmation and cancellation paths. Check both Apple clients.
+
 ### 9.7 The Mac app: what each agent loads (A1202)
 
 On the Settings window's Agents page (cards A948, A948b), the "MCP servers" section becomes "What each agent loads", for the host chosen at the top:
@@ -291,7 +318,17 @@ On the Settings window's Agents page (cards A948, A948b), the "MCP servers" sect
 
 ### 9.8 The Mac app: the approval mode (A1203)
 
-On the Settings window's Approvals page (card A952): a section "Agents ask before they act", for the host chosen: one row per agent entry with a two-way control "Auto" / "Ask", from `list_approval_modes`, sent with `set_approval_mode`. Under it, one line: "Auto: the agent runs commands, edits and tools without asking. Ask: Bastion shows a card before each one." Rows keyed by host and agent; a reply for another host is dropped. Tests with the prefix `a1203_`.
+In Settings → Approvals, the section “Agents ask before they act” lists the selected
+host's agents via `list_approval_modes`. Each supported row offers Auto and Ask. Add
+Approve all only when advertised (9.6.1), with a summary of all three choices below
+the rows. On an older host keep the original two descriptions and explain how to
+get the new option. Plain ACP agents keep their own settings.
+
+Name the agent and machine in the warning. Explain that the grant persists across
+all workspaces on the machine, including Chief's four protected actions. Cancel is
+the default. Confirming sends `set_approval_mode` only if the same agent, machine
+and connection are still selected. A reply for another host is dropped. Test with
+the prefix `a1203_`.
 
 ## 10. Wave 3: the logs, in the Files page of section 75
 
