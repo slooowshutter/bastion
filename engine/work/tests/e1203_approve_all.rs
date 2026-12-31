@@ -241,3 +241,54 @@ async fn e1203_run_agent_needs_no_card_in_a_live_approved_turn() {
     assert_eq!(w.stored(|s| s.parent_chat_ids()).values().filter(|id| **id == parent).count(), 1);
     w.stop().await;
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn e1203_regrant_cannot_authorize_the_old_turn_or_resolve_a_card_twice() {
+    let w = P4World::new().await;
+    assert!(matches!(
+        w.run(set("claude", ApprovalMode::ApproveAll)).await,
+        Ok(Outcome::ApprovalModes(_))
+    ));
+    let (_, parent) = w.held_chat("alpha").await;
+    assert!(matches!(
+        w.run(set("claude", ApprovalMode::Auto)).await,
+        Ok(Outcome::ApprovalModes(_))
+    ));
+    let caller = mcp();
+    for i in 1..=2 {
+        let call = tools_call(json!(i), "run_agent", json!({"agent":"claude","task":"say hi"}));
+        let deny = async {
+            w.wait_state(&parent, pb::SessionState::RequiresAction).await;
+            let asked = approvals(&w.events(&parent).await);
+            assert_eq!(asked.len(), i);
+            if i == 1 {
+                assert!(matches!(
+                    w.run(set("claude", ApprovalMode::ApproveAll)).await,
+                    Ok(Outcome::ApprovalModes(_))
+                ));
+            }
+            let request_id = &asked[i - 1].request_id;
+            let decision = Body::AnswerApproval(pb::AnswerApproval {
+                chat_id: parent.clone(),
+                request_id: request_id.clone(),
+                decision: pb::ApprovalOption::Deny as i32,
+                ..Default::default()
+            });
+            assert!(matches!(w.run(decision.clone()).await, Ok(Outcome::Done(_))));
+            assert!(matches!(w.run(decision).await, Ok(Outcome::Done(_))));
+            let events = w.events(&parent).await;
+            let resolved: Vec<_> = events
+                .iter()
+                .filter_map(|event| match &event.body {
+                    Some(Event::ApprovalResolved(r)) if &r.request_id == request_id => Some((r.outcome(), r.by())),
+                    _ => None,
+                })
+                .collect();
+            assert_eq!(resolved, [(pb::ApprovalOutcome::Deny, pb::ApprovalBy::User)]);
+        };
+        let (response, ()) = tokio::join!(w.hub(&caller, &parent, &call), deny);
+        assert!(response.as_ref().is_some_and(|reply| result_text(reply).1));
+    }
+    assert!(w.stored(|s| s.parent_chat_ids()).is_empty());
+    w.stop().await;
+}

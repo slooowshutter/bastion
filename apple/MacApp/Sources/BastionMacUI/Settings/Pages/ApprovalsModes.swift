@@ -86,6 +86,8 @@ final class ApprovalModesFeed: ObservableObject {
     private var modes: [String: BNApprovalMode]?
     private var answered: [String] = []
     private var supportsApproveAll: Set<String> = []
+    private weak var listedConnection: Connection?
+    private var listedGeneration: Int?
     var confirm: @MainActor (NSAlert) -> Bool = { $0.runModal() == .alertSecondButtonReturn }
     /// The mode each row sends now, and why the host refused a row's last change.
     private var sending: [String: BNApprovalMode] = [:]
@@ -155,7 +157,8 @@ final class ApprovalModesFeed: ObservableObject {
     func setMode(_ mode: BNApprovalMode, agentID: String, hostID: String) {
         guard hostID == facts.hostID, sending[agentID] == nil,
             let row = facts.rows.first(where: { $0.agentID == agentID }), row.mode != mode,
-            isReady(hostID), let connection = app?.work.connection(hostID)
+            isReady(hostID), let connection = app?.work.connection(hostID),
+            connection === listedConnection, let socket = listedGeneration
         else { return }
         if mode == .approveAll {
             let generation = showing
@@ -164,6 +167,7 @@ final class ApprovalModesFeed: ObservableObject {
                 let agent = readFor.first(where: { $0.agentID == agentID }),
                 confirm(ApprovalModeChoice.warning(agent: row.name, host: machine)),
                 showing == generation, hostID == facts.hostID, machine == facts.hostName, isReady(hostID),
+                listedGeneration == socket, connection === listedConnection,
                 registry(of: hostID).first(where: { $0.agentID == agentID }) == agent,
                 facts.rows.first(where: { $0.agentID == agentID }) == row,
                 app?.work.connection(hostID) === connection
@@ -180,7 +184,7 @@ final class ApprovalModesFeed: ObservableObject {
         set.agent = agentID
         set.mode = mode
         Task { @MainActor [weak self] in
-            let answer = await Self.run(.setApprovalMode(set), on: connection)
+            let answer = await Self.run(.setApprovalMode(set), on: connection, generation: socket)
             self?.took(answer, of: agentID, number: number, showing: showing, hostName: name)
         }
     }
@@ -203,6 +207,10 @@ final class ApprovalModesFeed: ObservableObject {
             machines = app.machineFacts
         }
         let ready = Self.ready(chosen, in: machines)
+        if !ready {
+            listedGeneration = nil
+            supportsApproveAll = []
+        }
         if ready, !wasReady {
             // Connected (again): the host is read now.
             read()
@@ -270,6 +278,8 @@ final class ApprovalModesFeed: ObservableObject {
         modes = nil
         answered = []
         supportsApproveAll = []
+        listedConnection = nil
+        listedGeneration = nil
         sending = [:]
         refusals = [:]
         readError = nil
@@ -283,10 +293,19 @@ final class ApprovalModesFeed: ObservableObject {
         guard let hostID = chosen, isReady(hostID), let connection = app?.work.connection(hostID) else { return }
         sent += 1
         lastRead = sent
-        readFor = registry(of: hostID)
+        let agents = registry(of: hostID)
+        if agents != readFor || connection !== listedConnection {
+            supportsApproveAll = []
+        }
+        readFor = agents
         let (number, showing, name) = (sent, showing, hostName(hostID))
         Task { @MainActor [weak self] in
-            let answer = await Self.run(.listApprovalModes(BNListApprovalModes()), on: connection)
+            let socket = await connection.chatActionGeneration
+            let answer = await Self.run(.listApprovalModes(BNListApprovalModes()), on: connection, generation: socket)
+            if let self, showing == self.showing, number == self.lastRead, case .success = answer {
+                self.listedConnection = connection
+                self.listedGeneration = socket
+            }
             self?.read(answer, number: number, showing: showing, hostName: name)
         }
     }
@@ -367,9 +386,12 @@ final class ApprovalModesFeed: ObservableObject {
     }
 
     /// One command on a connection: the list of modes of its answer, or why there is none.
-    private static func run(_ command: BNCommand.OneOf_Body, on connection: Connection) async -> Result<[BNAgentApprovalMode], ApprovalModesFailure> {
+    private static func run(
+        _ command: BNCommand.OneOf_Body, on connection: Connection, generation: Int?
+    ) async -> Result<[BNAgentApprovalMode], ApprovalModesFailure> {
         do {
-            switch try await connection.run(command).result {
+            guard let generation else { throw ConnectionError.stopped }
+            switch try await connection.runApprovalModes(command, generation: generation).result {
             case .approvalModes(let answer)?: return .success(answer.modes)
             case .error(let error)?: return .failure(ApprovalModesFailure(code: error.code, message: error.message))
             default: return .failure(ApprovalModesFailure(code: .internal, message: "an answer of another kind"))

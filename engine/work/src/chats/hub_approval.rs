@@ -297,7 +297,9 @@ async fn write_question(
     if !st.turn.as_ref().is_some_and(|turn| !turn.interrupted) {
         return Ok(Some(Asked::Ended));
     }
-    if engine.approve_all_active(&st) {
+    // Chief has already checked the caller. Other tools check both the
+    // caller and the mode at dispatch before entering this question path.
+    if waiter.once && engine.approve_all_active(&chat, &st) {
         tracing::info!(chat = chat_id, tool = %waiter.hub_name, "tool authorized by Approve all");
         return Ok(Some(Asked::Run));
     }

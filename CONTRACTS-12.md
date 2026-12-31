@@ -300,6 +300,10 @@ agent may retain its launch flags until the turn ends. Changing back to Auto or 
 the grant. Store the grant in the existing engine table, keyed by agent, atomically with
 removal of the legacy row. Older engines fall back to Auto, and any subsequent legacy mode
 write takes precedence. Removing an entry or changing what it runs revokes the grant.
+Bind the grant to the entry's creation and launch configuration. A grant that cannot
+be verified, including a creation-time-only grant from a preview build, falls back
+to Auto. Re-enabling Approve all cannot revive an earlier privileged process.
+The host verifies the caller before applying a chat's grant to a hub request.
 
 Verify the wire round trip, app-only writes, real store restart, nested modes, revocation,
 protected actions and the Mac confirmation and cancellation paths. Check both Apple clients.
@@ -327,7 +331,8 @@ get the new option. Plain ACP agents keep their own settings.
 Name the agent and machine in the warning. Explain that the grant persists across
 all workspaces on the machine, including Chief's four protected actions. Cancel is
 the default. Confirming sends `set_approval_mode` only if the same agent, machine
-and connection are still selected. A reply for another host is dropped. Test with
+and connection are still selected. Never replay a mode change on reconnect. Read the
+host's current modes again instead. A reply for another host is dropped. Test with
 the prefix `a1203_`.
 
 ## 10. Wave 3: the logs, in the Files page of section 75

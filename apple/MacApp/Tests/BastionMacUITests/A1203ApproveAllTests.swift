@@ -106,3 +106,25 @@ func a1203_approve_all_needs_a_capable_host_and_explicit_confirmation() async th
         #expect(alerts.count == 2)
     }
 }
+
+@MainActor @Test
+func a1203_grant_from_a_retired_connection_is_not_delivered() async throws {
+    let delivered = Shared(false)
+    try await withFixApp(answer: { request in
+        if case .setApprovalMode = request.body { delivered.value = true }
+        return nil
+    }) { app, _ in
+        let connection = try #require(app.work.connection("rec-box"))
+        let current = await connection.chatActionGeneration
+        let generation = try #require(current)
+        var change = BNSetApprovalMode()
+        change.agent = "codex"
+        change.mode = .approveAll
+        do {
+            _ = try await connection.runApprovalModes(.setApprovalMode(change), generation: generation - 1)
+            Issue.record("The connection accepted an earlier selection")
+        } catch ConnectionError.stopped {
+            #expect(!delivered.value)
+        }
+    }
+}

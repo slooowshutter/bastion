@@ -9,37 +9,63 @@ use std::collections::HashMap;
 
 use bastion_protocol::pb;
 use rusqlite::{OptionalExtension, params};
+use sha2::{Digest, Sha256};
 
 use crate::{Result, Store, StoreError};
 
 // Older engines only understand the original table. An explicit choice
 // made after a rollback must take precedence over a previous grant.
-const MODES: &str = "SELECT agent, mode FROM agent_approval_mode
+const MODES: &str = "SELECT agent, mode, NULL AS grant_id FROM agent_approval_mode
     UNION ALL
-    SELECT agent_id, 'approve_all' FROM agent JOIN engine ON key = 'approve_all:' || agent_id
-    WHERE value = CAST(agent.created_ms AS TEXT)
-    AND NOT EXISTS (SELECT 1 FROM agent_approval_mode WHERE agent = agent_id)";
+    SELECT agent_id, 'approve_all', value FROM agent JOIN engine ON key = 'approve_all:' || agent_id
+    WHERE NOT EXISTS (SELECT 1 FROM agent_approval_mode WHERE agent = agent_id)";
 
 impl Store {
     /// The mode of an agent entry: its row, else `AUTO`.
     pub fn approval_mode(&self, agent: &str) -> Result<pb::ApprovalMode> {
-        let text: Option<String> = self
+        let row: Option<(String, Option<String>)> = self
             .conn
-            .query_row(&format!("SELECT mode FROM ({MODES}) WHERE agent = ?1"), [agent], |row| row.get(0))
+            .query_row(&format!("SELECT mode, grant_id FROM ({MODES}) WHERE agent = ?1"), [agent], |row| {
+                Ok((row.get(0)?, row.get(1)?))
+            })
             .optional()?;
-        text.map_or(Ok(pb::ApprovalMode::Auto), |text| mode_of(&text))
+        row.map_or(Ok(pb::ApprovalMode::Auto), |(mode, id)| self.checked_mode(agent, &mode, id))
     }
 
     /// Every row: the mode of each agent entry that has one.
     pub fn approval_modes(&self) -> Result<HashMap<String, pb::ApprovalMode>> {
         let mut statement = self.conn.prepare(MODES)?;
-        let rows = statement.query_map([], |row| Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?)))?;
+        let rows = statement.query_map([], |row| Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?, row.get(2)?)))?;
         let mut modes = HashMap::new();
         for row in rows {
-            let (agent, text) = row?;
-            modes.insert(agent, mode_of(&text)?);
+            let (agent, text, id) = row?;
+            let mode = self.checked_mode(&agent, &text, id)?;
+            modes.insert(agent, mode);
         }
         Ok(modes)
+    }
+
+    // Older engines edit custom entries in place. Bind consent to what will
+    // run, without storing another copy of the arguments or environment.
+    fn grant_identity(&self, agent: &str) -> Result<String> {
+        let launch: String = self
+            .conn
+            .query_row(
+                "SELECT json_array(agent_id, created_ms, kind, flavor, command, env, provider, models)
+             FROM agent WHERE agent_id = ?1",
+                [agent],
+                |row| row.get(0),
+            )
+            .optional()?
+            .ok_or_else(|| StoreError::NotFound(format!("no agent entry {agent}")))?;
+        Ok(Sha256::digest(launch.as_bytes()).iter().map(|byte| format!("{byte:02x}")).collect())
+    }
+
+    fn checked_mode(&self, agent: &str, mode: &str, id: Option<String>) -> Result<pb::ApprovalMode> {
+        if mode == "approve_all" && id != Some(self.grant_identity(agent)?) {
+            return Ok(pb::ApprovalMode::Auto);
+        }
+        mode_of(mode)
     }
 
     pub(crate) fn revoke_approve_all(&self, agent: &str) -> Result<()> {
@@ -54,15 +80,12 @@ impl Store {
         let tx = self.conn.unchecked_transaction()?;
         match mode {
             pb::ApprovalMode::ApproveAll => {
+                let identity = self.grant_identity(agent)?;
                 tx.execute("DELETE FROM agent_approval_mode WHERE agent = ?1", [agent])?;
-                let written = tx.execute(
-                    "INSERT OR REPLACE INTO engine (key, value)
-                     SELECT 'approve_all:' || agent_id, CAST(created_ms AS TEXT) FROM agent WHERE agent_id = ?1",
-                    [agent],
+                tx.execute(
+                    "INSERT OR REPLACE INTO engine (key, value) VALUES ('approve_all:' || ?1, ?2)",
+                    params![agent, identity],
                 )?;
-                if written == 0 {
-                    return Err(StoreError::NotFound(format!("no agent entry {agent}")));
-                }
             }
             pb::ApprovalMode::Auto | pb::ApprovalMode::Ask => {
                 self.revoke_approve_all(agent)?;

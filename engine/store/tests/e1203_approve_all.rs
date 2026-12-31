@@ -65,3 +65,31 @@ fn e1203_a_legacy_host_can_revoke_approve_all() -> Result<(), Box<dyn std::error
     assert_eq!(reopened.approval_modes()?["codex"], ApprovalMode::Ask);
     Ok(())
 }
+
+#[test]
+fn e1203_legacy_edit_in_place_cannot_transfer_consent() -> Result<(), Box<dyn std::error::Error>> {
+    let dir = tempfile::tempdir()?;
+    let path = dir.path().join("store.sqlite");
+    let store = Store::open(&path, 1000)?;
+    let agent = Agent {
+        agent_id: "custom".into(),
+        name: "Custom".into(),
+        command: vec!["codex".into()],
+        kind: AgentKind::Codex as i32,
+        ..Default::default()
+    };
+    store.upsert_agent(&agent, 1001)?;
+    store.set_approval_mode("custom", ApprovalMode::ApproveAll, 1002)?;
+    drop(store);
+    // A previous engine knows nothing about the grant. It retains created_ms.
+    let old = rusqlite::Connection::open(&path)?;
+    assert_eq!(
+        old.execute("UPDATE agent SET command = ? WHERE agent_id = 'custom'", [r#"["replacement"]"#])?,
+        1
+    );
+    drop(old);
+    let reopened = Store::open(&path, 1003)?;
+    assert_eq!(reopened.approval_mode("custom")?, ApprovalMode::Auto);
+    assert_eq!(reopened.approval_modes()?["custom"], ApprovalMode::Auto);
+    Ok(())
+}

@@ -25,8 +25,16 @@ impl Engine {
         // Part 30 (CONTRACTS-30.md 4.3): an entry that a thread of Chief
         // runs on keeps a family, so its built-in tools stay off.
         self.refuse_thread_entry(&agent)?;
-        let stored = self.store(|s| s.upsert_agent(&agent, now_ms()))?;
+        let (stored, revoked) = self.store(|s| {
+            let approved = s.approval_mode(&agent.agent_id)? == pb::ApprovalMode::ApproveAll;
+            let stored = s.upsert_agent(&agent, now_ms())?;
+            let revoked = approved && s.approval_mode(&agent.agent_id)? != pb::ApprovalMode::ApproveAll;
+            Ok((stored, revoked))
+        })?;
         self.tool_agents_changed().await;
+        if revoked {
+            self.restart_for_tools("", "").await;
+        }
         self.registry().publish(|snapshot| {
             crate::engine::upsert(&mut snapshot.agents, &stored, |old| old.agent_id == stored.agent_id);
             Some(pb::host_event::Event::AgentUpserted(stored.clone()))

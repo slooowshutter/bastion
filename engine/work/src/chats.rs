@@ -231,9 +231,15 @@ fn approval_note(request_id: &str, outcome: pb::ApprovalOutcome, choice: &str) -
 }
 
 fn approval_note_by(request_id: &str, outcome: pb::ApprovalOutcome, choice: &str, by: pb::ApprovalBy) -> Vec<u8> {
-    let mut note: Value = serde_json::from_slice(&notes::approval(request_id, outcome, by)).unwrap_or_else(|_| json!({}));
-    note["choice"] = json!(choice);
-    note.to_string().into_bytes()
+    json!({
+        "bastion": "approval",
+        "request_id": request_id,
+        "outcome": notes::outcome_name(outcome),
+        "by": notes::by_name(by),
+        "choice": choice,
+    })
+    .to_string()
+    .into_bytes()
 }
 
 /// What the agent is told when the owner denies a tool and says nothing.
@@ -2564,7 +2570,7 @@ impl Engine {
         if recorded.approval
             && let Some(at) = recorded.at
             && st.run.as_ref().is_some_and(|run| run.generation == generation)
-            && self.approve_all_active(&st)
+            && self.approve_all_active(chat, &st)
             && let Err(error) = self.approve_new_permission(chat, &mut st, at).await
         {
             tracing::error!(%error, chat = %chat.chat_id, "could not answer the new permission request");
@@ -4257,8 +4263,10 @@ impl Engine {
 
     /// A settings change cannot authorize an old turn. Recheck the live
     /// process and the current policy under the chat lock at each request.
-    fn approve_all_active(&self, st: &State) -> bool {
+    fn approve_all_active(&self, chat: &Chat, st: &State) -> bool {
         st.process.is_some()
+            && chat.stops.load(Ordering::SeqCst) == st.stops_seen
+            && st.next_account.is_none()
             && st.turn.as_ref().is_some_and(|turn| !turn.interrupted)
             && st
                 .run
@@ -4289,6 +4297,8 @@ impl Engine {
         }
         let tools = self.tool_start(&st.row).await?;
         if tools.mode != pb::ApprovalMode::ApproveAll
+            || chat.stops.load(Ordering::SeqCst) != st.stops_seen
+            || self.chats_stopping()
             || request.tool_name.is_empty()
             || tools.disallowed.contains(&request.tool_name)
             || st.run.as_ref().is_none_or(|run| run.digest != tools.digest())
