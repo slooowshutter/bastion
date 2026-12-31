@@ -182,6 +182,20 @@ public final class WorkController: ObservableObject {
     var chiefAsked: @MainActor () -> Void = {}
     /// The host that the owner picked in the panel.
     private var pickedHostID: String?
+    var hostDefaults: UserDefaults?
+    private static let lastHostKey = "bastion.sidebar.lastHost"
+
+    /// Choose from the whole host file, independent of which machine answers first.
+    func restoreHost(from records: [HostRecord]) {
+        guard pickedHostID == nil else { return }
+        if let saved = hostDefaults?.string(forKey: Self.lastHostKey), records.contains(where: { $0.id == saved }) {
+            pickedHostID = saved
+        } else {
+            let remote = records.filter { !$0.isLocal }
+            if remote.count == 1 { pickedHostID = remote.first?.id }
+        }
+    }
+
     /// The host of the last workspace picked: after a move the workspace is
     /// on two hosts, `MOVED` on one of them (card A806).
     private var selectedHostID: String?
@@ -467,7 +481,7 @@ public final class WorkController: ObservableObject {
             // Part 22, card A2205 (CONTRACTS-22.md 5.1): a workspace picked in the old list leaves Home first, as
             // one picked in the Sidebar does (which leaves it itself). Both send their actions here: one path.
             view.list.onAction = { [weak self, weak view] action in
-                if case .select = action { view?.leaveHome() }
+                if case .select = action, view?.sidebar.isChiefOn != true || self?.chiefWorkspace == nil { view?.leaveHome() }
                 self?.send(action)
             }
             view.sidebar.workspaceTarget = { [weak self, weak view] id in
@@ -691,6 +705,9 @@ public final class WorkController: ObservableObject {
             home.retired = true
         }
         pickedHostID = hostID
+        if hosts().contains(where: { $0.chip.id == hostID }) {
+            hostDefaults?.set(hostID, forKey: Self.lastHostKey)
+        }
         // Card A3001: Chief's place is of one host; the list of another one leaves it.
         if chiefWorkspace?.hostID != hostID { replaceChief() }
         changed()

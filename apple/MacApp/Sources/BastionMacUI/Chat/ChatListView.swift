@@ -860,7 +860,8 @@ public final class ChatListView: NSView {
             for (i, row) in newRows.enumerated() where oldIndex[row.id] == nil { inserted.insert(i) }
 
             // A pending request can replace a group, then return its ID with a different height.
-            for i in removed where oldDecisions[oldRows[i].id] != nil || oldArtifacts[oldRows[i].id] != nil
+            // Rows in a fold can change while they are off screen, including their output height.
+            for i in removed where Quiet.on || oldDecisions[oldRows[i].id] != nil || oldArtifacts[oldRows[i].id] != nil
                 || oldDataChips[oldRows[i].id] != nil {
                 heightCache.removeValue(forKey: cacheKey(oldRows[i].id))
             }
@@ -1357,6 +1358,15 @@ public final class ChatListView: NSView {
     /// a turn's end with no times reduced to its status. `rows` itself when
     /// nothing is hidden.
     private func shown(_ rows: [ChatRow]) -> [ChatRow] {
+        let rows = Quiet.on ? ChatActivity.rows(
+            rows.filter {
+                if case .reasoning(let thought) = $0 {
+                    return look.showsThinking && (thought.isStreaming || thought.redacted || !thought.preview.isEmpty)
+                }
+                return true
+            }, expanded: currentExpanded, opensTools: look.opensTools,
+            decisions: pendingDecisions, artifacts: pendingArtifacts
+        ) : rows
         guard !look.showsThinking || !look.showsTimes else { return rows }
         var shown: [ChatRow] = []
         shown.reserveCapacity(rows.count)
@@ -1960,7 +1970,13 @@ public final class ChatListView: NSView {
         let look = Theme.ChiefChat.self
         switch author {
         case .owner:
-            bubble.layer?.backgroundColor = Theme.Color.raised.cgColor
+            if Quiet.on, Theme.style.isLight {
+                bubble.layer?.backgroundColor = Theme.mix(Theme.Color.blue, Theme.Color.bg, 0.11).cgColor
+            } else if Quiet.on {
+                bubble.layer?.backgroundColor = Theme.mix(Theme.Color.blue, Theme.Color.raised, 0.06).cgColor
+            } else {
+                bubble.layer?.backgroundColor = Theme.Color.raised.cgColor
+            }
         case .chief:
             let accent = ChiefChatColors.accent
             bubble.layer?.backgroundColor = Theme.mix(accent, Theme.Color.bg, look.chiefFill).cgColor
@@ -2804,7 +2820,7 @@ private struct RowLook: Equatable {
 
 extension ChatRow {
     /// The same row with another gap above it.
-    fileprivate func withGap(_ gap: ChatGap) -> ChatRow {
+    func withGap(_ gap: ChatGap) -> ChatRow {
         switch self {
         case .user(var row): row.gapAbove = gap; return .user(row)
         case .text(var row): row.gapAbove = gap; return .text(row)
@@ -2966,7 +2982,14 @@ final class ChatTextView: NSTextView {
             NSBezierPath(roundedRect: box, xRadius: Theme.Chat.codeRadius, yRadius: Theme.Chat.codeRadius).fill()
         }
         for mark in fileGlyphs() where rect.intersects(mark.rect) {
-            PaletteGlyph.file(mark.file.path).draw(in: mark.rect, size: mark.rect.width, color: Theme.Color.soft, stroke: Theme.Bar.fileStroke)
+            if Quiet.on, isStepName, ToolLine.isImagePath(mark.file.path),
+               let image = NSImage(systemSymbolName: "photo.fill", accessibilityDescription: nil)?
+                .withSymbolConfiguration(.init(hierarchicalColor: Theme.Color.add)) {
+                image.draw(in: mark.rect, from: .zero, operation: .sourceOver, fraction: 1, respectFlipped: true, hints: nil)
+            } else {
+                let color = Quiet.on && isStepName ? Theme.Color.blue : Theme.Color.soft
+                PaletteGlyph.file(mark.file.path).draw(in: mark.rect, size: mark.rect.width, color: color, stroke: Theme.Bar.fileStroke)
+            }
         }
     }
 

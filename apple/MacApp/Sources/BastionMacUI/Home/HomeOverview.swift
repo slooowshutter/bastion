@@ -525,7 +525,7 @@ struct HomeOverviewList<Content: View>: View {
 
     var body: some View {
         if Quiet.on {
-            // No ring and no hairline: rows on the page, a little air between them.
+            // The row owns its hairline so the hover fill covers the whole target.
             VStack(alignment: .leading, spacing: 1) { content }
                 .frame(maxWidth: .infinity, alignment: .leading)
                 .padding(.top, -M.listTop / 2)
@@ -542,7 +542,7 @@ extension View {
     /// A hairline over a row of a list, except the first.
     func homeOverviewDivider(_ tokens: StyleTokens, first: Bool) -> some View {
         overlay(alignment: .top) {
-            if !first, !Quiet.on { Rectangle().fill(tokens.lineShade).frame(height: 1) }
+            if !first || Quiet.on { Rectangle().fill(tokens.lineShade).frame(height: 1) }
         }
     }
 }

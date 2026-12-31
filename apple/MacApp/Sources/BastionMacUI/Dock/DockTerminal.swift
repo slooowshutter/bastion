@@ -21,6 +21,7 @@ extension SwiftTermSurface {
     /// the secondary text color for its caret, independent of the theme.
     fileprivate func useDockColors(_ tokens: StyleTokens) {
         let cursor = AppearanceSettings.current.layout == .notion ? tokens.soft : tokens.accent
+        useLightPalette(tokens.isLight)
         setColors(background: tokens.frame.color(), text: tokens.text.color(), cursor: cursor.color())
     }
 }

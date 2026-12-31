@@ -25,7 +25,7 @@ struct HomeWorkspaces: View {
         let shown = Array(workspaces.prefix(M.workspaceRows))
         VStack(alignment: .leading, spacing: 0) {
             HomeOverviewHead(
-                title: "Workspaces", count: workspaces.count,
+                title: Quiet.on ? "Recent workspaces" : "Workspaces", count: workspaces.count,
                 button: workspaces.isEmpty ? nil : ("All \(workspaces.count)", HomeOverviewID.allWorkspaces, { model.showWorkspaces() })
             ) { EmptyView() }
             if shown.isEmpty {
@@ -75,29 +75,26 @@ private struct HomeWorkspaceRow: View {
         .accessibilityIdentifier(HomeOverviewID.workspace(workspace.id))
     }
 
-    /// The quiet design: one line. The state's dot, the name, its stage and next step, what runs, how long ago.
     private func quiet(_ stage: String, _ next: String) -> some View {
-        HStack(alignment: .center, spacing: SidebarMetrics.rowInnerGap) {
-            HomeProjectIcon(projectID: nil, state: workspace.mark)
+        HStack(spacing: 14) {
+            HomeProjectIcon(projectID: workspace.projectID.isEmpty ? nil : workspace.projectID, state: workspace.mark)
                 .frame(width: SidebarMetrics.iconBox, height: SidebarMetrics.iconBox)
-            Text(workspace.name).foregroundStyle(Color(tokens.text)).lineLimit(1).truncationMode(.tail).layoutPriority(1)
-            Text([stage, next].filter { !$0.isEmpty }.joined(separator: ", "))
-                .foregroundStyle(Color(tokens.soft)).lineLimit(1).truncationMode(.tail)
-                .padding(.leading, M.sideGap)
+            VStack(alignment: .leading, spacing: 4) {
+                Text(workspace.name).font(tokens.ui(15, .medium)).foregroundStyle(Color(tokens.text))
+                Text([stage, next].filter { !$0.isEmpty }.joined(separator: " · "))
+                    .foregroundStyle(Color(tokens.soft))
+            }
+            .lineLimit(1)
             Spacer(minLength: M.rowGap)
             if !workspace.ports.isEmpty {
-                HStack(spacing: M.sideGap) {
-                    Circle().fill(NotionTone.green.quietDot).frame(width: Quiet.dot, height: Quiet.dot)
-                    Text(HomeOverviewData.runs(workspace.ports.count)).foregroundStyle(Color(tokens.soft))
-                }
-                .fixedSize()
+                Text(HomeOverviewData.runs(workspace.ports.count)).foregroundStyle(Color(tokens.soft)).fixedSize()
             }
             Text(HomeOverviewData.ago(workspace.touchedMs, nowMs: model.nowMs, timeZone: model.timeZone))
-                .foregroundStyle(Color(tokens.faint)).monospacedDigit().fixedSize()
+                .foregroundStyle(Color(tokens.soft)).monospacedDigit().fixedSize()
         }
-        .font(tokens.ui(Quiet.text))
+        .font(tokens.ui(13.5))
         .padding(.horizontal, QuietHomeMetrics.inset)
-        .frame(maxWidth: .infinity, minHeight: Quiet.row + 4, alignment: .leading)
+        .frame(maxWidth: .infinity, minHeight: 62, alignment: .leading)
         .background(RoundedRectangle(cornerRadius: Quiet.radius).fill(hovering ? tokens.tintShade : .clear))
         .contentShape(Rectangle())
     }
@@ -176,7 +173,7 @@ struct HomeProjectIcon: NSViewRepresentable {
 
     private func show(in box: Box) {
         box.subviews.forEach { $0.removeFromSuperview() }
-        let icon = ProjectIconView(projectID: projectID, state: state, dotOnly: Quiet.on)
+        let icon = ProjectIconView(projectID: projectID, state: state, dotOnly: Quiet.on && projectID == nil)
         icon.frame = box.bounds
         icon.autoresizingMask = [.width, .height]
         box.addSubview(icon)

@@ -70,6 +70,7 @@ enum PairingTexts {
     static let firstTitle = "Add this phone to your Mac"
     static let pairAgainTitle = "Pair again with <record name>"
     static let nameField = "Name of this phone"
+    static let connectionHelp = "Turn on Tailscale on both devices. To connect without scanning, choose Add a phone on your Mac and enter the address and code below."
     static let scan = "Scan the code on your Mac"
     static let typeHeading = "Or type what your Mac shows"
     static let addressField = "Address"

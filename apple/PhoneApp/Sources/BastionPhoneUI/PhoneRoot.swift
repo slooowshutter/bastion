@@ -745,7 +745,7 @@ struct PhoneLiveRoot: View {
             notifier.begin()
             notifier.push?.begin()
             PhoneRoot.began(model: model, flow: flow)
-            opening.begin(home: opensOnHome == true, saved: lastChat, hosts: model.hosts)
+            opening.begin(home: opensOnHome != false, saved: lastChat, hosts: model.hosts)
             loaded = true
             // A talk or a dictation keeps the app and its connections alive (CONTRACTS-28.md 4.3).
             await AppLife(model: model, talk: PhoneMicUses([talk, dictation])).run()
@@ -798,7 +798,7 @@ struct PhoneLiveRoot: View {
     private var openingDecision: PhoneOpening.Decision? {
         guard opening.pending, !notifier.morning.checkingTap, !notifier.morning.openHome else { return nil }
         let onHome = onDashboard && needsPath.isEmpty && chiefPath.isEmpty && ideaPath.isEmpty
-            && !flow.isOpen && opensOnHome != true && scenePhase != .background
+            && !flow.isOpen && opensOnHome == false && scenePhase != .background
         let sheet = showing != nil || ideaFlow.sheet != nil || ideaFlow.viewing != nil || searchStart != nil
         return opening.decision(model.hosts, onHome: onHome, sheet: sheet,
                                 drafting: !homeStart.draft.isEmpty, notification: notifier.opening != nil)
@@ -2475,6 +2475,8 @@ extension PhoneRoot {
             // Without the mark a record would go into a backup and come back
             // on another phone with no key: so nothing is read or written.
             try folder.prepare()
+            // Protected or damaged records need the storage retry screen, never a new pairing.
+            _ = try folder.records.load()
             let model = PhoneModel(
                 records: folder.records, pairing: folder.pairing, keys: KeychainDeviceKeys(service: PhoneFolder.keychainService), life: life,
                 names: names, colorFor: PhoneTheme.nextFreeColor, build: appBuild)
@@ -3172,7 +3174,8 @@ extension PhoneRoot {
             let xFetch = XStore.download
             buildDefaults = .standard
             #endif
-            let (ideas, talk) = ideasParts(model: model, folder: folder, buildDefaults: buildDefaults, xFetch: xFetch)
+            let (ideas, talk) = ideasParts(model: model, folder: folder, shared: start == .live ? SharedFolder.standard() : nil,
+                                          buildDefaults: buildDefaults, xFetch: xFetch)
             // Card A2803: one mic for the app, beside the talk.
             let dictation = Self.dictation(of: talk)
             return .ready(

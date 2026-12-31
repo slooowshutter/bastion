@@ -780,11 +780,13 @@ extension PhoneModel {
     public func start() {
         guard !started else { return }
         started = true
-        var list: [HostRecord] = []
+        let list: [HostRecord]
         do {
             list = try records.load()
         } catch {
-            modelLog.error("the host records cannot be read: \(String(describing: error), privacy: .public)")
+            modelLog.error("the host records cannot be read: \(String(describing: error), privacy: .private)")
+            started = false
+            return
         }
         hosts = list.map(PhoneHost.init(paired:))
         recordsChanged?(list)

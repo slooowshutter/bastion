@@ -91,7 +91,12 @@ public final class WorkspaceListView: NSView {
     }
 
     public var selectedWorkspaceID: String? {
-        didSet { rebuild() }
+        didSet {
+            guard selectedWorkspaceID != oldValue else { return }
+            for case let row as ListRow in content.subviews {
+                row.selected = row.workspaceID == selectedWorkspaceID
+            }
+        }
     }
 
     var pinnedProjects: [String: String] = [:] {
@@ -661,7 +666,17 @@ private final class ListRow: HoverButton {
     /// The menu while it is open: a menu keeps its targets weakly.
     private var shownMenu: NSMenu?
 
-    private let selected: Bool
+    let workspaceID: String
+    private let fixedNameColor: NSColor?
+    var selected: Bool {
+        didSet {
+            guard selected != oldValue else { return }
+            nameField.font = Theme.Font.ui(Theme.List.nameSize, selected ? .medium : .regular)
+            if fixedNameColor == nil { nameField.textColor = selected ? Theme.Color.text : Theme.Color.soft }
+            setAccessibilitySelected(selected)
+            hoverChanged()
+        }
+    }
     private let markView: MarkView?
     private let nameField: FadingLabel
     private let detailField: FadingLabel?
@@ -684,14 +699,16 @@ private final class ListRow: HoverButton {
         row: WorkspaceRow, selected: Bool, mark: AgentDot, machine: HostChip?, readOnly: Bool = false, progress: BNWorkspaceProgress? = nil,
         now: Date = Date(), retrying: Bool = false
     ) {
+        workspaceID = row.id
         self.selected = selected
         let stage = StageChip.of(progress, now: now)
         stageChip = stage.map { StageChipView(chip: $0, id: StageID.chip(row.id)) }
         // The web's `speaks`: an agent that waits, failed or wrote unseen.
         let speaks = mark == .needsYou || mark == .error || mark == .unread
+        fixedNameColor = readOnly ? Theme.List.faint : (speaks ? Theme.Color.text : nil)
         nameField = FadingLabel.make(
             row.name, font: Theme.Font.ui(Theme.List.nameSize, selected ? .medium : .regular),
-            color: readOnly ? Theme.List.faint : (selected || speaks ? Theme.Color.text : Theme.Color.soft))
+            color: fixedNameColor ?? (selected ? Theme.Color.text : Theme.Color.soft))
         nameField.identifier = NSUserInterfaceItemIdentifier(WorkID.rowName(row.id))
         detailField = row.detail.isEmpty ? nil : FadingLabel.make(row.detail, font: Theme.Font.ui(Theme.List.detailSize), color: Theme.List.mute)
         detailField?.identifier = NSUserInterfaceItemIdentifier(WorkID.rowDetail(row.id))
@@ -728,6 +745,7 @@ private final class ListRow: HoverButton {
         }
         super.init()
         identifier = NSUserInterfaceItemIdentifier(WorkID.row(row.id))
+        setAccessibilitySelected(selected)
         // Card A1711: the tooltip says what is next under the name.
         let named = machine.map { "\(row.name), on \($0.name)" } ?? row.name
         let next = stage == nil ? "" : progress?.next ?? ""
