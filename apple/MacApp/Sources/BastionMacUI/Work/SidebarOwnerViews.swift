@@ -88,10 +88,10 @@ final class SidebarOwnerHeading: SidebarButton {
     }
 
     func showGrouping(byOwner: Bool, busy: Bool) {
-        let detail = busy ? "Saving…" : byOwner ? "My groups" : "Status"
+        let detail = busy ? "Saving…" : byOwner ? "My groups" : Quiet.on ? "Projects" : "Status"
         guard countField.stringValue != detail else { return }
         countField.stringValue = detail
-        toolTip = "Group workspaces by status or my groups"
+        toolTip = Quiet.on ? "Group workspaces by project or my groups" : "Group workspaces by status or my groups"
         setAccessibilityLabel("Group workspaces, \(detail)")
         needsLayout = true
     }
@@ -107,7 +107,7 @@ final class SidebarOwnerHeading: SidebarButton {
     override func changed(animated: Bool) {
         layer?.backgroundColor = isEnabled && (isHovered || isPressed) ? SidebarColors.tint.cgColor : nil
         layer?.cornerRadius = SidebarColors.corner(M.headingHeight)
-        label.textColor = picker ? SidebarColors.faint : SidebarColors.mute
+        label.textColor = picker ? SidebarColors.faint : (Quiet.on ? SidebarColors.text : SidebarColors.mute)
         countField.textColor = picker ? SidebarColors.soft : SidebarColors.faint
         more.contentTintColor = SidebarColors.mute
         more.isHidden = !picker && (!isHovered || groupID.isEmpty)

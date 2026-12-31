@@ -21,15 +21,22 @@ enum ProjectIconRender {
     }
 
     /// The face at `side` points: the image fitted inside a rounded square (the corner of `ProjectFace.cornerRatio`),
-    /// or the letter tile, flat. Drawn again at each size and scale it is shown at.
+    /// on a tile when it could not be seen without one, or the letter tile, flat. Drawn again at each size and scale it
+    /// is shown at.
     @MainActor static func image(of face: ProjectFace, side: CGFloat) -> NSImage {
         let corner = side * ProjectFace.cornerRatio
         switch face {
         case .image(let data):
             let picture = NSImage(data: data)
+            let tile = picture.flatMap(tile(under:))
             return NSImage(size: NSSize(width: side, height: side), flipped: false) { rect in
                 NSBezierPath(roundedRect: rect, xRadius: corner, yRadius: corner).addClip()
-                picture?.draw(in: fit(picture?.size ?? rect.size, in: rect), from: .zero, operation: .sourceOver, fraction: 1)
+                if let tile {
+                    tile.setFill()
+                    rect.fill()
+                }
+                let box = tile == nil ? rect : rect.insetBy(dx: side / 8, dy: side / 8)
+                picture?.draw(in: fit(picture?.size ?? rect.size, in: box), from: .zero, operation: .sourceOver, fraction: 1)
                 return true
             }
         case .letter(let letter, let hex):
@@ -46,6 +53,34 @@ enum ProjectIconRender {
                 return true
             }
         }
+    }
+
+    /// The tile under a picture that cannot be seen on the window: a dark mark with no background of its own in a dark
+    /// theme gets white, a light one in a light theme black. nil for every other picture.
+    @MainActor private static func tile(under picture: NSImage) -> NSColor? {
+        let side = 16
+        guard let window = SidebarColors.frame.usingColorSpace(.sRGB), let space = CGColorSpace(name: CGColorSpace.sRGB),
+              let context = CGContext(data: nil, width: side, height: side, bitsPerComponent: 8, bytesPerRow: side * 4, space: space,
+                                      bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue),
+              let data = context.data else { return nil }
+        NSGraphicsContext.saveGraphicsState()
+        NSGraphicsContext.current = NSGraphicsContext(cgContext: context, flipped: false)
+        picture.draw(in: fit(picture.size, in: CGRect(x: 0, y: 0, width: side, height: side)), from: .zero, operation: .sourceOver, fraction: 1)
+        NSGraphicsContext.restoreGraphicsState()
+        func light(_ red: CGFloat, _ green: CGFloat, _ blue: CGFloat) -> CGFloat { 0.2126 * red + 0.7152 * green + 0.0722 * blue }
+        let bytes = data.bindMemory(to: UInt8.self, capacity: side * side * 4)
+        var cover: CGFloat = 0, mark: CGFloat = 0
+        for pixel in 0..<(side * side) {
+            let at = pixel * 4
+            mark += light(CGFloat(bytes[at]), CGFloat(bytes[at + 1]), CGFloat(bytes[at + 2]))
+            cover += CGFloat(bytes[at + 3])
+        }
+        // A picture that fills its square has its own background, whatever its color.
+        guard cover > 0, cover < 0.9 * 255 * CGFloat(side * side) else { return nil }
+        mark /= cover
+        let behind = light(window.redComponent, window.greenComponent, window.blueComponent)
+        guard abs(mark - behind) < 0.25 else { return nil }
+        return mark < 0.5 ? .white : .black
     }
 
     // MARK: Reading

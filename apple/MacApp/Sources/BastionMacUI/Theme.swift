@@ -228,15 +228,20 @@ public enum Theme {
         public static let codeBlockHeadHeight: CGFloat = 28
         public static let codeBlockHeadSize: CGFloat = 11.5
 
-        // MARK: A table (ours)
+        // MARK: Open Rows
 
-        /// A cell: this much space at each side of its text, and half of it
-        /// above and under. Lines of 1 in `line` between rows and columns and
-        /// around the table. The head row is semibold in `text`.
-        public static let tableCellPadding: CGFloat = 12
         public static let tableTextSize: CGFloat = 13
-        public static let tableLineHeight: CGFloat = 21
-        public static let tableRadius: CGFloat = 10
+        public static let tableLineHeight: CGFloat = 20
+        public static let tableCellPadding: CGFloat = 15
+        public static let tableRadius: CGFloat = 0
+        static let tableHeaderSize: CGFloat = 11.5
+        static let tableHeaderLineHeight: CGFloat = 18
+        static let tableHeaderTop: CGFloat = 7
+        static let tableHeaderBottom: CGFloat = 12
+        static let tableColumnGap: CGFloat = 16
+        static let tableFirstColumnWidth: CGFloat = 158
+        static let tableWrapWidth: CGFloat = 96
+        static var tableDetail: NSColor { Theme.mix(Color.body, Color.soft, 0.6) }
 
         // MARK: The end of a turn, a notice, "Working"
 
@@ -264,6 +269,7 @@ public enum Theme {
         /// (414): text size and line height.
         public static let toolSize: CGFloat = 13
         public static let toolLineHeight: CGFloat = 28
+        static let activityHeight: CGFloat = 34
         public static let toolHeadHeight: CGFloat = 28
         public static let toolHeadRadius: CGFloat = 8
         /// Behind the head while the pointer is over it: the web's `tint`.
@@ -370,7 +376,7 @@ public enum Theme {
         /// The ring while the text has the keyboard: white at 16 percent (691).
         public static var composerFocusBorder: NSColor { palette.composerFocusBorder }
         /// The text, in `text`: `px-3.5 pt-3 text-[13.5px] leading-[21px]`.
-        public static let composerTextSize: CGFloat = 13.5
+        public static var composerTextSize: CGFloat { Quiet.on ? 14.5 : 13.5 }
         public static let composerLineHeight: CGFloat = 21
         public static let composerPaddingX: CGFloat = 14
         public static let composerPaddingTop: CGFloat = 12
@@ -1616,10 +1622,10 @@ extension Theme.Palette {
     /// sits on the work color. The colors of the diff and of the states
     /// (`add`, `del`, `amber`, `orange`) are the same in every theme.
     init(_ tokens: StyleTokens) {
-        let add = NSColor(srgbHex: 0x74d39a)
-        let del = NSColor(srgbHex: 0xf0766b)
-        let amber = NSColor(srgbHex: 0xf0b545)
-        let orange = NSColor(srgbHex: 0xf5894d)
+        let add = NSColor(srgbHex: tokens.isLight ? 0x1b7355 : 0x74d39a)
+        let del = NSColor(srgbHex: tokens.isLight ? 0xb24739 : 0xf0766b)
+        let amber = NSColor(srgbHex: tokens.isLight ? 0x915e11 : 0xf0b545)
+        let orange = NSColor(srgbHex: tokens.isLight ? 0xa14e22 : 0xf5894d)
         self.init(
             bg: tokens.work.color(),
             surface: tokens.frame.color(),
@@ -1645,7 +1651,7 @@ extension Theme.Palette {
             linkUnderline: tokens.text.color(0.25),
             toolHeadHover: tokens.text.color(tokens.tintAlpha),
             composerFocusBorder: tokens.text.color(0.16),
-            composerPlaceholder: tokens.faint.color(),
+            composerPlaceholder: Quiet.on ? tokens.soft.color() : tokens.faint.color(),
             // Card A912, the web's chat (v11-graphite-dock.tsx): the agent's
             // text inherits `text` (543); the composer's ring is white at 5
             // percent (670); the send button with nothing to send is white
@@ -1653,7 +1659,7 @@ extension Theme.Palette {
             // percent (473); the command of an approval on a dark glass,
             // the window at 50 percent (503). White is the theme's `text`.
             agentText: tokens.text.color(),
-            composerBorder: tokens.text.color(0.05),
+            composerBorder: tokens.text.color(Quiet.on ? 0.14 : 0.05),
             sendOff: tokens.text.color(0.07),
             toolBox: tokens.text.color(0.03),
             approvalBoxFill: tokens.window.color(0.5),
@@ -1661,7 +1667,8 @@ extension Theme.Palette {
             // and the amber of the states; its quiet words are a light warm
             // grey (515, 529): apricot at a quarter over `text` and `soft`.
             approvalWarm: Theme.mix(orange, amber, 0.5),
-            approvalWarmSoft: Theme.mix(Theme.mix(orange, amber, 0.5), RGB.mix(tokens.text, tokens.soft, 0.5).color(), 0.25),
+            // The quiet design's words beside a request are plain quiet words.
+            approvalWarmSoft: Quiet.on ? tokens.soft.color() : Theme.mix(Theme.mix(orange, amber, 0.5), RGB.mix(tokens.text, tokens.soft, 0.5).color(), 0.25),
             // Card A914. The web's `mute` (#908F89) and `faint` (#63625E)
             // are Graphite's `soft` at 83 and 52 percent over its `window`.
             listMute: RGB.mix(tokens.soft, tokens.window, 0.83).color(),

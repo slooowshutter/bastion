@@ -34,7 +34,7 @@ struct SettingsView: View {
         .background(Color(tokens.sheet))
         // The header goes under the clear title bar, with the window's buttons in it.
         .ignoresSafeArea()
-        .environment(\.colorScheme, .dark)
+        .environment(\.colorScheme, tokens.isLight ? .light : .dark)
         .sheet(isPresented: $model.confirmingRestore) {
             RestoreQuestion(model: model)
         }
@@ -293,7 +293,7 @@ struct RestoreQuestion: View {
         .padding(SettingsMetrics.confirmPadding)
         .frame(width: SettingsMetrics.confirmWidth)
         .background(Color(tokens.sheet))
-        .environment(\.colorScheme, .dark)
+        .environment(\.colorScheme, tokens.isLight ? .light : .dark)
     }
 
     /// A button of the question. The one that Return presses is in the blue of the window's switches.

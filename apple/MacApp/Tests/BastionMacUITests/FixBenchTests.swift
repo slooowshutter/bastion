@@ -107,6 +107,9 @@ func withFixApp(
     try HostRecordFile(url: root.appendingPathComponent("hosts.json")).save([record])
     try await app.addHost(record)
     try await a35Until("Box is connected") { app.chat.isReady("rec-box") }
+    // The snapshot comes after the connection is ready. A test that starts
+    // before it finds no machine yet, or sees its own changes replaced.
+    try await a35Until("the first snapshot of Box") { app.hosts["rec-box"]?.state.epoch != nil }
     do {
         try await test(app, dock)
     } catch {

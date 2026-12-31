@@ -32,9 +32,15 @@ pub fn temp() -> tempfile::TempDir {
 }
 
 /// Writes an executable shell script.
+///
+/// macOS scans a new program at its first run, for up to 15 seconds on a busy
+/// Mac. That run is here, where no step waits for it: with `--warm` the
+/// script does nothing.
 pub fn script(path: &Path, body: &str) {
-    std::fs::write(path, format!("#!/bin/sh\n{body}\n")).expect("write a script");
+    std::fs::write(path, format!("#!/bin/sh\n[ \"$1\" = --warm ] && exit\n{body}\n")).expect("write a script");
     std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o755)).expect("mode");
+    let ran = std::process::Command::new(path).arg("--warm").status();
+    assert!(ran.is_ok_and(|status| status.success()), "{} runs", path.display());
 }
 
 const SSH: &str = r#"dir='@DIR@'

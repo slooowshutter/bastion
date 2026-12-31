@@ -9,7 +9,8 @@ import BastionKit
 extension ChatController {
     /// True while `chat` shows the retry line (`RetryLine.shown`).
     func isRetrying(_ chat: BNChat, onHost hostID: String) -> Bool {
-        RetryLine.shown(record: chat, held: heldState(ofChat: chat.chatID, onHost: hostID)) != nil
+        let held = replays(ofChat: chat.chatID, onHost: hostID) ? nil : heldState(ofChat: chat.chatID, onHost: hostID)
+        return RetryLine.shown(record: chat, held: held) != nil
     }
 
     /// The workspaces of `hostID` with a chat that retries.

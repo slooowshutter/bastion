@@ -134,6 +134,12 @@ final class PairingFlow {
     /// has "Cancel", which closes the flow and shows the workspaces; with
     /// none it has no "Cancel": there is nothing to go back to.
     var hasRecords = false
+    var canReturnHome = false
+
+    func openManualSetup() {
+        guard !isOpen, progress == nil else { return }
+        isOpen = true
+    }
     /// True while "Pair" of the typed fields waits for the resolver (5.2
     /// step 3, at most `Limits.handshakeTimeout`): no request exists yet,
     /// and "Pair" shows that it works.
@@ -235,7 +241,7 @@ extension PairingFlow {
     /// True when the first screen (the fields) shows "Cancel": `hasRecords`
     /// (5.2, the lead's addition: the way back to the workspaces).
     var fieldsHaveCancel: Bool {
-        hasRecords
+        hasRecords || canReturnHome
     }
 
     /// The time left until `progress.endsAt` at `now`, for 5.2 step 6:
@@ -615,13 +621,13 @@ enum PairingAddress {
     /// `allowLoopback` (a build for the Simulator, `PairLink.loopbackAllowed`),
     /// as a canonical IP literal; else nil. The default of
     /// `PairingActions.resolve` in the app.
-    static func resolve(_ name: String, allowLoopback: Bool = PairLink.loopbackAllowed) async -> String? {
+    static func resolve(_ name: String, allowLoopback: Bool = PairLink.loopbackAllowed, ipv4Only: Bool = false) async -> String? {
         await withCheckedContinuation { continuation in
             let once = ResolveOnce(continuation)
             // `getaddrinfo` blocks: it runs on a queue of its own, never on
             // a thread of the concurrency pool.
             DispatchQueue.global(qos: .userInitiated).async {
-                let answer = lookup(name, allowLoopback: allowLoopback)
+                let answer = lookup(name, allowLoopback: allowLoopback, ipv4Only: ipv4Only)
                 Task { await once.finish(answer) }
             }
             Task {
@@ -657,9 +663,9 @@ enum PairingAddress {
 
     /// Every answer of the system resolver for `name`, in its order: the
     /// first that may be dialed, as a canonical literal.
-    private static func lookup(_ name: String, allowLoopback: Bool) -> String? {
+    private static func lookup(_ name: String, allowLoopback: Bool, ipv4Only: Bool) -> String? {
         var hints = addrinfo()
-        hints.ai_family = AF_UNSPEC
+        hints.ai_family = ipv4Only ? AF_INET : AF_UNSPEC
         hints.ai_socktype = SOCK_STREAM
         var list: UnsafeMutablePointer<addrinfo>?
         guard getaddrinfo(name, nil, &hints, &list) == 0, let first = list else { return nil }

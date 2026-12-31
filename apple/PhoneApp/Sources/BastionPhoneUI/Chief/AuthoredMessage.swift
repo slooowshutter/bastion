@@ -4,7 +4,7 @@ import SwiftUI
 // Card A3011 (CONTRACTS-30.md 11.1 rule 4, as 10.3 rule 4). A prompt that
 // the owner did not write, in the list of a chat: a bubble at the right as
 // the owner's, on the card color with a line round it, and its author over
-// it: Chief with its mark, Bastion with a gear, the command line, an agent,
+// it: Chief or Bastion with its mark, the command line, an agent,
 // a voice message. The engine's first line is not drawn, except for a voice
 // message, whose line is its dimmed head. A wake in a thread is folded to
 // its first event, with the count of the others, and opens on a tap.
@@ -116,10 +116,12 @@ struct AuthorName: View {
 
     var body: some View {
         HStack(spacing: U.nameGap) {
-            switch author {
-            case .chief:
+            if author == .chief {
                 PhoneChiefMark(size: U.nameMark)
-            default:
+            } else if author == .bastion, let mark = bastionMark {
+                mark.resizable()
+                    .frame(width: U.nameMark, height: U.nameMark)
+            } else {
                 Image(systemName: Self.symbol(author))
                     .phoneFont(U.nameIcon, .semibold)
                     .foregroundStyle(C.soft)

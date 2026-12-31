@@ -35,6 +35,7 @@ use bastion_protocol::pb;
 use bastion_protocol::pb::ErrorCode;
 use bastion_protocol::pb::agent_event::Body as EventBody;
 use bastion_protocol::pb::prompt_block::Block;
+use bastion_store::chief::ChiefNoticeId;
 use serde_json::{Value, json};
 use tokio::sync::Notify;
 use tokio::sync::broadcast::{self, error::RecvError};
@@ -350,7 +351,7 @@ async fn look_at(engine: &Engine, shared: &Shared, thread_id: &str) {
             return;
         }
     };
-    if chat.queued > 0 || in_turn(&chat) || matches!(chat.state(), pb::SessionState::Starting | pb::SessionState::LimitWait) {
+    if busy(&chat) {
         let mut memory = lock(&shared.memory);
         let again = memory.now() + CHIEF_WAKE_QUIET;
         if let Some(waits) = memory.threads.get_mut(thread_id) {
@@ -358,7 +359,11 @@ async fn look_at(engine: &Engine, shared: &Shared, thread_id: &str) {
         }
         return;
     }
-    let lines = engine.chief_wake_take(thread_id);
+    let (lines, source) = engine.chief_wake_batch(thread_id, true);
+    if let Some(source) = source {
+        super::recovery::deliver(engine, thread_id, source).await;
+        return;
+    }
     if lines.is_empty() {
         return;
     }
@@ -386,6 +391,10 @@ async fn chat_now(engine: &Engine, chat_id: &str) -> Result<pb::SessionReset, En
         .reset
         .map(|(_, reset)| reset)
         .ok_or_else(|| EngineError::internal("the chat", "its state did not come"))
+}
+
+pub(super) fn busy(chat: &pb::Chat) -> bool {
+    chat.queued > 0 || in_turn(chat) || matches!(chat.state(), pb::SessionState::Starting | pb::SessionState::LimitWait)
 }
 
 /// True while a turn of the chat runs or waits for an answer.
@@ -552,13 +561,12 @@ async fn turn_ended(engine: &Engine, shared: &Shared, chat_id: &str, workspace_i
     // workspace is its own, also when its lane ended with it: the runner
     // may have stepped on this same event first, and it wakes the thread
     // for that end itself; a lane that was stopped, whoever stopped it knows.
-    if !lanes.is_empty() {
-        match ended_turn_author(engine, &chat.chat_id).await {
-            Ok(Some(author)) if author == AUTHOR_BASTION => return,
-            Ok(_) => {}
-            Err(error) => {
-                tracing::warn!(%error, chat = chat_id, "the prompt of a turn of a lane could not be read: it wakes its thread");
-            }
+    match ended_turn_owned(engine, &chat.chat_id, !lanes.is_empty()).await {
+        Ok(true) => return,
+        Ok(false) => {}
+        Err(error) => {
+            tracing::warn!(code = ?error.code, "the worker turn could not be identified, deferring to Chief recovery");
+            return;
         }
     }
     let owner_wrote = lock(&shared.memory).owner_wrote.remove(chat_id).is_some();
@@ -572,9 +580,9 @@ async fn turn_ended(engine: &Engine, shared: &Shared, chat_id: &str, workspace_i
 /// the turn's own `TurnStarted` event and the stored `chat_prompt` row so
 /// cancelled queued prompts and turns larger than `READ_EVENTS_MAX_BYTES`
 /// never obscure it.
-async fn ended_turn_author(engine: &Engine, chat_id: &str) -> Result<Option<String>, EngineError> {
+async fn ended_turn_owned(engine: &Engine, chat_id: &str, lane: bool) -> Result<bool, EngineError> {
     let Some(newest) = engine.store(|s| s.newest_chat_turn(chat_id))? else {
-        return Ok(None);
+        return Ok(false);
     };
     let read = pb::ReadEvents {
         chat_id: chat_id.to_string(),
@@ -590,9 +598,23 @@ async fn ended_turn_author(engine: &Engine, chat_id: &str) -> Result<Option<Stri
             _ => None,
         });
     let Some(prompt_id) = prompt_id else {
-        return Ok(None);
+        return Ok(false);
     };
-    Ok(engine.store(|s| s.chat_prompt(chat_id, &prompt_id))?.map(|row| row.author))
+    let chat_id = chat_id.to_owned();
+    engine
+        .store_blocking(move |engine| {
+            engine.store(|s| {
+                if lane && s.chat_prompt(&chat_id, &prompt_id)?.is_some_and(|row| row.author == AUTHOR_BASTION) {
+                    return Ok(true);
+                }
+                // Direct assignments and their report-only prompts have their own
+                // notice. A different turn in the same chat keeps the ordinary wake.
+                let action_id = s.engine_value(&format!("chief.reminder.{prompt_id}"))?.unwrap_or(prompt_id);
+                Ok(s.engine_value(&format!("chief.attempt.{action_id}"))?.is_some()
+                    && s.chief_action(&action_id)?.is_some_and(|action| action.chat_id == chat_id))
+            })
+        })
+        .await
 }
 
 /// True for a chat whose turn that ended is a line for Chief. Not one
@@ -1395,7 +1417,7 @@ fn time_words(ms: u64) -> String {
 
 /// The line of an item that the owner answered (section 6): the title,
 /// the choice and the note.
-fn answered_line(item: &pb::ChiefItem) -> String {
+pub(super) fn answered_line(item: &pb::ChiefItem) -> String {
     let what = match item.kind() {
         pb::ChiefItemKind::Result => "the result of",
         pb::ChiefItemKind::Test => "the test",
@@ -1423,7 +1445,7 @@ impl Engine {
             return Err(EngineError::invalid("A Chief item and answer are required."));
         };
         self.store_blocking(move |engine| {
-            let item = {
+            let (item, source) = {
                 let _one = lock(&engine.inner.chief.wake.items);
                 let items = engine.registry().host_snapshot().chief_items;
                 let mut same_id = items.iter().filter(|item| item.item_id == expected.item_id);
@@ -1433,6 +1455,9 @@ impl Engine {
                         "The Chief item has changed. Review it again.",
                     ));
                 }
+                // Capture the generation before committing. A recovery scan
+                // may consume it as soon as the conditional write succeeds.
+                let source = engine.store(|store| store.chief_answer_notice(&expected.item_id));
                 let item = engine
                     .store(|store| store.answer_current_chief_item(expected, answer, now_ms()))
                     .map_err(|error| match error.code {
@@ -1440,9 +1465,9 @@ impl Engine {
                         _ => EngineError::new(error.code, "The Chief answer could not be saved."),
                     })?;
                 engine.publish_stored_chief_item(&item);
-                item
+                (item, source)
             };
-            engine.chief_item_answered(&item);
+            engine.chief_item_answered(&item, source);
             Ok(item)
         })
         .await
@@ -1455,11 +1480,15 @@ impl Engine {
     /// `FAILED_PRECONDITION`; "wrong" of a `RESULT`, and a `QUESTION` with
     /// no choice, need a note. It answers the item as it is after.
     pub(crate) async fn answer_chief_item(&self, answer: pb::AnswerChiefItem) -> Result<pb::ChiefItem, EngineError> {
+        self.store_blocking(move |engine| engine.answer_chief_item_blocking(answer)).await
+    }
+
+    fn answer_chief_item_blocking(&self, answer: pb::AnswerChiefItem) -> Result<pb::ChiefItem, EngineError> {
         let note = answer.note.trim();
         if note.len() > CHIEF_TEXT_MAX_BYTES {
             return Err(EngineError::invalid(format!("A note has at most {CHIEF_TEXT_MAX_BYTES} bytes.")));
         }
-        let item = {
+        let (item, source) = {
             let _one = lock(&self.inner.chief.wake.items);
             let item = self
                 .store(|s| s.chief_item(&answer.item_id))?
@@ -1491,18 +1520,23 @@ impl Engine {
                 answered_ms: now_ms().max(1),
                 ..item
             };
+            let source = self.store(|store| store.chief_answer_notice(&item.item_id));
             self.publish_chief_item(&item)?;
-            item
+            (item, source)
         };
-        self.chief_item_answered(&item);
+        self.chief_item_answered(&item, source);
         Ok(item)
     }
 
-    fn chief_item_answered(&self, item: &pb::ChiefItem) {
+    fn chief_item_answered(&self, item: &pb::ChiefItem, source: Result<Option<ChiefNoticeId>, EngineError>) {
         self.chief_event(ChiefEvent::ItemAnswered {
             item_id: item.item_id.clone(),
         });
-        self.chief_wake(&item.thread_id, &answered_line(item));
+        // A legacy item has no marker and retains its transient wake.
+        match source {
+            Ok(source) => self.queue_chief_wake(&item.thread_id, &answered_line(item), source),
+            Err(error) => tracing::error!(code = ?error.code, "Chief answer delivery needs reconciliation"),
+        }
     }
 }
 
@@ -2964,6 +2998,131 @@ for line in sys.stdin:
         t.level(t.id(), YouSteer, &thread);
         let lines = t.lines(&thread, 1).await;
         assert!(lines[0].contains(": the owner took it back."), "{}", lines[0]);
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn e4802_a_restart_after_the_checked_write_delivers_one_answer_and_no_progress() -> Result<(), EngineError> {
+        let mut t = T::new().await;
+        let thread = t.thread.chat_id.clone();
+        t.done("ask_owner", json!({"title":"Keep headers?","body":"CSV"})).await;
+        let item = t.open_items().remove(0);
+        let answer = pb::AnswerChiefItem {
+            item_id: item.item_id.clone(),
+            note: "Keep them".into(),
+            ..Default::default()
+        };
+        // Stop exactly between the durable conditional update and publication.
+        let expected = t
+            .engine()
+            .store_blocking(move |engine| engine.store(|store| store.answer_current_chief_item(item, answer, now_ms())))
+            .await?;
+        t.engine().chief_wake(&thread, "routine activity");
+        t.c.c.w.restart(true).await;
+        t.advance(Duration::ZERO);
+        let line = answered_line(&expected);
+        assert_eq!(t.lines(&thread, 1).await, std::slice::from_ref(&line));
+        // The live signal racing with recovery cannot enqueue another send.
+        let source = t.engine().store(|store| store.chief_answer_notice(&expected.item_id));
+        t.engine().chief_item_answered(&expected, source);
+        assert_eq!(t.waiting(&thread).len(), 1);
+        for _ in 0..=bastion_core::limits::CHIEF_WAKE_LINES_MAX {
+            t.engine().chief_wake(&thread, "ordinary");
+        }
+        assert!(t.waiting(&thread).contains(&line));
+        t.advance(CHIEF_WAKE_QUIET);
+        assert_eq!(t.wakes(&thread, 1).await, [format!("{FROM_BASTION}\n\n{line}")]);
+        t.turns(&thread, 1).await;
+        t.c.c.w.restart(true).await;
+        t.advance(Duration::ZERO);
+        super::super::recovery::reconcile(t.engine()).await?;
+        t.advance(CHIEF_WAKE_QUIET);
+        assert!(t.waiting(&thread).is_empty());
+        assert_eq!(t.wake_count(&thread).await, 1);
+        Ok(())
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn e4802_frozen_answer_waits_for_the_owner_turn_and_keeps_its_prompt_id() -> Result<(), EngineError> {
+        let mut t = T::new().await;
+        let thread = t.thread.chat_id.clone();
+        t.done("ask_owner", json!({"title":"Headers?", "body":"CSV"})).await;
+        let answer = t
+            .engine()
+            .answer_chief_item(pb::AnswerChiefItem {
+                item_id: t.open_items().remove(0).item_id,
+                note: "Yes".into(),
+                ..Default::default()
+            })
+            .await?;
+        let line = answered_line(&answer);
+        let id = t.engine().store(|store| {
+            let id = store
+                .chief_answer_notice(&answer.item_id)?
+                .ok_or_else(|| bastion_store::StoreError::NotFound("frozen answer".into()))?;
+            store.freeze_chief_notice(&id, &line)?;
+            Ok(id)
+        })?;
+        t.c.c.w.restart(true).await;
+        t.advance(Duration::ZERO);
+        t.c.c.send(&thread, "HOLD waiting").await;
+        t.held("waiting").await;
+        assert_eq!(t.lines(&thread, 1).await, std::slice::from_ref(&line));
+        t.advance(CHIEF_WAKE_QUIET);
+        assert_eq!(t.wake_count(&thread).await, 0);
+        t.go("waiting");
+        assert_eq!(t.wakes(&thread, 1).await, [format!("{FROM_BASTION}\n\n{line}")]);
+        t.turns(&thread, 2).await;
+        let events = t.c.c.events(&thread).await;
+        let wakes = wake_prompts(&events);
+        assert_eq!(wakes.len(), 1);
+        assert_eq!(wakes[0].prompt_id, id.prompt_id);
+        Ok(())
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn e4802_an_accepted_or_cancelled_prompt_is_never_dispatched() -> Result<(), EngineError> {
+        let t = T::new().await;
+        let thread = t.thread.chat_id.clone();
+        t.done("ask_owner", json!({"title":"Keep headers?","body":"CSV"})).await;
+        let item = t.open_items().remove(0);
+        let answer = pb::AnswerChiefItem {
+            item_id: item.item_id.clone(),
+            note: "Keep them".into(),
+            ..Default::default()
+        };
+        let id = t.engine().store(|store| {
+            store.answer_current_chief_item(item, answer, now_ms())?;
+            let id = store
+                .chief_notice_ids()?
+                .pop()
+                .ok_or_else(|| bastion_store::StoreError::NotFound("pending answer".into()))?;
+            store.insert_chat_prompt(&bastion_store::ChatPromptRow {
+                chat_id: thread.clone(),
+                prompt_id: id.prompt_id.clone(),
+                state: pb::PromptState::Accepted,
+                author: AUTHOR_BASTION.into(),
+                offset: 0,
+                segment: 1,
+                accepted_ms: now_ms(),
+            })?;
+            Ok(id)
+        })?;
+        super::super::recovery::reconcile(t.engine()).await?;
+        assert!(t.waiting(&thread).is_empty());
+        // An acknowledgement without the matching journal turn is
+        // unconfirmed. It neither clears the marker nor starts a retry.
+        t.engine()
+            .store(|s| s.set_chat_prompt_state(&thread, &id.prompt_id, pb::PromptState::Delivered))?;
+        super::super::recovery::reconcile(t.engine()).await?;
+        assert_eq!(t.engine().store(|s| s.chief_notice_ids())?.len(), 1);
+        assert!(t.waiting(&thread).is_empty());
+        t.engine()
+            .store(|s| s.set_chat_prompt_state(&thread, &id.prompt_id, pb::PromptState::Cancelled))?;
+        super::super::recovery::reconcile(t.engine()).await?;
+        assert!(t.engine().store(|s| s.chief_notice_ids())?.is_empty());
+        t.advance(CHIEF_WAKE_QUIET);
+        assert_eq!(t.wake_count(&thread).await, 0);
+        Ok(())
     }
 
     // ------------------------------------------------- answer_question

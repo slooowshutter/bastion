@@ -29,6 +29,12 @@
 	</dict>
 	<key>NSHighResolutionCapable</key>
 	<true/>
+	<key>NSCalendarsFullAccessUsageDescription</key>
+	<string>Bastion reads events on this Mac to show today's schedule and meetings to prepare for on Home.</string>
+	<key>NSRemindersFullAccessUsageDescription</key>
+	<string>Bastion reads incomplete reminders on this Mac to show your tasks and due dates on Home.</string>
+	<key>NSAppleEventsUsageDescription</key>
+	<string>Bastion asks Mail for recent inbox headers and reply status to suggest messages that need a response on Home.</string>
 	<key>NSMicrophoneUsageDescription</key>
 	<string>Bastion sends speech to the selected Mac and its voice providers when you dictate or start a Talk.</string>
 	<key>NSPrincipalClass</key>

@@ -11,7 +11,6 @@ import type { Chapter } from "./tour";
 export const brand = {
     name: "Bastion",
     tagline: "Every agent. One window.",
-    /** The seed of the pixel mark that stands for the product, drawn like an agent's face. */
     mark: "bastion",
     primary: "Download for Mac",
     secondary: "Take the tour",

@@ -536,7 +536,7 @@ extension PaletteController {
         if let archive = actions.archive ?? owner.workShell?.archive.map({ archive in
             PaletteActions.Action(isOn: { [weak archive] in archive?.blocked == nil }, run: { [weak archive] in archive?.open() })
         }), archive.isOn() {
-            list.append(PaletteCommand(id: "workspace.archive", title: "Workspace: Archive the workspace…", run: archive.run))
+            list.append(PaletteCommand(id: "workspace.archive", title: "Workspace: Archive the workspace\(Quiet.on ? "" : "…")", run: archive.run))
         }
         if let agents = actions.agents, agents.isOn() {
             list.append(PaletteCommand(id: "agents.open", title: "Agents: Show the agents…", run: agents.run))

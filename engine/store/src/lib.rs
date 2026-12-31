@@ -32,6 +32,7 @@ pub mod chat_start;
 pub mod chats;
 // Part 30 (CONTRACTS-30.md 2.4): the tables of Chief, card S3001.
 pub mod chief;
+mod chief_work;
 // Part 10 (CONTRACTS-10.md 2.1): the tables `idea` and `feedback`, card E1001.
 pub mod feedback;
 pub mod ideas;

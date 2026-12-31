@@ -764,7 +764,7 @@ impl Engine {
         let project = self.project(&workspace.project_id)?;
         // Only a git workspace has test items (`progress_live.rs`).
         let review = match project.kind {
-            pb::ProjectKind::Git => self.review_of(&workspace.workspace_id).await,
+            pb::ProjectKind::Git => self.review_of(&workspace.workspace_id, true).await,
             _ => Review::default(),
         };
         let item = review

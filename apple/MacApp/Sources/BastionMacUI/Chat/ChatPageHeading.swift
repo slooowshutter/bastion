@@ -55,7 +55,8 @@ struct ChatPageSummary: Equatable {
 extension ChatController {
     private func pageSummary(_ slot: ChatPaneSlot) -> ChatPageSummary? {
         let chat = slot.chat
-        guard slot === frontSlot, shown == chat, slot.pane.list.appearanceSettings.layout == .notion,
+        // The quiet design says all of this in the workspace panel, and the title in the tab.
+        guard !Quiet.on, slot === frontSlot, shown == chat, slot.pane.list.appearanceSettings.layout == .notion,
               let selected = selection(), selected.hostID == chat.hostID, selected.workspace.workspaceID == chat.workspaceID,
               selected.workspace.state == .ready, let project = selected.project, project.projectID == selected.workspace.projectID,
               isReady(chat.hostID), let work = workHost(chat.hostID)?.work, !work.isChiefWorkspace(chat.workspaceID),

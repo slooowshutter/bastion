@@ -91,14 +91,16 @@ struct AgentsHead: View {
                 }
             } label: {
                 HStack(spacing: 5) {
+                    // The quiet design: the state is a dot before the count, and the words are plain.
+                    if Quiet.on, let dot = look.dot(status) { Circle().fill(dot).frame(width: Quiet.dot, height: Quiet.dot) }
                     Text("\(agents.count) \(word)")
                     Image(systemName: "chevron.down").font(.system(size: 9, weight: .semibold))
                 }
                 .font(look.ui(DashboardMetrics.bodyFont))
-                .foregroundStyle(tone.text)
-                .padding(.horizontal, 9)
+                .foregroundStyle(Quiet.on ? look.body : tone.text)
+                .padding(.horizontal, Quiet.on ? 4 : 9)
                 .frame(height: 24)
-                .background(RoundedRectangle(cornerRadius: 6, style: .continuous).fill(tone.wash))
+                .background(RoundedRectangle(cornerRadius: 6, style: .continuous).fill(Quiet.on ? .clear : tone.wash))
                 .contentShape(Rectangle())
             }
             .menuStyle(.button)
@@ -317,7 +319,7 @@ struct AgentsCard: View {
         .overlay {
             if isFront || focus == .card {
                 RoundedRectangle(cornerRadius: look.innerRadius, style: .continuous)
-                    .strokeBorder(look.accent, lineWidth: focus == .card ? SettingsMetrics.cardOutlineOn : DashboardAgentsMetrics.ring)
+                    .strokeBorder(look.ring, lineWidth: focus == .card ? SettingsMetrics.cardOutlineOn : DashboardAgentsMetrics.ring)
                     .allowsHitTesting(false)
                     .accessibilityHidden(true)
             }
@@ -527,7 +529,7 @@ struct AgentsMonitor: View {
             } else if agent.status.needsOwner {
                 Text(agent.ask)
                     .font(look.ui(DashboardMetrics.bodyFont))
-                    .foregroundStyle(look.tone(agent.status).text)
+                    .foregroundStyle(Quiet.on ? look.body : look.tone(agent.status).text)
                     .frame(maxWidth: .infinity, alignment: .leading)
             }
             steps(look, folded: compact)

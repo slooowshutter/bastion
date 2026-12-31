@@ -44,26 +44,31 @@ enum PlanCommand: Equatable, Sendable {
     /// His answer to a question of the plan (`change_plan`).
     case answer(number: UInt32, text: String)
 
-    /// Sends it for `planID` on `connection`: the plan as the Mac then holds it.
-    func run(_ planID: String, on connection: Connection) async throws -> BNPlan {
+    var edit: BNChangePlan.OneOf_Change? {
         switch self {
-        case .start:
-            return try await connection.startPlan(planID)
-        case .stop(let laneID):
-            return try await connection.stopPlan(planID, laneID: laneID)
-        case .drop(let taskID):
-            return try await connection.changePlan(planID, .dropTaskID(taskID))
+        case .drop(let taskID): return .dropTaskID(taskID)
         case .step(let laneID, let kind, let on):
             var step = BNPlanStepSwitch()
             step.laneID = laneID
             step.kind = kind
             step.on = on
-            return try await connection.changePlan(planID, .step(step))
+            return .step(step)
         case .answer(let number, let text):
             var answer = BNPlanAnswer()
             answer.number = number
             answer.answer = text
-            return try await connection.changePlan(planID, .answer(answer))
+            return .answer(answer)
+        case .start, .stop: return nil
+        }
+    }
+
+    func run(_ planID: String, on connection: Connection) async throws -> BNPlan {
+        switch self {
+        case .start: return try await connection.startPlan(planID)
+        case .stop(let laneID): return try await connection.stopPlan(planID, laneID: laneID)
+        default:
+            guard let edit else { throw ConnectionError.stopped }
+            return try await connection.changePlan(planID, edit)
         }
     }
 }
@@ -241,9 +246,18 @@ enum PlanAsk: Identifiable, Equatable {
 }
 
 /// A question of the plan whose answer is being written.
-private struct PlanQuestion: Identifiable {
-    var item: BNPlanItem
+struct PlanQuestion: Identifiable {
+    let item: BNPlanItem
+    let plan: BNPlan
     var id: UInt32 { item.number }
+
+    func matches(_ current: BNPlan?) -> Bool {
+        guard let current, plan.planID == current.planID,
+              plan.requiresWorkerReports == current.requiresWorkerReports else { return false }
+        guard plan.requiresWorkerReports else { return true }
+        return !plan.workRevision.isEmpty && plan.workRevision == current.workRevision
+            && item.answer.isEmpty && current.items.contains(item)
+    }
 }
 
 // MARK: The screen
@@ -253,9 +267,11 @@ private struct PlanQuestion: Identifiable {
 struct PlanScreen: View {
     var values = PlanSample.running
     var actions = PlanActions()
+    var workSession: ChiefWorkSession?
     var back: (@MainActor @Sendable () -> Void)? = {}
 
     @State private var asking: PlanAsk?
+    @State private var reviewingStop: PlanAsk?
     @State private var answering: PlanQuestion?
     @State private var moved = false
 
@@ -284,13 +300,47 @@ struct PlanScreen: View {
         } message: { ask in
             Text(ask.message)
         }
+        .sheet(item: $reviewingStop) { action in
+            if let workSession, let plan = values.plan, case .stop(let laneID) = action.command {
+                ChiefStopReview(session: workSession, plan: plan, laneID: laneID, stop: {
+                    guard reviewingStop == action else { return }
+                    reviewingStop = nil
+                    actions.send(action.command)
+                }, close: { reviewingStop = nil })
+                .id(plan.workRevision)
+            } else {
+                Button("Close") { reviewingStop = nil }
+            }
+        }
+        .onChange(of: values.plan?.workRevision) {
+            asking = nil
+            answering = nil
+            reviewingStop = nil
+        }
+        .onChange(of: workSession?.id) {
+            if values.plan?.requiresWorkerReports == true {
+                asking = nil
+                answering = nil
+                reviewingStop = nil
+            }
+        }
         .sheet(item: $answering) { question in
-            NeedsYouNoteSheet(words: PlanScreenWords.answer(question.item, plan: values.plan)) { text in
+            NeedsYouNoteSheet(words: PlanScreenWords.answer(question.item, plan: question.plan)) { text in
+                guard question.matches(values.plan) else { return }
                 actions.send(.answer(number: question.item.number, text: text))
             }
+            .disabled(!question.matches(values.plan))
         }
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier("screen.plan")
+    }
+
+    private func confirm(_ action: PlanAsk) {
+        if case .stop = action.command, workSession != nil {
+            reviewingStop = action
+        } else {
+            asking = action
+        }
     }
 
     private func list(_ plan: BNPlan) -> some View {
@@ -298,6 +348,14 @@ struct PlanScreen: View {
         return ScrollView {
             VStack(alignment: .leading, spacing: 0) {
                 intro(plan)
+                if plan.requiresWorkerReports {
+                    ReportedPlanControls(plan: plan, session: workSession)
+                        .id(workSession?.id)
+                        .padding(.horizontal, PhoneTheme.Metric.side)
+                        .padding(.top, P.introTop)
+                        .foregroundStyle(C.body)
+                        .tint(C.accent)
+                }
                 ForEach(Array(layout.columns.enumerated()), id: \.element.id) { index, column in
                     if !column.afterTitle.isEmpty {
                         PlanAfter(title: column.afterTitle)
@@ -306,11 +364,11 @@ struct PlanScreen: View {
                         Color.clear.frame(height: index == 0 ? P.firstLaneTop : P.laneGap)
                     }
                     PlanLaneCard(
-                        column: column, plan: plan, values: values, ask: { asking = $0 }, send: actions.send,
+                        column: column, plan: plan, values: values, ask: confirm, send: actions.send,
                         openWorkspace: actions.openWorkspace)
                 }
                 if !layout.notTasks.isEmpty {
-                    PlanNotTasks(layout: layout, plan: plan, values: values) { answering = PlanQuestion(item: $0) }
+                    PlanNotTasks(layout: layout, plan: plan, values: values) { answering = PlanQuestion(item: $0, plan: plan) }
                 }
                 cost(plan)
                 if plan.state == .running { stopPlan }
@@ -325,7 +383,7 @@ struct PlanScreen: View {
         .coordinateSpace(name: Self.space)
         .onPreferenceChange(ListOffsetKey.self) { moved = $0 < -PhoneTheme.Metric.moved }
         .safeAreaInset(edge: .bottom, spacing: 0) {
-            if let yes = PlanWords.yes(plan) {
+            if !plan.requiresWorkerReports, let yes = PlanWords.yes(plan) {
                 PlanYesBar(title: yes, sending: values.sending == .start, busy: values.sending != nil, away: values.off, machine: values.machine.name) {
                     actions.send(.start)
                 }
@@ -379,7 +437,7 @@ struct PlanScreen: View {
 
     private var stopPlan: some View {
         let stopping = values.sending == .stop(laneID: "")
-        return Button { asking = .stopPlan } label: {
+        return Button { confirm(.stopPlan) } label: {
             HStack(spacing: P.buttonIconGap) {
                 if stopping {
                     ProgressView().controlSize(.small).tint(C.del)
@@ -729,7 +787,7 @@ final class PlanSender {
 
     /// Sends `command` with `run` (nil: no connection). A second command
     /// while one is on its way does nothing.
-    func send(_ command: PlanCommand, machine: String, run: (@Sendable () async throws -> BNPlan)?) {
+    func send(_ command: PlanCommand, machine: String, checked: Bool = false, run: (@Sendable () async throws -> BNPlan)?) {
         guard sending == nil else { return }
         guard let run else {
             planLog.error("a command of a plan not sent: no connection to its Mac")
@@ -746,7 +804,7 @@ final class PlanSender {
                 failure = refused.message.isEmpty ? PlanScreenWords.notSent(machine) : "Not taken: \(refused.message)"
             } catch {
                 planLog.error("a command of a plan failed: \(String(describing: error), privacy: .public)")
-                failure = PlanScreenWords.notSent(machine)
+                failure = checked ? "The Mac didn’t confirm the change. Review the current plan." : PlanScreenWords.notSent(machine)
             }
             sending = nil
         }
@@ -804,7 +862,12 @@ struct PhonePlanLive: View {
             plan: plan, missing: missing,
             work: host?.work ?? WorkState(), recordID: recordID, models: model.modelLists, machine: machine, off: !ready, sending: sender.sending,
             failure: sender.failure)
-        PlanScreen(values: values, actions: actions(machine: machine.name), back: back)
+        let session = open.flatMap { plan in
+            PhoneChiefWork.session(recordID, thread: plan.threadID, model: model) { [weak model, recordID, planID] in
+                model?.hosts.first(where: { $0.id == recordID })?.work.chief.plan(planID) != nil
+            }
+        }
+        PlanScreen(values: values, actions: actions(machine: machine.name, plan: plan, session: session), workSession: session, back: back)
             // A plan that left the open set (done, stopped) is read once, for its last state.
             .task(id: open == nil && ready) {
                 guard open == nil, ready, let connection = model.connection(ofRecord: recordID) else { return }
@@ -813,7 +876,7 @@ struct PhonePlanLive: View {
             }
     }
 
-    private func actions(machine: String) -> PlanActions {
+    private func actions(machine: String, plan: BNPlan?, session: ChiefWorkSession?) -> PlanActions {
         let connection = model.connection(ofRecord: recordID)
         let planID = planID
         let recordID = recordID
@@ -821,8 +884,16 @@ struct PhonePlanLive: View {
         if let openWorkspace { opens = { openWorkspace(recordID, $0) } }
         let send: @MainActor @Sendable (PlanCommand) -> Void = { [sender] command in
             var run: (@Sendable () async throws -> BNPlan)?
-            if let connection { run = { try await command.run(planID, on: connection) } }
-            sender.send(command, machine: machine, run: run)
+            if let plan, plan.requiresWorkerReports {
+                if case .stop = command, let connection {
+                    run = { try await command.run(planID, on: connection) }
+                } else if let edit = command.edit, let session {
+                    run = { try await session.changePlan(edit, on: plan) }
+                }
+            } else if let connection {
+                run = { try await command.run(planID, on: connection) }
+            }
+            sender.send(command, machine: machine, checked: plan?.requiresWorkerReports == true && command.edit != nil, run: run)
         }
         return PlanActions(send: send, openWorkspace: opens)
     }

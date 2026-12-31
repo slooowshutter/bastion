@@ -142,6 +142,11 @@ public final class WorkController: ObservableObject {
     var archivedAction: @MainActor (_ action: ArchivedListAction, _ hostID: String) -> Void = { _, _ in }
     /// "Try again" of an archive that stopped at a step.
     var retryArchive: @MainActor (_ workspaceID: String, _ hostID: String) -> Void = { _, _ in }
+    /// What opens the archive of a workspace of the list, in front or not. `nil`: it cannot be archived now.
+    var archive: @MainActor (_ workspaceID: String, _ hostID: String) -> (@MainActor () -> Void)? = { _, _ in nil }
+    /// The archive that can still be undone, for the line at the end of the list, and its "Undo".
+    var heldArchive: @MainActor () -> ArchiveController.Held? = { nil }
+    var undoArchive: @MainActor () -> Void = {}
     /// Card A806. The bar of a selected workspace in `MOVING`
     /// (`MoveBarModel`), or `nil`; and what its buttons do.
     var moveBar: @MainActor (WorkSelection) -> MoveBarModel? = { _ in nil }
@@ -177,6 +182,20 @@ public final class WorkController: ObservableObject {
     var chiefAsked: @MainActor () -> Void = {}
     /// The host that the owner picked in the panel.
     private var pickedHostID: String?
+    var hostDefaults: UserDefaults?
+    private static let lastHostKey = "bastion.sidebar.lastHost"
+
+    /// Choose from the whole host file, independent of which machine answers first.
+    func restoreHost(from records: [HostRecord]) {
+        guard pickedHostID == nil else { return }
+        if let saved = hostDefaults?.string(forKey: Self.lastHostKey), records.contains(where: { $0.id == saved }) {
+            pickedHostID = saved
+        } else {
+            let remote = records.filter { !$0.isLocal }
+            if remote.count == 1 { pickedHostID = remote.first?.id }
+        }
+    }
+
     /// The host of the last workspace picked: after a move the workspace is
     /// on two hosts, `MOVED` on one of them (card A806).
     private var selectedHostID: String?
@@ -352,6 +371,14 @@ public final class WorkController: ObservableObject {
         }
     }
 
+    /// The workspace below another one in the list, else the one above it: it comes to the front when that one is archived.
+    func neighbour(of workspaceID: String, onHost hostID: String) -> String? {
+        guard hostID == currentHostID else { return nil }
+        let rows = sections.flatMap(\.projects).flatMap(\.rows).map(\.id)
+        guard let index = rows.firstIndex(of: workspaceID) else { return nil }
+        return rows.dropFirst(index + 1).first ?? rows.prefix(index).last
+    }
+
     /// Part 30, card A3001 (CONTRACTS-30.md 10.2 rule 3). The work of a host without Chief's project and its
     /// workspace: Chief's place shows them, and nothing else does (the list, New workspace, a picker of a project).
     public static func withoutChief(_ state: WorkState) -> WorkState {
@@ -454,7 +481,7 @@ public final class WorkController: ObservableObject {
             // Part 22, card A2205 (CONTRACTS-22.md 5.1): a workspace picked in the old list leaves Home first, as
             // one picked in the Sidebar does (which leaves it itself). Both send their actions here: one path.
             view.list.onAction = { [weak self, weak view] action in
-                if case .select = action { view?.leaveHome() }
+                if case .select = action, view?.sidebar.isChiefOn != true || self?.chiefWorkspace == nil { view?.leaveHome() }
                 self?.send(action)
             }
             view.sidebar.workspaceTarget = { [weak self, weak view] id in
@@ -519,6 +546,10 @@ public final class WorkController: ObservableObject {
             }
             view.list.rowMenu = rowMenu
             view.sidebar.rowMenu = rowMenu
+            view.sidebar.archive = { [weak self] id in
+                guard let self, let hostID = self.currentHostID else { return nil }
+                return self.archive(id, hostID)
+            }
             // CONTRACTS-2.md 6.7: a title kept in the field of a row goes to the host of the list.
             let renamed: (String, String) -> Void = { [weak self] id, title in
                 guard let self, let hostID = self.currentHostID else { return }
@@ -550,6 +581,7 @@ public final class WorkController: ObservableObject {
         view.sidebar.owner = SidebarOwnerGroups(hostID: currentHostID, work: state)
         view.sidebar.byOwner = groupByOwner
         view.sidebar.groupUndo.refresh(host: currentHostID, connection: currentHostID.flatMap(connection), work: state)
+        view.sidebar.showArchiveUndo(heldArchive()) { [weak self] in self?.undoArchive() }
         view.sidebar.ownerBusy = currentHostID.map(savingGroups.contains) ?? false
         let workspaces = state.workspaces
         let moveStates = Dictionary(
@@ -673,6 +705,9 @@ public final class WorkController: ObservableObject {
             home.retired = true
         }
         pickedHostID = hostID
+        if hosts().contains(where: { $0.chip.id == hostID }) {
+            hostDefaults?.set(hostID, forKey: Self.lastHostKey)
+        }
         // Card A3001: Chief's place is of one host; the list of another one leaves it.
         if chiefWorkspace?.hostID != hostID { replaceChief() }
         changed()
@@ -744,7 +779,11 @@ public final class WorkController: ObservableObject {
             isListOpen = false
             changed()
         case .newWorkspace(let projectID):
-            Task { await self.newWorkspace(projectID: projectID, onHost: hostID) }
+            Task {
+                if case .failure(let failure) = await self.makeWorkspace(projectID: projectID, onHost: hostID, withChat: true) {
+                    self.notice(failure.message)
+                }
+            }
         case .addProject:
             openAddProject(onHost: hostID)
         case .retry(let workspaceID):
@@ -800,7 +839,7 @@ public final class WorkController: ObservableObject {
     /// `nil` when the host refused: the notice says why.
     @discardableResult
     public func newWorkspace(projectID: String, onHost hostID: String) async -> String? {
-        switch await makeWorkspace(projectID: projectID, onHost: hostID) {
+        switch await makeWorkspace(projectID: projectID, onHost: hostID, withChat: false) {
         case .success(let workspaceID):
             return workspaceID
         case .failure(let failure):
@@ -811,12 +850,20 @@ public final class WorkController: ObservableObject {
 
     /// Makes a workspace in a project and selects it, as the "+" of the project does. The failure says why, with the
     /// name of the host: "Home Mac did not make a workspace: …".
-    private func makeWorkspace(projectID: String, onHost hostID: String) async -> Result<String, CommandFailure> {
+    private func makeWorkspace(projectID: String, onHost hostID: String, withChat: Bool) async -> Result<String, CommandFailure> {
         var create = BNCreateWorkspace()
         create.projectID = projectID
+        let link = withChat ? connection(hostID) : nil
+        let generation = await link?.chatActionGeneration
+        let known = work(of: hostID)?.workspaces.map(\.workspaceID) ?? []
         switch await run(.createWorkspace(create), onHost: hostID) {
         case .success(.workspace(let workspace)):
-            selectCreatedWorkspace(workspace.workspaceID, onHost: hostID)
+            if let link, let generation, workspace.projectID == projectID, !known.contains(workspace.workspaceID),
+               workspace.state == .creating || workspace.state == .ready {
+                openBlankWorkspace(workspace, on: hostID, link: link, generation: generation)
+            } else {
+                selectCreatedWorkspace(workspace.workspaceID, onHost: hostID)
+            }
             return .success(workspace.workspaceID)
         case .success:
             return .failure(CommandFailure(message: "\(name(of: hostID)) did not make a workspace: an answer with no workspace"))
@@ -831,6 +878,40 @@ public final class WorkController: ObservableObject {
         pickedHostID = hostID
         selectedHostID = hostID
         changed()
+    }
+
+    // The creation reply and the host's ready row can arrive in either order.
+    // Only an interactive blank creation requests a chat.
+    private var firstChat: (host: String, link: Connection, generation: Int, workspace: BNWorkspace)?
+
+    private func openBlankWorkspace(_ workspace: BNWorkspace, on host: String, link: Connection, generation: Int) {
+        firstChat = (host, link, generation, workspace)
+        selectCreatedWorkspace(workspace.workspaceID, onHost: host)
+    }
+
+    func openFirstChatIfReady(using chat: ChatController) {
+        guard let request = firstChat else { return }
+        let made = request.workspace
+        let host = request.host
+        guard selectedWorkspaceID == made.workspaceID, selectedHostID == host, currentHostID == host,
+              chiefWorkspace == nil, isConnected(host), connection(host) === request.link else {
+            firstChat = nil
+            return
+        }
+        // A missing row can still arrive. An archived row has already lost selection.
+        guard let workspace = work(of: host)?.workspaces.first(where: { $0.workspaceID == made.workspaceID }) else { return }
+        guard let selection = selected, selection.hostID == host, workspace.createdMs == made.createdMs,
+              workspace.projectID == made.projectID, let project = selection.project, !project.chief, workspace.chiefThreadID.isEmpty,
+              workspace.archivedMs == 0, workspace.movedMs == 0, workspace.moveID.isEmpty,
+              chat.chats(ofWorkspace: made.workspaceID, onHost: host).isEmpty else {
+            firstChat = nil
+            return
+        }
+        if workspace.state == .creating { return }
+        firstChat = nil
+        // An unapproved command waits for Return in Setup. Leave it in view.
+        guard workspace.state == .ready, project.settings.setupCommand.isEmpty || project.setupApproved else { return }
+        chat.openFirstChat(in: selection, on: request.link, generation: request.generation)
     }
 
     private func sidebarAddition(in sidebar: SidebarView) -> SidebarProjectTarget? {
@@ -972,7 +1053,7 @@ public final class WorkController: ObservableObject {
                 if sidebar.window == nil { shell.window?.contentView?.tryToPerform(#selector(HomeActions.leaveHome(_:)), with: sidebar) }
                 else { sidebar.leaveHome() }
                 sidebar.showCreated(made.workspaceID, groupID: made.groupID)
-                selectCreatedWorkspace(made.workspaceID, onHost: host)
+                openBlankWorkspace(made, on: host, link: link, generation: generation)
             }
         }
     }
@@ -1282,7 +1363,7 @@ public final class WorkController: ObservableObject {
             }
             model?.leaveHome()
             if choice.host == id.hostID { self.panel?.sidebar.showCreated(made.workspaceID) }
-            self.selectCreatedWorkspace(made.workspaceID, onHost: id.hostID)
+            self.openBlankWorkspace(made, on: id.hostID, link: link, generation: generation)
             if choice.host != id.hostID { self.panel?.sidebar.showCreated(made.workspaceID) }
         }
         return true
@@ -1748,7 +1829,7 @@ public final class WorkController: ObservableObject {
             $0.error = nil
         }
         Task {
-            switch await self.makeWorkspace(projectID: added.projectID, onHost: hostID) {
+            switch await self.makeWorkspace(projectID: added.projectID, onHost: hostID, withChat: true) {
             case .success:
                 if number == self.sheetNumber { self.closeSheet() }
             case .failure(let failure):

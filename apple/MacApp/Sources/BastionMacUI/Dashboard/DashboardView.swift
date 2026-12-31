@@ -27,19 +27,29 @@ struct DashboardView: View {
         let _ = layoutChanges
         GeometryReader { proxy in
             VStack(spacing: 0) {
-                DashboardHeader(model: model, width: proxy.size.width, notion: AppearanceSettings.current.layout == .notion,
-                                focus: $headerFocus)
+                // The quiet design has no row of pages: the Sidebar has Home, Needs you and "More". The room of the
+                // window's bar stays, so a page never starts under it (a page that scrolls from the very top of the
+                // window draws nothing at all).
+                if Quiet.on {
+                    Color.clear.frame(height: Quiet.bar)
+                } else {
+                    DashboardHeader(model: model, width: proxy.size.width, notion: AppearanceSettings.current.layout == .notion,
+                                    focus: $headerFocus)
+                }
                 currentPage
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
             }
             .frame(width: proxy.size.width, height: proxy.size.height, alignment: .top)
         }
         .background(Color(model.look.tokens.work))
-        .environment(\.colorScheme, .dark)
+        .environment(\.colorScheme, model.look.tokens.isLight ? .light : .dark)
         .onChange(of: model.showingProjects, initial: true) { _, projects in
             if projects { model.announcements.unmount() } else { model.announcements.mount(model) }
         }
         .onDisappear { model.announcements.unmount() }
+        .onChange(of: DashboardPageFocus.selected(in: model), initial: true) { _, word in
+            NotificationCenter.default.post(name: HomeEvents.pageDidChange, object: model.owner?.window, userInfo: [HomeEvents.pageKey: word])
+        }
         .onReceive(NotificationCenter.default.publisher(for: NSWindow.didResignKeyNotification)) { note in
             if let window = note.object as? NSWindow, window === model.owner?.dashboard?.presentationWindow { model.announcements.clear() }
         }

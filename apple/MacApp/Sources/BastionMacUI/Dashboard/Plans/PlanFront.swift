@@ -43,10 +43,21 @@ struct PlanFront: View {
         let look = model.look
         let plan = row.plan
         let layout = PlanLayout(plan)
-        let context = PlanContext(key: row.id, plan: plan, plans: plans, look: look, host: plans.host(row.id.hostID))
+        let session = MacChiefWork.session(row.id.hostID, thread: plan.threadID, app: model.registeredApp()) {
+            [weak model, weak plans, key = row.id] in
+            model?.page == .plans && plans?.front?.id == key
+        }
+        let context = PlanContext(key: row.id, plan: plan, plans: plans, look: look, host: plans.host(row.id.hostID), session: session)
         let laneWidth = PlanGraphMetrics.laneWidth(in: PlanFrontMetrics.graphWidth(width), lanes: layout.columns.count)
         VStack(alignment: .leading, spacing: 0) {
             PlanFrontHead(model: model, plans: plans, context: context, layout: layout)
+            if plan.requiresWorkerReports {
+                ReportedPlanControls(plan: plan, session: session)
+                    .id(session?.id)
+                    .padding(.top, PlanFrontMetrics.section)
+                    .foregroundStyle(look.body)
+                    .tint(look.accent)
+            }
             if PlanWords.waitsForYes(plan) {
                 PlanChangedLine(model: model, plan: plan).padding(.top, PlanFrontMetrics.section)
             }
@@ -92,6 +103,14 @@ struct PlanFront: View {
         .padding(.top, PlanFrontMetrics.top)
         .padding(.bottom, PlanFrontMetrics.bottom)
         .frame(width: max(0, width), alignment: .leading)
+        .sheet(item: $plans.stopReview) { review in
+            ChiefStopReview(session: review.session, plan: review.plan, laneID: review.laneID ?? "", stop: {
+                guard plans.stopReview?.id == review.id, plans.front?.id == review.key else { return }
+                plans.stopReview = nil
+                plans.stopConfirmed(review.key, laneID: review.laneID)
+            }, close: { plans.stopReview = nil })
+            .frame(width: 440, height: 360)
+        }
         .onAppear { plans.frontShown(row.id) }
         .onChange(of: row.id) { _, key in plans.frontShown(key) }
     }
@@ -108,7 +127,7 @@ private struct PlanFrontHead: View {
         let look = model.look
         let plan = context.plan
         let key = context.key
-        let yes = PlanWords.yes(plan)
+        let yes = plan.requiresWorkerReports ? nil : PlanWords.yes(plan)
         let hostName = context.host?.chip.name ?? "This Mac"
         let off = yes == nil ? nil : PlanPageWords.startOff(plan, hostName: hostName, ready: plans.isReady(key.hostID))
         let starting = plans.isSending(key, PlanAction.start)
@@ -359,7 +378,7 @@ private struct PlanNotTaskRow: View {
     }
 
     private func field(_ look: DashboardLook) -> some View {
-        let draft = PlanAction.draft(context.key, item.id)
+        let draft = PlanAction.draft(context.key, item.id, plan: context.plan)
         let text = Binding<String>(get: { plans.drafts[draft] ?? "" }, set: { plans.drafts[draft] = $0 })
         let sending = plans.isSending(context.key, PlanAction.answer(item.id))
         let empty = text.wrappedValue.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
@@ -368,7 +387,8 @@ private struct PlanNotTaskRow: View {
                 .textFieldStyle(.plain)
                 .font(look.ui(13)).foregroundStyle(look.strong)
                 .focused($focused)
-                .onSubmit { plans.answer(context.key, number: item.id) }
+                .onSubmit { plans.answer(context.key, number: item.id, context: context) }
+                .id(draft)
                 .disabled(sending)
                 .background(alignment: .leading) {
                     // The field's own placeholder takes no color of the theme.
@@ -386,8 +406,8 @@ private struct PlanNotTaskRow: View {
                 .frame(maxWidth: 420)
                 .accessibilityLabel("Your answer to \(item.id)")
                 .accessibilityIdentifier(PlanID.answerField(item.id))
-            PlanButton(title: PlanPageWords.send, glyph: nil, look: look, style: .soft, isOn: !empty && !sending, id: PlanID.answerSend(item.id)) {
-                plans.answer(context.key, number: item.id)
+            PlanButton(title: PlanPageWords.send, glyph: nil, look: look, style: .soft, isOn: !empty && !sending && (!context.plan.requiresWorkerReports || context.session != nil), id: PlanID.answerSend(item.id)) {
+                plans.answer(context.key, number: item.id, context: context)
             }
         }
     }

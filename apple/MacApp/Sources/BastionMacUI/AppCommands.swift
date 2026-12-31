@@ -56,7 +56,7 @@ public final class AppCommands: NSObject, NSMenuItemValidation {
         case .closeTerminal: return make(Self.closeTerminalTitle, #selector(closeTerminal(_:)), "w")
         case .nextUnread: return NextUnreadMenu.makeItem(target: self, action: #selector(nextUnread(_:)))
         case .usage: return make("Usage", #selector(showUsage(_:)), "u", [.command, .shift])
-        case .archive: return make("Archive Workspace…", #selector(archiveWorkspace(_:)), "")
+        case .archive: return make(ArchiveController.title, #selector(archiveWorkspace(_:)), "")
         case .copy: return make("Copy", #selector(copySelection(_:)), "c")
         case .paste: return make("Paste", #selector(pasteText(_:)), "v")
         case .selectAll: return make("Select All", #selector(selectEverything(_:)), "a")

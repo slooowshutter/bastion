@@ -35,7 +35,7 @@ struct AgentsChiefCard: View {
             .overlay {
                 if selected {
                     RoundedRectangle(cornerRadius: look.innerRadius, style: .continuous)
-                        .strokeBorder(look.accent, lineWidth: DashboardAgentsMetrics.ring)
+                        .strokeBorder(look.ring, lineWidth: DashboardAgentsMetrics.ring)
                 }
             }
             .contentShape(Rectangle())

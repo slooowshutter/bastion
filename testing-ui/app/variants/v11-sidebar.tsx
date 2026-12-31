@@ -5,6 +5,7 @@
 // Home Mac, and the lines it changed. It takes every color from the theme in front, so each theme dresses it.
 // The panel keeps the id "workspaces" (the landing page and the onboarding tour point at it); only its title says Sidebar.
 
+import { BastionIcon } from "../shared/bastion-icon";
 import { useCallback, useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore } from "react";
 import { createPortal } from "react-dom";
 import { AnimatePresence, motion, useReducedMotion } from "framer-motion";
@@ -99,7 +100,7 @@ export const iconGlyphs: Record<string, LucideIcon> = {
 export const iconColors = ["#9B9B9B", "#BA856F", "#E99A5C", "#CA9849", "#64B886", "#5E9BDD", "#A57BD9", "#D46A9F", "#E0675F"];
 
 type IconPick = { glyph: string; color: string };
-/** Each project has a page icon, as a Notion page has: a glyph in one of Notion's colors. */
+/** A color-only pick uses a tintable glyph, even for projects with a full-color default. */
 const defaultIcons: Record<string, IconPick> = {
     fitfight: { glyph: "Trophy", color: "#CA9849" },
     bastion: { glyph: "Castle", color: "#5E9BDD" },
@@ -136,18 +137,17 @@ const subscribeIcons = (listener: () => void) => {
     iconListeners.add(listener);
     return () => iconListeners.delete(listener);
 };
-/** The same icon, read once, for a menu built on a click. */
-function projectLook(repo: string): { Icon: LucideIcon; color: string } {
-    const pick = readPicks()[repo] ?? defaultIcons[repo];
-    return { Icon: pick ? (iconGlyphs[pick.glyph] ?? FileText) : FileText, color: pick?.color ?? p.soft };
+/** Sidebar rows and click menus share the same default and user overrides. */
+function projectLook(repo: string, all = readPicks(), fallback = p.soft): IconPick & { Icon: LucideIcon; picked: boolean } {
+    if (repo === "bastion" && !all[repo]) return { Icon: BastionIcon, glyph: "", color: "currentColor", picked: false };
+    const pick = all[repo] ?? defaultIcons[repo];
+    if (!pick) return { Icon: FileText, glyph: "", color: fallback, picked: false };
+    return { Icon: iconGlyphs[pick.glyph] ?? FileText, glyph: pick.glyph, color: pick.color, picked: Boolean(all[repo]) };
 }
 
-/** The icon of a project: the owner's pick, else its own. `picked` says whether the owner chose it. */
-export function useProjectIcon(repo: string): { Icon: LucideIcon; glyph: string; color: string; picked: boolean } {
+export function useProjectIcon(repo: string) {
     const all = useSyncExternalStore(subscribeIcons, readPicks, () => noPicks);
-    const pick = all[repo] ?? defaultIcons[repo];
-    if (!pick) return { Icon: FileText, glyph: "", color: "var(--theme-soft)", picked: false };
-    return { Icon: iconGlyphs[pick.glyph] ?? FileText, glyph: pick.glyph, color: pick.color, picked: Boolean(all[repo]) };
+    return projectLook(repo, all, "var(--theme-soft)");
 }
 
 function Working({ size }: { size: number }) {

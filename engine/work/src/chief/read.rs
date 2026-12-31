@@ -70,7 +70,8 @@ pub(crate) fn tools() -> Vec<HubTool> {
              owner, the drafts and the plans. Every other tool takes an ID that this one prints: call it first, and never guess an ID.",
             json!({
                 "type": "object",
-                "properties": {"project": {"type": "string", "description": "The ID of a project: only that project is listed."}},
+                "properties": {"project": {"type": "string", "description": "The ID of a project: only that project is listed."},
+                "owner_messages":{"type":"boolean","description":"Return this conversation's recent delivered owner prompt IDs and previews for linking requests."}},
             }),
             true,
         ),
@@ -128,6 +129,7 @@ pub(crate) async fn call(engine: &Engine, tool: ChiefTool, chat: &pb::Chat, argu
     tracing::debug!(thread = %chat.chat_id, tool = tool.name(), "Chief reads");
     let read = async {
         match tool {
+            ChiefTool::Overview if arguments["owner_messages"].as_bool() == Some(true) => owner_sources(engine, chat).await,
             ChiefTool::Overview => overview(engine, &arguments).await,
             ChiefTool::ReadWorkspace => read_workspace(engine, &arguments).await,
             ChiefTool::ReadChat => read_chat(engine, &arguments).await,
@@ -613,6 +615,55 @@ fn overview_text(host: &pb::HostSnapshot, limits: Option<&[LimitSampleRow]>, pro
     }
     lines.insert(1, TOO_LONG.to_string());
     Ok(lines.join("\n"))
+}
+
+// Expose references for this Chief thread only. Previews are ephemeral and
+// quoted as data, and no prompt text is copied to the request index.
+async fn owner_sources(engine: &Engine, chat: &pb::Chat) -> Result<String, String> {
+    let mut references = Vec::new();
+    let mut before_seq = chat.last_seq.saturating_add(1);
+    for _ in 0..CHIEF_READ_TURNS_MAX {
+        if before_seq <= 1 || references.len() >= CHIEF_READ_TURNS {
+            break;
+        }
+        let page = engine
+            .read_events(pb::ReadEvents {
+                chat_id: chat.chat_id.clone(),
+                before_seq,
+            })
+            .await
+            .map_err(|error| error.message)?;
+        for event in page.events.iter().rev() {
+            let Some(EventBody::Prompt(prompt)) = &event.body else { continue };
+            if !prompt.author.is_empty() || prompt.state() != pb::PromptState::Accepted {
+                continue;
+            }
+            if !engine
+                .store(|s| s.chat_prompt(&chat.chat_id, &prompt.prompt_id))
+                .map_err(|error| error.message)?
+                .is_some_and(|row| row.author.is_empty() && row.state == pb::PromptState::Delivered)
+            {
+                continue;
+            }
+            let preview = prompt
+                .blocks
+                .iter()
+                .find_map(|block| match &block.block {
+                    Some(Block::Text(text)) => Some(text.as_str()),
+                    _ => None,
+                })
+                .unwrap_or_default();
+            references.push(json!({"prompt":prompt.prompt_id,"preview":text::head(preview, CHIEF_WAKE_ANSWER_BYTES)}));
+            if references.len() >= CHIEF_READ_TURNS {
+                break;
+            }
+        }
+        if page.first_seq >= before_seq {
+            break;
+        }
+        before_seq = page.first_seq;
+    }
+    Ok(json!({"delivered_owner_messages_newest_first":references}).to_string())
 }
 
 /// `overview { project }`: the snapshot of the host, as `workspaces_status`

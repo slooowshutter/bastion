@@ -97,6 +97,16 @@ while True:
                 finish("error_during_execution", "", [text[len("fail:"):]])
 "#;
 
+/// The waits of a test that reaches the time limit of `run_agent`. A nested
+/// run must start its turn, and a good one must end it, within the limit:
+/// with one second a busy Mac did neither.
+fn limited_waits() -> Waits {
+    Waits {
+        run_agent: Duration::from_secs(5),
+        ..short_waits()
+    }
+}
+
 /// A world whose `claude` is `NEST_AGENT`, and a chat in a turn that stays open.
 struct Nest {
     w: P4World,
@@ -403,14 +413,10 @@ async fn e414_create_chat_refuses_a_bad_model() {
 
 #[tokio::test(flavor = "multi_thread")]
 async fn e414_time_limit_interrupts() {
-    let waits = Waits {
-        run_agent: Duration::from_secs(1),
-        ..short_waits()
-    };
-    let n = Nest::with_waits(waits, true).await;
+    let n = Nest::with_waits(limited_waits(), true).await;
     let started = Instant::now();
     let (text, is_error) = reply_text(run_agent(&n.w, &mcp(), &n.parent, json!(1), task("claude", "slow")).await);
-    assert!(started.elapsed() >= Duration::from_secs(1));
+    assert!(started.elapsed() >= limited_waits().run_agent);
     assert!(is_error);
     let minutes = text
         .strip_prefix("The agent did not end in ")
@@ -506,11 +512,7 @@ async fn e414_chats_max() {
 
 #[tokio::test(flavor = "multi_thread")]
 async fn e414_lock_released_on_every_path() {
-    let waits = Waits {
-        run_agent: Duration::from_secs(1),
-        ..short_waits()
-    };
-    let n = Nest::with_waits(waits, true).await;
+    let n = Nest::with_waits(limited_waits(), true).await;
     let works = async |id: i64| {
         let (text, is_error) = reply_text(run_agent(&n.w, &mcp(), &n.parent, json!(id), task("claude", "answer:fine")).await);
         assert!(!is_error, "the lock was not given back: {text}");

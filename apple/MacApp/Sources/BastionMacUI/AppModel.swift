@@ -206,6 +206,16 @@ public final class AppModel {
     /// The host IDs in the order of the host file.
     var order: [String] = []
     private var selectedTabID: String?
+    /// Only the latest New Terminal request can bring a tab forward.
+    private struct OpeningTab {
+        let commandID: String
+        let hostID: String
+        let connection: Connection
+        let workspaceID: String
+        var known: Set<String>
+        var reply: String?
+    }
+    private var openingTab: OpeningTab?
     /// A terminal that this app just opened, until its tab exists.
     private var openedTabID: String?
     let projectRun = ProjectRun()
@@ -231,6 +241,7 @@ public final class AppModel {
         self.host = host
         self.dock = dock
         self.work = WorkController(shell: host)
+        self.work.hostDefaults = defaults
         self.chat = ChatController(shell: host, defaults: defaults)
         self.review = ReviewController(shell: host)
         self.usage = UsageController(shell: host)
@@ -250,6 +261,7 @@ public final class AppModel {
         work.isConnected = { [weak self] hostID in self?.hosts[hostID]?.connectionState == .ready }
         work.commandSteps = { [weak self] hostID in self?.hosts[hostID]?.state.commandSteps ?? [:] }
         work.showTerminal = { [weak self] terminalID in
+            self?.openingTab = nil
             self?.openedTabID = terminalID
             self?.render()
         }
@@ -260,13 +272,19 @@ public final class AppModel {
         work.archivedRows = { [weak self] hostID in self?.archive.rows(ofHost: hostID) ?? [] }
         work.archivedAction = { [weak self] action, hostID in self?.archive.send(action, onHost: hostID) }
         work.retryArchive = { [weak self] workspaceID, hostID in self?.archive.resend(workspaceID, onHost: hostID) }
+        work.archive = { [weak self] workspaceID, hostID in self?.archive.opener(of: workspaceID, onHost: hostID) }
         archive.notice = { [weak self] text in self?.noticeInChat(text) }
         archive.terminalTitle = { [weak self] hostID, terminalID in
             guard let terminal = self?.hosts[hostID]?.state.terminals.first(where: { $0.id == terminalID }) else { return "" }
             return terminal.name.isEmpty ? terminal.title : terminal.name
         }
         archive.showWorkspace = { [weak self] workspaceID, hostID in self?.work.show(workspaceID: workspaceID, onHost: hostID) }
+        work.heldArchive = { [weak self] in self?.archive.held }
+        work.undoArchive = { [weak self] in self?.archive.undo() }
+        archive.toast = { [weak self] text in self?.notice(text) }
+        archive.neighbour = { [weak self] workspaceID, hostID in self?.work.neighbour(of: workspaceID, onHost: hostID) }
         chat.isReady = { [weak self] hostID in self?.hosts[hostID]?.connectionState == .ready }
+        chat.keepsRecent = true
         // Part 30, card A3001: each host's clock, as its last welcome gave it, for the ring of a held action (A3002).
         chat.hostClockOffset = { [weak self] hostID in self?.hosts[hostID]?.clockOffset ?? 0 }
         // Card A948: the agents of a host are the Settings window's Agents page.
@@ -279,6 +297,7 @@ public final class AppModel {
         // Card A42: the terminals, the editor and the Files drawer that the
         // buttons of part 5 open.
         chat.showTerminal = { [weak self] _, terminalID in
+            self?.openingTab = nil
             self?.openedTabID = terminalID
             self?.render()
         }
@@ -344,6 +363,9 @@ public final class AppModel {
         }
         host.onHostChip = { [weak self] chip in self?.showHostChipMenu(at: chip) }
         wireNotifier()
+        dock.controller.dock.workspaceTools = Set(DockAppHost.kinds.map { DockReviewHost.panelID($0) } + [
+            DockAppHost.searchID, WorkspaceFeedPanel.id, DockProjectTab.id,
+        ])
         dock.plusSource = DockPlusSource(
             agents: { [weak self] in self?.plusAgents() },
             newChat: { [weak self] agent in self?.plusNewChat(agent) },
@@ -550,6 +572,11 @@ public final class AppModel {
 
     // MARK: - Start and stop
 
+    /// Put Home in front before the window is ordered on screen. Connections can arrive much later.
+    public func openHomeAtLaunch() {
+        dock.controller.showHome(nil)
+    }
+
     /// Starts the Local engine and connects to every host of the host file.
     public func start() async throws {
         let file = HostRecordFile(url: config.hostsFile)
@@ -572,6 +599,7 @@ public final class AppModel {
         // host added in that time keeps its place, after those of the file.
         let ids = records.map(\.id)
         order = ids + order.filter { !ids.contains($0) }
+        if dock.controller.home.isOn { work.restoreHost(from: records) }
         presence.start()
         for record in records {
             try await connect(record)
@@ -584,6 +612,7 @@ public final class AppModel {
     /// are written first: the app may end before their timer fires (review
     /// finding 19).
     public func stop() async {
+        await archive.finish(local: hosts.values.first { $0.record.isLocal }?.record.id)
         chat.saveDrafts()
         chat.saveSeen()
         stopping = true
@@ -1075,6 +1104,7 @@ public final class AppModel {
         case .state(let state):
             // Kit sends welcome next. Publishing ready now would expose the previous Mac's identity.
             guard state != .ready else { return }
+            if openingTab?.hostID == hostID { openingTab = nil }
             host.connectionState = state
             host.state.clearTerminalActivity()
             host.toolSnapshotGeneration = nil
@@ -1125,6 +1155,10 @@ public final class AppModel {
             let (effect, change) = HostStore.reduce(&host.state, message, tools: host.tools)
             if case .resumeReset(let reset) = message.body, case .host = reset.state {
                 host.toolSnapshotGeneration = connections[hostID]
+                // New Terminal is available after welcome, before the first list.
+                if openingTab?.connection === host.connection {
+                    openingTab?.known.formUnion(host.state.terminals.map(\.id))
+                }
             }
             if host.state.seq != previous, case .hostEvent(let event) = message.body,
                case .terminalRemoved(let gone) = event.event {
@@ -1486,9 +1520,17 @@ public final class AppModel {
         }
         let sized = open.cols > 0
         if sized { sizedOpensInFlight += 1 }
+        let commandID = BastionID.make()
+        openingTab = OpeningTab(
+            commandID: commandID, hostID: hostID, connection: host.connection,
+            workspaceID: workspaceID, known: Set(host.state.terminals.map(\.id)))
+        defer {
+            if openingTab?.commandID == commandID, openingTab?.reply == nil { openingTab = nil }
+            render()
+        }
         let result: BNCommandResult
         do {
-            result = try await host.connection.run(.openTerminal(open))
+            result = try await host.connection.run(.openTerminal(open), id: commandID)
         } catch {
             if sized { settleHeldFrames(opened: nil) }
             throw error
@@ -1499,8 +1541,11 @@ public final class AppModel {
         switch result.result {
         case .terminal(let info):
             if sized { openedAtSize.insert(info.terminalID) }
-            openedTabID = info.terminalID
-            render()
+            if openingTab?.commandID == commandID {
+                openingTab?.reply = info.terminalID
+            } else if openingTab?.connection === host.connection {
+                openingTab?.known.insert(info.terminalID)
+            }
             return info.terminalID
         case .error(let error):
             notice("\(host.record.name) did not open a terminal: \(error.message)")
@@ -1648,7 +1693,7 @@ public final class AppModel {
         try await newTerminal(onHost: hostID, workspaceID: workspaceID)
     }
 
-    /// At the start of the app: one terminal on the Local engine when no
+    /// For a scripted start: one terminal on the Local engine when no
     /// terminal exists, so the window is not empty. It waits for the
     /// connection, at most 10 seconds.
     public func openFirstTerminal() async {
@@ -1680,6 +1725,7 @@ public final class AppModel {
     }
 
     public func select(_ terminalID: String) {
+        openingTab = nil
         selectedTabID = terminalID
         render()
     }
@@ -1926,7 +1972,8 @@ public final class AppModel {
             guard let host = hosts[id] else { return nil }
             let record = host.record
             return WorkHost(
-                chip: HostChip(id: record.id, name: record.name, shortName: record.shortName, colorHex: record.colorHex), work: host.work)
+                chip: HostChip(id: record.id, name: record.name, shortName: record.shortName, colorHex: record.colorHex),
+                work: archive.shown(host.work, ofHost: id))
         }
     }
 
@@ -1961,8 +2008,14 @@ public final class AppModel {
         // workspace: the terminals that belong to none.
         let workspace = work.selected
         let workspaceID = workspace?.workspace.workspaceID ?? ""
+        if let openingTab, hosts[openingTab.hostID]?.connection !== openingTab.connection
+            || openingTab.workspaceID != workspaceID || (workspace != nil && openingTab.hostID != workspace?.hostID)
+        {
+            self.openingTab = nil
+        }
         // The chat of the workspace fills the middle (card A23): its
         // terminals are in the Terminal drawer then.
+        work.openFirstChatIfReady(using: chat)
         chat.follow()
         review.follow()
         projectRun.refresh(in: self)
@@ -1972,6 +2025,13 @@ public final class AppModel {
         let shown = inputs.map { input in
             var input = input
             input.state.terminals.removeAll { $0.workspaceID != workspaceID && !chat.isAgentTerminal($0.id) }
+            // The list can arrive before the reply identifies our shell.
+            // Keep streaming, but present its tab and selection together.
+            if let openingTab, openingTab.hostID == input.chip.id, openingTab.reply == nil {
+                input.state.terminals.removeAll {
+                    $0.workspaceID == workspaceID && $0.name.isEmpty && !openingTab.known.contains($0.id) && !chat.isAgentTerminal($0.id)
+                }
+            }
             return input
         }
         // A terminal that the host named ("Setup", "GitHub login") shows that name.
@@ -1989,6 +2049,7 @@ public final class AppModel {
         for state in hosts.values {
             for made in state.work.workspaces where made.state == .creating { workspacesMade.insert(made.workspaceID) }
         }
+        var automaticSetup: String?
         if let workspace, workspacesMade.contains(workspaceID), !setupsShown.contains(workspaceID),
             let setup = shown.flatMap(\.state.terminals).first(where: {
                 $0.workspaceID == workspaceID && ($0.name == "Setup" || $0.id == workspace.workspace.setupTerminalID)
@@ -1996,10 +2057,14 @@ public final class AppModel {
             tabs.contains(where: { $0.id == setup.id })
         {
             setupsShown.insert(workspaceID)
+            automaticSetup = setup.id
             openedTabID = setup.id
         }
-        // A terminal that was just opened is selected before the list of
-        // its host holds it: the event of the list comes a moment later.
+        if let openingTab, let reply = openingTab.reply, tabs.contains(where: { $0.hostID == openingTab.hostID && $0.id == reply }) {
+            openedTabID = reply
+            self.openingTab = nil
+        }
+        let requestedTerminal = openedTabID
         if let opened = openedTabID, tabs.contains(where: { $0.id == opened }) {
             selectedTabID = opened
             openedTabID = nil
@@ -2065,7 +2130,7 @@ public final class AppModel {
         notify(dots)
         presence.chatInFront(chat.shown)
         getStarted.refresh()
-        if hadKeyboard, let shownView, shownView.window != nil {
+        if hadKeyboard, !chat.hasKeyboard, let shownView, shownView.window != nil {
             host.window?.makeFirstResponder(shownView)
         }
         let view = selected.flatMap { surface(of: $0.id) }
@@ -2075,7 +2140,11 @@ public final class AppModel {
             host.setTerminalView(terminalView(selected?.id, view))
             // Under an open sheet the keyboard stays with the sheet. A
             // terminal in a closed drawer is not on the screen.
-            if let view, view.window != nil, !anySheetOpen() {
+            // A late Setup tab can open beside the chat without taking its keyboard.
+            // Restored terminals must not dismiss Home by taking the keyboard.
+            if let view, view.window != nil, !anySheetOpen(),
+               !dock.controller.home.isOn || (selected?.id == requestedTerminal && automaticSetup == nil),
+               selected?.id != automaticSetup || !chat.hasKeyboard {
                 host.window?.makeFirstResponder(view)
             }
         }

@@ -105,6 +105,7 @@ final class DockReviewHost: ReviewHost {
         let id = Self.panelID(kind)
         let beside = kinds.lazy.compactMap { dock.model.group(holding: Self.panelID($0))?.id }.first
         dock.setGroup(holding: id, visible: true)
+        dock.setOverview(false)
         dock.change { $0.add(id, to: beside) }
         review?.render()
     }

@@ -82,7 +82,7 @@ struct WorkspaceMenuDetails: Equatable {
             menu.addItem(item)
         }
         if canArchive(app) {
-            let archive = action("Archive…") { app, _ in
+            let archive = action(Quiet.on ? ArchiveController.title : "Archive…") { app, _ in
                 guard self.canArchive(app) else { return }
                 app.archive.open()
             }

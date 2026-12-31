@@ -150,6 +150,19 @@ final class ChatPaneView: FlippedView {
     /// The list of the chat on the screen. A new chat gets a new list, so
     /// it starts at its end.
     private(set) var list = ChatListView()
+    private var chiefWorkBar: NSHostingView<MacChiefWorkBar>?
+
+    func showChiefWork(_ bar: MacChiefWorkBar?) {
+        if let bar, let chiefWorkBar {
+            chiefWorkBar.rootView = bar
+            return
+        }
+        guard bar != nil || chiefWorkBar != nil else { return }
+        chiefWorkBar?.removeFromSuperview()
+        chiefWorkBar = bar.map { NSHostingView(rootView: $0) }
+        if let chiefWorkBar { addSubview(chiefWorkBar) }
+        needsLayout = true
+    }
     let composer = ComposerView(model: ComposerModel())
     var refreshPage: (() -> Void)?
     private var page: ChatPageSummary?
@@ -181,7 +194,7 @@ final class ChatPaneView: FlippedView {
         let start = top + Theme.Stage.lineGap
         let room = bottom - start - Theme.Chat.approvalButtonHeight - Theme.Chat.approvalTitleHeight
         let height = ChatPageHeading.height(page, expanded: false)
-        guard room >= height, width >= NotionMetrics.factsLabel + NotionMetrics.factsGap + Theme.Chat.toolVerbWidth else {
+        guard !list.isHidden, room >= height, width >= NotionMetrics.factsLabel + NotionMetrics.factsGap + Theme.Chat.toolVerbWidth else {
             wantsFiles = false
             pageHeading?.isHidden = true
             return top
@@ -621,7 +634,8 @@ final class ChatPaneView: FlippedView {
         super.layout()
         let width = bounds.width
         let composerHeight = min(composer.preferredHeight, bounds.height)
-        composer.frame = NSRect(x: 0, y: bounds.height - composerHeight, width: width, height: composerHeight)
+        let room = bounds.height - composerHeight
+        composer.frame = NSRect(x: 0, y: list.isHidden ? (room / 2).rounded() : room, width: width, height: composerHeight)
 
         var listBottom = composer.frame.minY
         // Card A3002. The strip right above the message box (and the prompts that wait), growing upward from it.
@@ -727,6 +741,12 @@ final class ChatPaneView: FlippedView {
                     x: left, y: top, width: min(inner, ceil(parentButton.fittingSize.width)), height: Theme.Chat.approvalDetailHeight)
                 listTop = parentButton.frame.maxY
             }
+        }
+        if let chiefWorkBar {
+            let top = listTop + Theme.Chat.gapBlock
+            let height = max(Theme.ChiefChat.chipHeight, chiefWorkBar.fittingSize.height)
+            chiefWorkBar.frame = NSRect(x: left, y: top, width: inner, height: height)
+            listTop = chiefWorkBar.frame.maxY
         }
         listTop = placePage(left: left, width: inner, top: listTop, bottom: listBottom)
         let frame = NSRect(x: 0, y: listTop, width: width, height: max(0, listBottom - listTop))

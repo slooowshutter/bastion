@@ -380,11 +380,15 @@ async fn e07_a_viewer_that_falls_32_mib_behind_gets_a_reset() {
     follow(&mut stuck, &mut rx, session.log().end()).await;
 
     session.input(epoch, b"\n").await.expect("input");
+    // As long as the log grows: on a busy Mac 34 MB take minutes.
     let mut end = session.end();
-    tokio::time::timeout(Duration::from_secs(120), end.wait_for(|e| *e > 34_000_000))
-        .await
-        .expect("34 MB in time")
-        .expect("the end channel");
+    let mut seen = 0;
+    while seen <= 34_000_000 {
+        seen = *tokio::time::timeout(PATIENCE, end.wait_for(|e| *e > seen))
+            .await
+            .expect("the output goes on")
+            .expect("the end channel");
+    }
     wait_for_tail(&session, "the-end").await;
     let end = session.log().end();
 

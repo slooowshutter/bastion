@@ -2,6 +2,7 @@
 
 // Small things every variant of the landing page may use. Nothing here has a look of its own beyond the theme.
 
+import { BastionIcon } from "../shared/bastion-icon";
 import type { CSSProperties } from "react";
 import { setTheme, themes, useTheme } from "../variants/theme-explorer";
 
@@ -30,6 +31,9 @@ const WAVE = [0, 120, 240, 120, 240, 360, 240, 360, 480];
  * `working` makes it twinkle in a wave.
  */
 export function AgentMark({ seed, size, color = "var(--theme-accent)", working = false, tile = true, className, style }: { seed: string; size: number | string; color?: string; working?: boolean; tile?: boolean; className?: string; style?: CSSProperties }) {
+    if (seed === "bastion") {
+        return <BastionIcon size={size} aria-label="Bastion" className={className} style={{ display: "inline-block", flex: "none", borderRadius: "19%", ...style }} />;
+    }
     const cells = markPattern(seed);
     const side = typeof size === "number" ? `${size}px` : size;
     const square = `calc(var(--mark) * ${tile ? 0.135 : 0.28})`;

@@ -549,10 +549,27 @@ public final class ComposerView: NSView {
 
     // A button AppKit still tracks must not send or attach in the next chat.
     func retireAttachmentControls() {
+        closeSlash()
+        closeWebMenu()
         storedModel.attachments = []
-        builtRow = nil
         buildChips()
-        buildControls()
+        if storedModel.dictation != nil {
+            builtRow = nil
+            buildControls()
+            return
+        }
+        // The pickers depend on rowInput. Only the actions belong to this visit.
+        toolsTarget = nil
+        openTools = nil
+        for case let button as RoundButton in controlViews {
+            button.action = nil
+            button.removeFromSuperview()
+        }
+        controlViews.removeAll { $0 is RoundButton }
+        buildButtons()
+        builtSend = nil
+        buildSendOrStop()
+        needsLayout = true
     }
 
     var slashChoices: (@MainActor (String) -> ComposerSlash.Target?)?
@@ -1351,8 +1368,12 @@ public final class ComposerView: NSView {
         guard toolsTarget != target else { return }
         toolsTarget = target
         openTools = target == nil ? nil : open
-        builtRow = nil
-        buildControls()
+        guard storedModel.dictation == nil else { return }
+        if let toolsButton {
+            toolsButton.removeFromSuperview()
+            controlViews.removeAll { $0 === toolsButton }
+        }
+        buildToolsButton()
         needsLayout = true
     }
 
@@ -1404,8 +1425,6 @@ public final class ComposerView: NSView {
         statusSpinner = nil
         statusLabel = nil
 
-        let enabled = storedModel.isEnabled
-
         if let dictation = storedModel.dictation {
             buildDictationBar(dictation)
             return
@@ -1415,7 +1434,18 @@ public final class ComposerView: NSView {
         // model's menu instead.
         buildPickers(storedModel.capabilities.map(ChatCapabilities.init))
         appendNewChatModels()
+        buildButtons()
 
+        if !storedModel.hostName.isEmpty {
+            let label = makeLabel("Runs on \(storedModel.hostName)", font: Theme.Font.ui(Look.runsOnSize), color: Theme.Color.mute)
+            label.identifier = NSUserInterfaceItemIdentifier(ComposerID.host)
+            hostLabel = label
+            addControl(label)
+        }
+    }
+
+    private func buildButtons() {
+        let enabled = storedModel.isEnabled
         let attach = makeRoundButton(
             id: ComposerID.attach, symbol: "paperclip", icon: Look.attachIcon, diameter: Look.attachButton,
             color: Theme.Color.mute, background: nil, selector: #selector(attachPressed))
@@ -1423,16 +1453,7 @@ public final class ComposerView: NSView {
         attachButton = attach
         addControl(attach)
 
-        if toolsTarget != nil {
-            let tools = makeRoundButton(
-                id: ComposerID.tools, symbol: "wrench.and.screwdriver", icon: Look.attachIcon, diameter: Look.attachButton,
-                color: Theme.Color.mute, background: nil, selector: #selector(toolsPressed(_:)))
-            tools.setAccessibilityLabel("Chat tools")
-            tools.toolTip = "Show tools for this chat"
-            tools.isEnabled = enabled
-            toolsButton = tools
-            addControl(tools)
-        }
+        buildToolsButton()
 
         let dictate = makeRoundButton(
             id: ComposerID.dictate, symbol: "mic", icon: Look.micIcon, diameter: Look.micButton,
@@ -1440,15 +1461,19 @@ public final class ComposerView: NSView {
         dictate.isEnabled = enabled
         dictateButton = dictate
         addControl(dictate)
+    }
 
-        if !storedModel.hostName.isEmpty {
-            let label = makeLabel("Runs on \(storedModel.hostName)", font: Theme.Font.ui(Look.runsOnSize), color: Theme.Color.mute)
-            label.identifier = NSUserInterfaceItemIdentifier(ComposerID.host)
-            hostLabel = label
-            addControl(label)
-
-            // The web writes "Runs on" with no dot (729).
-        }
+    private func buildToolsButton() {
+        toolsButton = nil
+        guard toolsTarget != nil else { return }
+        let tools = makeRoundButton(
+            id: ComposerID.tools, symbol: "wrench.and.screwdriver", icon: Look.attachIcon, diameter: Look.attachButton,
+            color: Theme.Color.mute, background: nil, selector: #selector(toolsPressed(_:)))
+        tools.setAccessibilityLabel("Chat tools")
+        tools.toolTip = "Show tools for this chat"
+        tools.isEnabled = storedModel.isEnabled
+        toolsButton = tools
+        addControl(tools)
     }
 
     /// Send, or stop: the one control that the text of the box changes.

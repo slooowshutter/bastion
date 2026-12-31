@@ -8,6 +8,7 @@ import BastionPhoneUI
 
 #if os(macOS)
 let folder = CommandLine.arguments.dropFirst().first ?? "."
+PhoneRoot.useStudioAppearance()
 PhoneSnapshot.colorScheme = ProcessInfo.processInfo.environment["PHONE_SHOTS_MODE"] == "light" ? .light : .dark
 do {
     try FileManager.default.createDirectory(atPath: folder, withIntermediateDirectories: true)

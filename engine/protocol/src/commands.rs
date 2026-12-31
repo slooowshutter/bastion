@@ -401,6 +401,11 @@ impl Body {
             Body::ReadPlan(_) => v2("read_plan"),
             Body::ListPlans(_) => v2("list_plans"),
             Body::ChangePlan(_) => v2("change_plan").app_only(),
+            Body::ChangeReportedPlan(_) => v2("change_reported_plan").app_only(),
+            Body::StartReportedPlan(_) => v2("start_reported_plan").app_only(),
+            Body::ResolveWorkerAttempt(_) => v2("resolve_worker_attempt").app_only(),
+            Body::ReadChiefWork(_) => v2("read_chief_work").beside().app_only(),
+            Body::ChangeChiefRequest(_) => v2("change_chief_request").app_only(),
             Body::StartPlan(_) => v2("start_plan").app_only(),
             Body::StopPlan(_) => v2("stop_plan").app_only(),
         }

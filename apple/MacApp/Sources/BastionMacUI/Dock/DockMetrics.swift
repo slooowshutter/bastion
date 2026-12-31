@@ -140,6 +140,7 @@ extension StyleTokens {
     /// The space above and below a tab in its bar: the shape's, unless the
     /// bar is too low to keep `tabMinimum` (the web's `min(…, (bar - 25px) / 2)`).
     var tabBlock: CGFloat {
-        max(0, min(spec.tabMarginBlock, (tabBar - DockMetrics.line - DockMetrics.tabMinimum) / 2))
+        if Quiet.on { return Quiet.tabBlock }
+        return max(0, min(spec.tabMarginBlock, (tabBar - DockMetrics.line - DockMetrics.tabMinimum) / 2))
     }
 }

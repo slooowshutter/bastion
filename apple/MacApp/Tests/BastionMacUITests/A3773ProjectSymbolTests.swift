@@ -133,8 +133,9 @@ private struct A3773Host: Sendable {
         #expect(first.projectID == host.ref.projectID && first.pick == "upload" && first.source == "upload" && !first.looked)
         #expect(!selected("symbol.heart"))
         publish(first.image)
-        try await a923Until("the confirmed symbol") { selected("symbol.heart") && selected("color.Blue") }
+        // At once: the pictures are one table for the whole process, and another test can replace it during a wait.
         #expect(ProjectFaces.face(of: host.ref.projectID) == .image(first.image))
+        try await a923Until("the confirmed symbol") { selected("symbol.heart") && selected("color.Blue") }
         try await press("color.Green")
         try await a923Until("a recolored heart") { host.writes.value.count == 2 }
         let second = try #require(host.writes.value.last)

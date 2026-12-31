@@ -123,7 +123,7 @@ public final class DockAppHost: AppHost {
         let tools = DockReviewHost.kinds.map(DockReviewHost.panelID) + [Self.searchID]
         controller = DockWindowController(
             title: model.title, branch: "", workspaceID: "", panels: [workShell.panel] + reviewHost.panels + [search.panel],
-            layout: DockLayout.standard(left: [DockWorkShell.panelID], middle: [], right: tools, bottom: []), style: style)
+            layout: DockLayout.standard(left: [DockWorkShell.panelID], middle: [], right: tools, bottom: []).sizingSidebar(), style: style)
         controller.workShell = workShell
         controller.reviewHost = reviewHost
         controller.search = search
@@ -161,6 +161,7 @@ public final class DockAppHost: AppHost {
         // under the list stays empty here.
         workShell.attach(dock, work: work, archived: work.archivedRows, action: work.archivedAction)
         work.archivedRows = { _ in [] }
+        chatHost.openFirst = { [weak self] id in self?.openFirstChat(id) }
         chatHost.join(dock, chat: chat)
         reviewHost.join(dock, root: root, review: review)
         // Card A923. Search asks the review's hosts, and opens a line as the review does.
@@ -316,6 +317,7 @@ public final class DockAppHost: AppHost {
             }
         }
         if stored == nil { stored = store?.load(workspace: key) }
+        if let layout = stored, hidesChats(layout), wasSavedByOldApp(key) { stored = nil }
         controller.projectTab?.enter(saved: stored)
         // Register before filtering unknown tabs. A saved omission stays closed until a reopen or Reset.
         if let selected = work?.selected, selected.project?.chief == false, root.chiefHost == nil,
@@ -326,7 +328,7 @@ public final class DockAppHost: AppHost {
         // Card A955: the Dashboard's tab, when this workspace's layout holds it.
         controller.dashboard?.keep(for: stored)
         let saved = stored.flatMap { layout in layout.panels.contains { dock.panel($0) != nil } ? layout : nil }
-        var next = saved ?? fronted(standardLayout(includingFeed: stored == nil))
+        var next = saved?.sizingSidebar() ?? fronted(standardLayout(includingFeed: stored == nil))
         if let dashboard { controller.dashboard?.carry(dashboard, into: &next) }
         dock.use(next)
         controller.projectTab?.refresh()
@@ -339,6 +341,28 @@ public final class DockAppHost: AppHost {
             }
         }
     }
+
+    /// Every chat of the workspace is a tab of the tools' group, where the overview of the quiet design covered it.
+    private func hidesChats(_ layout: DockLayout) -> Bool {
+        let homes = Set(chatHost.views.compactMap { layout.group(holding: DockChatHost.panelID($0.chatID))?.id })
+        return homes.count == 1 && homes.first == layout.group(holding: DockReviewHost.panelID(.changes))?.id
+    }
+
+    /// Until this date the app itself put the first chat of a workspace there, and saved it. Later it is the choice of
+    /// the person, and stays.
+    private func wasSavedByOldApp(_ key: String) -> Bool {
+        guard let file = store?.file(workspace: key) else { return false }
+        do {
+            let saved = try file.resourceValues(forKeys: [.contentModificationDateKey]).contentModificationDate
+            return saved.map { $0 < Self.chatsHaveTheirPlace } ?? false
+        } catch {
+            appDockLogger.error("The date of the layout of \(key, privacy: .public) was not read: \(String(describing: error), privacy: .public)")
+            return false
+        }
+    }
+
+    /// 1 Feb 2027, 00:00 UTC.
+    static let chatsHaveTheirPlace = Date(timeIntervalSince1970: 1_801_440_000)
 
     /// Chats or terminals came or went in the workspace on the screen. A
     /// layout that is still the standard one becomes the new standard one;
@@ -356,6 +380,13 @@ public final class DockAppHost: AppHost {
             dock.change { $0 = layout }
             return
         }
+        if let chat = added.first(where: { $0.id.hasPrefix("chat:") })?.id, !dock.model.panels.contains(where: { $0.hasPrefix("chat:") }),
+           target == nil || target?.group == toolsGroup {
+            for id in removed { dock.forget(id) }
+            for panel in added { dock.register(panel) }
+            openFirstChat(chat)
+            return
+        }
         for id in removed { dock.remove(id) }
         for panel in added {
             dock.register(panel)
@@ -365,6 +396,21 @@ public final class DockAppHost: AppHost {
                 addBehind(panel.id, to: workHome)
             }
         }
+    }
+
+    /// With no chat on the screen there is no group for one: it takes the
+    /// middle, as in the standard layout, and every other open tab stays
+    /// behind it. Among the tools it would hide them, and in the first group
+    /// it would cover the list of workspaces.
+    private func openFirstChat(_ chat: String) {
+        var layout = standardLayout()
+        let middle = layout.group(holding: chat)?.id
+        for id in dock.model.panels where dock.panel(id) != nil && layout.group(holding: id) == nil {
+            layout.add(id, to: middle)
+        }
+        layout.activate(chat)
+        layout = fronted(layout)
+        dock.change { $0 = layout }
     }
 
     /// Each terminal of the model has a tab: closing a tab closes its
@@ -403,7 +449,9 @@ public final class DockAppHost: AppHost {
         let id = Self.terminalPanelID(terminalID)
         guard dock.panel(id) != nil, !closing.contains(terminalID) else { return }
         let group = terminalsGroup
-        dock.setGroup(holding: id, visible: true)
+        if dock.openingChat == nil || shown.tabs.first(where: { $0.id == terminalID })?.title != "Setup" {
+            dock.setGroup(holding: id, visible: true)
+        }
         dock.change { $0.add(id, to: group) }
     }
 
@@ -439,7 +487,7 @@ public final class DockAppHost: AppHost {
         let terms = shown.tabs.filter { !closing.contains($0.id) }.map { Self.terminalPanelID($0.id) }.filter { dock.panel($0) != nil }
         // Card A940. The tab "Get started" is the first of the chats' group, in its own layout.
         let work = (hasGetStarted ? [GetStartedController.panelID] : []) + chats + files
-        return DockLayout.standard(left: [DockWorkShell.panelID], middle: work.isEmpty ? terms : work, right: tools, bottom: work.isEmpty ? [] : terms)
+        return DockLayout.standard(left: [DockWorkShell.panelID], middle: work.isEmpty ? terms : work, right: tools, bottom: work.isEmpty ? [] : terms).sizingSidebar()
     }
 
     /// `layout` with the chat on the screen and the selected terminal in
@@ -511,6 +559,7 @@ public final class DockAppHost: AppHost {
     /// `alone`: its group fills the window, as the web draws the first start
     /// (a double click on the tab, or closing it, gives the others back).
     public func openGetStarted(_ panel: DockPanel, alone: Bool) {
+        controller.home.leave(restoringKeyboard: false)
         let wasStandard = isStandard
         getStarted = panel
         getStartedKey = layoutKey ?? ""
@@ -669,7 +718,10 @@ public final class DockAppHost: AppHost {
     // MARK: WorkShell
 
     public func setBar(_ view: NSView?, height: CGFloat) {
+        let foot = workShell.view.foot
         workShell.setBar(view, height: height)
+        // The button Settings lies over the list's foot, in the window's own view.
+        if workShell.view.foot != foot { controller.root.needsLayout = true }
     }
 
     public func setPanel(_ view: NSView?, width: CGFloat) {

@@ -1,4 +1,4 @@
-import Foundation
+import AppKit
 import OSLog
 import BastionKit
 
@@ -14,6 +14,7 @@ public final class StyleModel {
     /// The key of the saved settings in `UserDefaults`: the JSON of `StyleSettings`.
     public static let defaultsKey = "bastion.style"
 
+    private var appearanceObservation: NSKeyValueObservation?
     private let defaults: UserDefaults
     private var saved: StyleSettings
     private(set) var previewID: UUID?
@@ -35,7 +36,11 @@ public final class StyleModel {
         }
         saved = loaded
         settings = loaded
-        tokens = StyleTokens(loaded.look, code: loaded.code)
+        let app = Quiet.on ? NSApplication.shared : nil
+        tokens = Quiet.tokens(for: loaded, light: app?.effectiveAppearance.bestMatch(from: [.aqua, .darkAqua]) == .aqua)
+        appearanceObservation = app?.observe(\.effectiveAppearance) { [weak self] _, _ in
+            Task { @MainActor in self?.refreshAppearance() }
+        }
     }
 
     public private(set) var settings: StyleSettings
@@ -144,7 +149,14 @@ public final class StyleModel {
     private func display(_ next: StyleSettings) {
         guard next != settings else { return }
         settings = next
-        tokens = StyleTokens(next.look, code: next.code)
+        refreshAppearance(force: true)
+    }
+
+    private func refreshAppearance(force: Bool = false) {
+        let light = Quiet.on && NSApplication.shared.effectiveAppearance.bestMatch(from: [.aqua, .darkAqua]) == .aqua
+        let updated = Quiet.tokens(for: settings, light: light)
+        guard force || tokens != updated else { return }
+        tokens = updated
         NotificationCenter.default.post(name: Self.didChange, object: self)
     }
 }

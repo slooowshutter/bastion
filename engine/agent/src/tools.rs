@@ -500,6 +500,8 @@ pub enum HubToolKind {
     /// of a reviewer. Never in `offered_hub_tools`: the engine adds them for
     /// a thread and for a reviewer (`Engine::chief_tools`).
     Chief(ChiefTool),
+    /// Offered only to an assigned worker while its own turn runs.
+    WorkerReport,
 }
 
 /// One hub tool of a chat (5.3).

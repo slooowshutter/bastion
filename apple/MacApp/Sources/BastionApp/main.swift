@@ -5,7 +5,7 @@ import BastionMacUI
 // The program of the Mac app. Its window is the dock window of Graphite Dock
 // (v11), the only one since card A920.
 //
-//   BastionApp                                 the app: it starts the Local engine and shows it in the dock window. The
+//   BastionApp                                 the app: it opens Home and starts the Local engine. The
 //                                              layout of each workspace is kept in the folder dock/ beside the host file
 //                                              (with --root: <folder>/dock). In the app bundle, Sparkle looks for updates
 //                                              (part 25, Updater.swift); never with --root, --add-host or --fixture
@@ -82,7 +82,11 @@ import BastionMacUI
 let arguments = CommandLine.arguments
 
 /// The theme in front, for the life of the program (card A904).
-let styleModel = MainActor.assumeIsolated { StyleModel(defaults: .standard) }
+let styleModel = MainActor.assumeIsolated {
+    // The design must be known before the first view reads a color or a length.
+    Quiet.on = UserDefaults.standard.string(forKey: Quiet.defaultsKey) != "classic" && !CommandLine.arguments.contains("--classic")
+    return StyleModel(defaults: .standard)
+}
 
 func value(after flag: String) -> String? {
     guard let index = arguments.firstIndex(of: flag), index + 1 < arguments.count else { return nil }
@@ -303,6 +307,16 @@ final class Commands: NSObject, NSApplicationDelegate, NSWindowDelegate {
     }
 }
 
+@MainActor private func regularApplication() -> NSApplication {
+    let app = NSApplication.shared
+    app.setActivationPolicy(.regular)
+    #if SWIFT_PACKAGE
+        // swift run has no app bundle for the Dock to read.
+        app.applicationIconImage = bastionMark
+    #endif
+    return app
+}
+
 guard arguments.contains("--fixture") else {
     MainActor.assumeIsolated {
         // In the app bundle the two engine programs are in Contents/Helpers.
@@ -386,13 +400,15 @@ guard arguments.contains("--fixture") else {
         let commands = Commands(model: model, updater: updater, engine: bin.appendingPathComponent("bastiond"))
         // Card A962. "Start the tour" of the tab "Get started".
         model.getStarted.onStartTour = { [weak commands] in commands?.menu.startTour(handOff: true) }
-        let app = NSApplication.shared
-        app.setActivationPolicy(.regular)
+        let app = regularApplication()
         app.delegate = commands
         app.mainMenu = commands.mainMenu()
         NSWorkspace.shared.notificationCenter.addObserver(
             commands, selector: #selector(Commands.didWake(_:)), name: NSWorkspace.didWakeNotification, object: nil)
         controller.window?.delegate = commands
+        let scriptedStart = tokensFile != nil && (value(after: "--open-on") != nil
+            || value(after: "--open-project") != nil || arguments.contains("--show-list"))
+        if !scriptedStart { model.openHomeAtLaunch() }
         if arguments.contains("--background") {
             // For a run by a script: the window opens behind the other apps
             // and does not take the keyboard from the person.
@@ -406,7 +422,7 @@ guard arguments.contains("--fixture") else {
         Task {
             do {
                 try await model.start()
-                await model.openFirstTerminal()
+                if scriptedStart { await model.openFirstTerminal() }
                 if tokensFile != nil, let name = value(after: "--open-on") {
                     do {
                         try await model.openTerminal(onHostNamed: name)
@@ -622,8 +638,7 @@ MainActor.assumeIsolated {
             playTourItem = playTour
         }
 
-        let app = NSApplication.shared
-        app.setActivationPolicy(.regular)
+        let app = regularApplication()
         let menu = NSMenu()
         let appItem = NSMenuItem(title: "Bastion", action: nil, keyEquivalent: "")
         appItem.submenu = NSMenu(title: "Bastion")
