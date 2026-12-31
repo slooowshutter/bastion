@@ -84,7 +84,7 @@ impl ToolStart {
     pub(super) fn servers_off(&self, configured: &[String]) -> Vec<String> {
         configured
             .iter()
-            .filter(|name| self.mode != pb::ApprovalMode::Auto || *name == HUB || self.bastion_off().any(|off| off == *name))
+            .filter(|name| !self.mode.is_automatic() || *name == HUB || self.bastion_off().any(|off| off == *name))
             .cloned()
             .collect()
     }
@@ -664,7 +664,9 @@ impl Engine {
                 }
             };
             let Some(run) = st.run.as_mut() else { continue };
-            let was = std::mem::replace(&mut run.stale, digest != Some(run.digest));
+            let was = run.stale;
+            // Re-granting consent cannot revive an earlier privileged turn.
+            run.stale = digest != Some(run.digest) || (was && run.mode == pb::ApprovalMode::ApproveAll);
             let (stale, ready) = (run.stale, run.ready);
             if stale && !was {
                 self.notice(&chat, &mut st, pb::NoticeLevel::Info, TOOLS_CHANGED);

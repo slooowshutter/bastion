@@ -41,6 +41,7 @@ use bastion_agent::codex::process::{Side, SideError, approval_kind};
 use bastion_agent::codex::side::{self as codex_side, CodexModel};
 use bastion_agent::codex::wire::{self, ArgsError, ChatArgs, Input};
 use bastion_agent::rpc::{self, Shape};
+use bastion_agent::tools::{ChiefTool, Family};
 use bastion_core::EngineError;
 use bastion_core::limits::{ATTACHMENT_IMAGE_MAX_BYTES, MODEL_LIST_FRESH, MODEL_LIST_MAX};
 use bastion_protocol::pb;
@@ -377,7 +378,6 @@ impl Engine {
                 pb::ErrorCode::FailedPrecondition => Failed::new(format!("The agent did not start: {}.", error.message), "fix_on_host"),
                 _ => Failed::retry(error),
             })?;
-        let rest: Vec<String> = agent.command.iter().skip(1).cloned().collect();
         let tool = hub_tool().to_string_lossy().into_owned();
         let root = self.paths().root().to_string_lossy().into_owned();
         // CONTRACTS-4.md 10.5: the built-in tools that are off for the chat,
@@ -394,8 +394,22 @@ impl Engine {
         // hub entry, so that name refuses it too. The mode is the one of the
         // digest.
         let mode = tools.mode;
-        if mode == pb::ApprovalMode::Auto && names.iter().any(|name| name == HUB) {
+        if mode.is_automatic() && names.iter().any(|name| name == HUB) {
             return Err(Failed::new(HUB_NAME_TAKEN, "fix_on_host"));
+        }
+        let mut rest: Vec<String> = agent.command.iter().skip(1).cloned().collect();
+        if mode == pb::ApprovalMode::ApproveAll {
+            // Only Bastion's hub enforces the host's tool states and checks the caller.
+            rest.extend(["-c".into(), format!(r#"mcp_servers.{HUB}.default_tools_approval_mode="approve""#)]);
+        }
+        if let Some(thread) = self.thread_spec(&project, Some(Family::Codex)) {
+            if mode == pb::ApprovalMode::Auto {
+                // With "never", Codex would reject the call before Bastion
+                // could show the archive preview and ask for Allow once.
+                let archive = ChiefTool::ArchiveWorkspace.name();
+                rest.extend(["-c".into(), format!(r#"mcp_servers.{HUB}.tools.{archive}.approval_mode="approve""#)]);
+            }
+            rest.extend(thread.args);
         }
         let owner_servers = tools.servers_off(&names);
         let args = wire::chat_args_with_tools(
@@ -441,11 +455,6 @@ impl Engine {
                 );
             }
         }
-        // CONTRACTS-30.md 4.3: a thread reads nothing of its folder. Its
-        // flags go before `app-server`, as flags of `codex` itself.
-        if let Some(thread) = self.thread_spec(&project, Some(bastion_agent::tools::Family::Codex)) {
-            args.splice(rest.len()..rest.len(), thread.args);
-        }
         let login = self.login_of(&project.organization_id).map_err(Failed::retry)?;
         let place = workspace_env(self.paths(), &project, &workspace, &login);
         let env = chat_env(&engine_env(), agent, &self.inner.options.home, account, &place, &[]);
@@ -485,7 +494,7 @@ impl Engine {
         let (generation, first) = self.run_program(chat, st, &program, String::new()).await?;
         let mode = program.mode;
         // The line of 5.8 rule 6 says that his servers are off: `ASK` only.
-        if first && mode != pb::ApprovalMode::Auto {
+        if first && !mode.is_automatic() {
             self.notice(chat, st, pb::NoticeLevel::Info, SERVERS_OFF);
         }
         st.codex.run = Some(Conversation {
@@ -729,7 +738,7 @@ impl Engine {
         // so one that starts is expected; one that he turned off in Bastion
         // (9.4) falls under rule 5 as in `ASK`.
         let off_in_bastion = conversation.bastion_off.contains(&name);
-        if conversation.mode == pb::ApprovalMode::Auto && !off_in_bastion {
+        if conversation.mode.is_automatic() && !off_in_bastion {
             return;
         }
         // 5.10: an allowed project config makes a server that starts a

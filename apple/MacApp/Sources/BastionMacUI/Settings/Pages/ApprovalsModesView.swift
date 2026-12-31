@@ -4,7 +4,7 @@ import SwiftUI
 // Card A1203. The section "Agents ask before they act" of the Approvals page
 // (CONTRACTS-12.md 9.8), drawn from `ApprovalModesFeed`: the machine when
 // the app knows more than one, then one row for each agent entry of that
-// machine with "Auto" / "Ask", then the line that says what each does.
+// machine with its available modes, then a short explanation.
 
 extension ApprovalsPageRows {
     static let modesHeading = "Agents ask before they act"
@@ -13,6 +13,11 @@ extension ApprovalsPageRows {
     static let modesNoteParts: [(term: String, rest: String)] = [
         ("Auto:", " the agent runs commands, edits and tools without asking."),
         ("Ask:", " Bastion shows a card before each one."),
+    ]
+    static let extendedNoteParts: [(term: String, rest: String)] = [
+        ("Auto", " handles routine permissions. Chief still asks before archiving a workspace, pushing a branch or opening or merging a pull request."),
+        ("Ask", " shows permission requests."),
+        ("Approve all", " skips tool confirmations, including those Chief actions, in every workspace on this machine."),
     ]
     static var modesNote: String { modesNoteParts.map { $0.term + $0.rest }.joined(separator: " ") }
 
@@ -51,7 +56,11 @@ struct ApprovalModesSection: View {
                 .settingsRow(ApprovalsPageRows.mode(row.hostID, row.agentID), model: model)
             }
             if found == nil {
-                ApprovalModesNote(tokens: tokens)
+                let supportsApproveAll = rows.contains { $0.supportsApproveAll && !$0.ownSettings }
+                ApprovalModesNote(tokens: tokens, supportsApproveAll: supportsApproveAll)
+                if !supportsApproveAll, facts.isReady, rows.contains(where: { !$0.ownSettings }) {
+                    ApprovalsQuiet(text: "Update Bastion on \(facts.hostName) to use Approve all.", tokens: tokens)
+                }
             }
         }
     }
@@ -91,7 +100,7 @@ private struct ApprovalModesStatus: View {
 }
 
 /// One agent entry, as the page's other rows: its name (and its machine in the results of a search), why the host
-/// refused its last change, and "Auto" / "Ask". While the host has not answered, the choice sent shows and takes no
+/// refused its last change, and the available modes. While the host has not answered, the choice sent shows and takes no
 /// other click, with the turning arc and "Saving…" before it.
 private struct ApprovalModeRowView: View {
     let row: ApprovalModesFacts.Row
@@ -115,7 +124,9 @@ private struct ApprovalModeRowView: View {
                     Text("Its own settings").foregroundStyle(Color(tokens.soft)).text(tokens, SettingsMetrics.noteFont)
                 } else {
                     SegmentedControl(
-                        choices: ApprovalModeChoice.choices, value: ApprovalModeChoice.value(row.mode), label: "\(row.name): Auto or Ask", tokens: tokens
+                        choices: row.supportsApproveAll ? ApprovalModeChoice.allChoices : ApprovalModeChoice.choices,
+                        value: ApprovalModeChoice.value(row.mode),
+                        label: row.supportsApproveAll ? "\(row.name) approval mode" : "\(row.name): Auto or Ask", tokens: tokens
                     ) { change(ApprovalModeChoice.mode($0)) }
                     .disabled(!canChange || row.isSending)
                     // Dimmed only while its machine is away: the choice being saved stays as clear as the others.
@@ -153,9 +164,10 @@ private struct ApprovalsArc: View {
 /// "Auto: … Ask: …", each term in the text's color and what it does in the quiet one.
 private struct ApprovalModesNote: View {
     let tokens: StyleTokens
+    let supportsApproveAll: Bool
 
     var body: some View {
-        ApprovalsPageRows.modesNoteParts.enumerated()
+        (supportsApproveAll ? ApprovalsPageRows.extendedNoteParts : ApprovalsPageRows.modesNoteParts).enumerated()
             .reduce(Text("")) { line, part in
                 line + Text(part.offset == 0 ? "" : " ") + Text(part.element.term).foregroundStyle(Color(tokens.text))
                     + Text(part.element.rest).foregroundStyle(Color(tokens.soft))

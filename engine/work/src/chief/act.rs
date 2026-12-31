@@ -24,10 +24,9 @@
 //! step against `set_workspace_level` (`State::making`). A draft that the
 //! owner sends needs no level: his Send is the yes.
 //!
-//! **The four tools that cannot be undone** never look at the level, at the
-//! approval mode or at a tool state. Each call reads what it is about to do,
-//! says it whole in the question (`hub_approval::ask_once`), and runs only
-//! after an Allow once of an app. A merge is of the commit that the question
+//! **The four tools that cannot be undone** always prepare the same preview.
+//! `hub_approval::ask_once` requires Allow once unless the owner has opted
+//! into Approve all for this agent. A merge is of the commit that the question
 //! was about (`--match-head-commit`), and an archive keeps every file that
 //! its preview named.
 //!
@@ -303,7 +302,7 @@ pub(crate) fn tools() -> Vec<HubTool> {
         ("model", "A model of that agent. Left out: its default."),
         ("effort", "An effort of that agent. Left out: its default."),
     ];
-    let asks = "The owner is asked first, every time, and it runs only after his yes.";
+    let asks = "Bastion asks the owner first unless they enabled Approve all for this agent.";
     let hold = CHIEF_UNDO_WAIT.as_secs();
     let tool =
         |tool: ChiefTool, description: &str, required: &[(&str, &str)], optional: &[(&str, &str)]| {
@@ -449,8 +448,7 @@ fn action_arguments(tool: ChiefTool, mut arguments: Value) -> Result<Value, &'st
 /// `open_pull_request`, `push_branch`, `merge_pull_request` and
 /// `archive_workspace` ask the owner in the thread first, with the engine
 /// question of the hub and the whole of what will happen in its words:
-/// Allow once and Deny only, in every approval mode, whatever the tool
-/// states say. `save_idea` saves an idea as the voice agent's does.
+/// Allow once and Deny only. Approve all skips that question. `save_idea` saves an idea as the voice agent's does.
 ///
 /// `None`: the call ended (`guard`), and the agent no longer waits.
 pub(crate) async fn call(engine: &Engine, tool: ChiefTool, chat: &pb::Chat, arguments: Value, guard: &CallGuard) -> Option<CallOutcome> {
@@ -1666,8 +1664,8 @@ async fn decide_action(engine: &Engine, decide: pb::DecideChiefAction) -> Result
 
 /// One of the four tools that cannot be undone (5.2): the checks, the
 /// read of what it is about to do, the question with all of it, and the
-/// deed after an Allow once. It asks at every call, at every level, in
-/// every approval mode, and reads no tool state.
+/// deed after authorization. Automatic approval still uses the preview
+/// and all the checks of the manual path.
 async fn tool_that_asks(engine: &Engine, tool: ChiefTool, thread: &pb::Chat, arguments: &Value, guard: &CallGuard) -> Option<CallOutcome> {
     let plan = match plan(engine, tool, arguments).await {
         Ok(plan) => plan,
@@ -1680,7 +1678,7 @@ async fn tool_that_asks(engine: &Engine, tool: ChiefTool, thread: &pb::Chat, arg
         Asked::Reply(outcome) => return Some(outcome),
         Asked::Ended => return None,
     }
-    tracing::info!(tool = tool.name(), workspace = %plan.place.workspace.workspace_id, thread = %thread.chat_id, "the owner allowed a tool of Chief once");
+    tracing::info!(tool = tool.name(), workspace = %plan.place.workspace.workspace_id, thread = %thread.chat_id, "Chief's action was authorized");
     match carry_out(engine, plan).await {
         Ok(text) => answered(text),
         Err(text) => refused(text),
