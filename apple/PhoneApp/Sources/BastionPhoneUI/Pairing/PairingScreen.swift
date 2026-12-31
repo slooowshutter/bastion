@@ -234,6 +234,13 @@ private struct PairingFieldsView: View {
     var body: some View {
         @Bindable var flow = flow
         VStack(alignment: .leading, spacing: 0) {
+            if !flow.hasRecords {
+                Text(PairingTexts.connectionHelp)
+                    .phoneFont(W.detailSize)
+                    .foregroundStyle(C.soft)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .padding(.bottom, W.groupTopFirst)
+            }
             PairingTextField(
                 label: PairingTexts.nameField, placeholder: "", text: $flow.phoneName, field: .name, focus: focus,
                 hint: flow.nameHint, id: "pairing.name"

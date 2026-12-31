@@ -5,7 +5,7 @@ import BastionMacUI
 // The program of the Mac app. Its window is the dock window of Graphite Dock
 // (v11), the only one since card A920.
 //
-//   BastionApp                                 the app: it starts the Local engine and shows it in the dock window. The
+//   BastionApp                                 the app: it opens Home and starts the Local engine. The
 //                                              layout of each workspace is kept in the folder dock/ beside the host file
 //                                              (with --root: <folder>/dock). In the app bundle, Sparkle looks for updates
 //                                              (part 25, Updater.swift); never with --root, --add-host or --fixture
@@ -406,6 +406,9 @@ guard arguments.contains("--fixture") else {
         NSWorkspace.shared.notificationCenter.addObserver(
             commands, selector: #selector(Commands.didWake(_:)), name: NSWorkspace.didWakeNotification, object: nil)
         controller.window?.delegate = commands
+        let scriptedStart = tokensFile != nil && (value(after: "--open-on") != nil
+            || value(after: "--open-project") != nil || arguments.contains("--show-list"))
+        if !scriptedStart { model.openHomeAtLaunch() }
         if arguments.contains("--background") {
             // For a run by a script: the window opens behind the other apps
             // and does not take the keyboard from the person.
@@ -419,7 +422,7 @@ guard arguments.contains("--fixture") else {
         Task {
             do {
                 try await model.start()
-                await model.openFirstTerminal()
+                if scriptedStart { await model.openFirstTerminal() }
                 if tokensFile != nil, let name = value(after: "--open-on") {
                     do {
                         try await model.openTerminal(onHostNamed: name)

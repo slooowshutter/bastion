@@ -40,7 +40,7 @@ struct HomeNeeds: View {
         let answering = Set(entries.filter(isAnswering).map(\.id))
         let shown = HomeOverviewData.shown(entries, all: all, rows: M.needRows, answering: answering)
         VStack(alignment: .leading, spacing: 0) {
-            HomeOverviewHead(title: "Needs you", count: entries.count, button: ("Open Needs you", HomeOverviewID.openNeedsYou, { [visit = model.overviewVisit] in
+            HomeOverviewHead(title: Quiet.on ? "For review" : "Needs you", count: entries.count, button: ("Open Needs you", HomeOverviewID.openNeedsYou, { [visit = model.overviewVisit] in
                 if model.acceptsOverviewAction(visit) { model.page = .needsYou }
             })) {
                 DashboardFlow(spacing: M.tagGap, lineSpacing: M.tagGap) {

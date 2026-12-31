@@ -1,6 +1,18 @@
 import AppKit
 import BastionKit
 
+extension DockLayout {
+    /// Widen only a standard left sidebar, including layouts saved with its old default width.
+    @MainActor func sizingSidebar() -> Self {
+        guard Quiet.on, case .split(let split) = root, split.axis == .row,
+              case .group(let side) = split.children.first, side.tabs.contains(DockWorkShell.panelID),
+              split.extents.first == .points(Self.leftWidth) else { return self }
+        var layout = self
+        layout.resize(at: [], sash: 0, by: 312 - Self.leftWidth, minimum: Self.minimumGroup)
+        return layout
+    }
+}
+
 extension DockWindowController {
     var toolsPanel: String? {
         let ids = DockAppHost.kinds.map(DockReviewHost.panelID) + [DockAppHost.searchID]

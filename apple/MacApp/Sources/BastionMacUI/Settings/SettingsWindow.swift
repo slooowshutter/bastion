@@ -59,7 +59,7 @@ public final class SettingsWindowController: NSWindowController, NSWindowDelegat
         window.titlebarAppearsTransparent = true
         window.titleVisibility = .hidden
         // Every theme is dark: the color panel, menus and the window's buttons follow.
-        window.appearance = NSAppearance(named: .darkAqua)
+        window.appearance = style.tokens.controlAppearance
         window.backgroundColor = style.tokens.sheet.color()
         window.isReleasedWhenClosed = false
         let hosting = SettingsHostingController(
@@ -143,6 +143,7 @@ public final class SettingsWindowController: NSWindowController, NSWindowDelegat
     }
 
     @objc private func styleChanged(_ note: Notification) {
+        window?.appearance = model.style.tokens.controlAppearance
         window?.backgroundColor = model.style.tokens.sheet.color()
     }
 

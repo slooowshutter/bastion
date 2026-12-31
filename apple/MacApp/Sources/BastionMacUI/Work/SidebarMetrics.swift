@@ -1,6 +1,6 @@
 import AppKit
 
-// Part 22, card A2205 (CONTRACTS-22.md 5). The Sidebar's lengths and times: the web's
+// Part 22, card A2205 (CONTRACTS-22.md 5). The classic sidebar follows the web measurements below
 // (`testing-ui/app/variants/v11-sidebar.tsx`; the number after a value is its line there). "Ours" marks a length
 // the web does not draw. Corners of buttons are the theme's (`ShapeSpec.buttonRadius`), as the web's
 // `--theme-button-radius` rounds every button; colors are the theme's (`SidebarColors`).
@@ -58,26 +58,27 @@ enum SidebarMetrics {
     static let dropRing: CGFloat = 0.5
 
     /// A group's heading (256): `h-[26px] gap-1.5 px-2 text-[12px] font-medium`, its chevron 13 with a line of 2.
-    static let headingHeight: CGFloat = 26
+    static var headingHeight: CGFloat { Quiet.on ? 30 : 26 }
     static let headingPaddingX: CGFloat = 8
     static let headingGap: CGFloat = 6
-    static let headingSize: CGFloat = 12
+    static var headingSize: CGFloat { Quiet.on ? 13 : 12 }
     static let chevron: CGFloat = 13
 
     /// A row (275): `mt-px space-y-px`, `h-[30px] gap-2 px-2`; the icon's box `size-5` with its glyph 16; the name
     /// `text-[13.5px] font-medium`; the lines `text-[11.5px]`, `ml-1.5` between added and removed.
-    static let rowGap: CGFloat = 1
-    static let rowHeight: CGFloat = 30
+    static var rowGap: CGFloat { Quiet.on ? 2 : 1 }
+    static var rowHeight: CGFloat { Quiet.on ? 36 : 30 }
     static let rowPaddingX: CGFloat = 8
-    static let rowInnerGap: CGFloat = 8
-    static let nameSize: CGFloat = 13.5
+    static var rowInnerGap: CGFloat { Quiet.on ? 10 : 8 }
+    static var workspaceInset: CGFloat { rowPaddingX + (Quiet.on ? 10 : 0) }
+    static var nameSize: CGFloat { Quiet.on ? 14.5 : 13.5 }
     static let iconBox: CGFloat = 20
-    static let glyph: CGFloat = 16
+    static var glyph: CGFloat { Quiet.on ? 17 : 16 }
     static let linesSize: CGFloat = 11.5
     /// Ours: the step of a workspace that sets up or failed, as the old list has it (`Theme.List.detailSize`), on a
     /// second line under the name: the row 16 higher.
     static let detailSize: CGFloat = 12
-    static let detailHeight: CGFloat = 46
+    static var detailHeight: CGFloat { Quiet.on ? 54 : 46 }
     static let detailTop: CGFloat = 1
 
     // MARK: The project's icon (139-151)
