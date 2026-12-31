@@ -384,7 +384,12 @@ final class DockRootView: NSView {
         let banner = newerHost == nil ? 0 : DockNewerHostView.height
         let retry = retryBanner == nil ? 0 : DockRetryBannerView.height
         let height = max(0, bounds.height - bar - banner - retry)
-        dock.frame = CGRect(x: 0, y: 0, width: bounds.width, height: height)
+        let frame = CGRect(x: 0, y: 0, width: bounds.width, height: height)
+        if dock.frame != frame {
+            dock.frame = frame
+            // The top controls and Home both use the column edges of the resized dock.
+            dock.layoutSubtreeIfNeeded()
+        }
         newerHost?.frame = CGRect(x: 0, y: height, width: bounds.width, height: banner)
         retryBanner?.frame = CGRect(x: 0, y: height + banner, width: bounds.width, height: retry)
         statusBar?.frame = CGRect(x: 0, y: bounds.height - bar, width: bounds.width, height: bar)
@@ -928,8 +933,7 @@ public final class DockWindowController: NSWindowController {
         window.title = title
         window.titlebarAppearsTransparent = true
         window.titleVisibility = .hidden
-        // Every theme is dark: menus and the window's buttons follow.
-        window.appearance = NSAppearance(named: .darkAqua)
+        window.appearance = style.tokens.controlAppearance
         window.backgroundColor = style.tokens.window.color()
         window.minSize = NSSize(width: Theme.Metric.windowMinWidth, height: Theme.Metric.windowMinHeight)
         window.isReleasedWhenClosed = false
@@ -960,6 +964,7 @@ public final class DockWindowController: NSWindowController {
 
     @objc private func styleChanged(_ note: Notification) {
         Theme.style = style.tokens
+        window?.appearance = style.tokens.controlAppearance
         window?.backgroundColor = style.tokens.window.color()
         // Card A924: the pane of each chat in front, and the spare ones.
         chat?.applyColors()

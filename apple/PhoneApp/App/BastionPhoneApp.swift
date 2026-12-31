@@ -17,6 +17,7 @@ struct BastionPhoneApp: App {
     init() {
         // Card A710: the model and the one delegate of notifications exist
         // before the launch finishes, also when iOS starts the app for an action.
+        PhoneRoot.useStudioAppearance()
         PhoneRoot.launchAtStart(arguments: CommandLine.arguments)
     }
 

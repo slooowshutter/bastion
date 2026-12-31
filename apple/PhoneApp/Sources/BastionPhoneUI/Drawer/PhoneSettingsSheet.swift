@@ -243,9 +243,9 @@ struct PhoneSettingsSheet<Voice: View>: View {
     }
 
     private var opening: some View {
-        let home = opensOnHome == true
+        let home = opensOnHome != false
         return Menu {
-            Picker("Open on", selection: Binding(get: { home }, set: { opensOnHome = $0 ? true : nil })) {
+            Picker("Open on", selection: Binding(get: { home }, set: { opensOnHome = $0 })) {
                 Text("Home").tag(true)
                 Text("Last chat").tag(false)
             }

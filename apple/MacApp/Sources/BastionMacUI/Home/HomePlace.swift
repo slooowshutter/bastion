@@ -7,7 +7,7 @@ import BastionKit
 // the command bar's "Home" and "Home: Needs you", ⇧⌘H. Off: a workspace picked
 // (`leaveHome`), the search, the house or "Home" again, the Dashboard's tab
 // asked for. Home is kept for the run of the window only: it is never saved,
-// and the app always opens on the workspace.
+// and an ordinary launch shows Overview before the window appears.
 //
 // While Home is on, the keyboard is in Home: none of it goes to a view that
 // Home covers. When something gives the keyboard to such a view anyway (a new
