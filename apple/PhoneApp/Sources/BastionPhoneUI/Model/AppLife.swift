@@ -168,7 +168,12 @@ public final class AppLife {
 
     // A VPN can finish connecting after the first foreground connection stopped.
     func networkChanged() {
-        guard foreground, model.hosts.contains(where: { $0.row == .noTailnet }), model.hasTailnet() else { return }
+        guard foreground else { return }
+        if model.hosts.isEmpty {
+            model.homeRetry += 1
+            return
+        }
+        guard model.hosts.contains(where: { $0.row == .noTailnet }), model.hasTailnet() else { return }
         for host in model.hosts where host.state == .disconnected && host.row == .noTailnet {
             model.start(recordID: host.id)
         }

@@ -81,5 +81,12 @@
 	<array>
 		<string>UIInterfaceOrientationPortrait</string>
 	</array>
+	<key>BastionHome</key>
+	<dict>
+		<key>Endpoint</key>
+		<string>charlot:55824</string>
+		<key>CertificateSHA256</key>
+		<string>90352c7ce91ac9852c0f56a2a9c33e6d40cd7cf0e8828c8ffb341306bd8534ee</string>
+	</dict>
 </dict>
 </plist>

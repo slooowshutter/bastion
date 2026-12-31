@@ -90,6 +90,9 @@ targets:
           NSAllowsArbitraryLoads: true
         # Push through Apple, on since 21 Nov (CONTRACTS-7.md 16.2 point 3).
         BastionPush: true
+        BastionHome:
+          Endpoint: "charlot:55824"
+          CertificateSHA256: "90352c7ce91ac9852c0f56a2a9c33e6d40cd7cf0e8828c8ffb341306bd8534ee"
         # Only exempt encryption: TLS of the system and signatures for
         # pairing. No export question at each TestFlight upload.
         ITSAppUsesNonExemptEncryption: false
