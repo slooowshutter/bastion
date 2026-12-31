@@ -1,5 +1,6 @@
 import BastionKit
 import SwiftUI
+import UniformTypeIdentifiers
 
 #if canImport(UIKit)
 import UIKit
@@ -18,10 +19,10 @@ private typealias S = PhoneTheme.Steps
 extension PhoneTheme {
     enum Steps {
         static let pillHeight: CGFloat = 32
-        static let pillSide: CGFloat = 12
+        static let pillSide: CGFloat = 2
         static let chevron: CGFloat = 10
         static let titleSize: CGFloat = 14
-        static let kindIcon: CGFloat = 11
+        static let kindIcon: CGFloat = 13
         static let kindGap: CGFloat = 6
         static let gap: CGFloat = 8
         static let markSize: CGFloat = 12.5
@@ -160,6 +161,18 @@ struct PhoneStep: Sendable, Equatable, Identifiable {
         editCount = line.editCount
         recordedResult = line.recordedResult
         hubCall = line.hubCall
+    }
+
+    var symbol: String {
+        guard !redacted, hubCall == nil else { return kind.symbol }
+        switch label {
+        case "Asked an agent": return "person.2"
+        case "Fetched": return "globe"
+        case "Planned": return "checklist"
+        case "Read" where preview == "view_image" || UTType(filenameExtension: (preview as NSString).pathExtension)?.conforms(to: .image) == true:
+            return "photo"
+        default: return kind.symbol
+        }
     }
 
     var spokenLabel: String {
@@ -459,7 +472,7 @@ struct PhoneStepsView: View {
                 .foregroundStyle(C.mute)
                 .rotationEffect(.degrees(open ? 90 : 0))
             Text(title)
-                .phoneFont(S.titleSize)
+                .phoneFont(S.titleSize, .medium)
                 .foregroundStyle(C.soft)
                 .lineLimit(1)
                 .layoutPriority(1)
@@ -486,9 +499,7 @@ struct PhoneStepsView: View {
         }
         .padding(.horizontal, S.pillSide)
         .frame(minHeight: S.pillHeight)
-        .background(Capsule().fill(C.surface))
-        .overlay(Capsule().strokeBorder(C.line, lineWidth: PhoneTheme.Metric.hairline))
-        .contentShape(Capsule())
+        .contentShape(Rectangle())
         .tapTarget(height: S.pillHeight)
     }
 
@@ -562,7 +573,7 @@ struct PhoneStepsView: View {
 
     private func rowLine(_ step: PhoneStep, below: Bool = false) -> some View {
         HStack(spacing: S.gap) {
-            Image(systemName: step.kind.symbol)
+            Image(systemName: shown.contains(step.id) ? "minus" : step.symbol)
                 .phoneFont(S.icon)
                 .foregroundStyle(C.soft)
                 .frame(width: S.iconWidth)

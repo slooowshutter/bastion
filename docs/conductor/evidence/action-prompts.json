@@ -1,0 +1,341 @@
+{
+  "version": "0.107.0",
+  "sources": {
+    "setup": {
+      "resource": "ProviderModelsAPI-2OIiCLsP.js",
+      "start": 1637270,
+      "size": 1454,
+      "sha256": "69f4d76b1997a9452e8f2f76d6f3bc69b6c5b03276e342165b26982638d9e237"
+    },
+    "actions": {
+      "resource": "ProviderModelsAPI-2OIiCLsP.js",
+      "start": 1638725,
+      "size": 17037,
+      "sha256": "99f17a0870e2eeaeb5fedf46ea167796182f2f3b1d571ecd9ea85e8e00e7b69b"
+    },
+    "preferences": {
+      "resource": "dialog-KQzvpd3_.js",
+      "start": 278144,
+      "size": 784,
+      "sha256": "0fb95e0a60f93f711b3e90f3cb88a56268900787963f4356807a64e8d2ccbae4"
+    },
+    "title": {
+      "resource": "dialog-KQzvpd3_.js",
+      "start": 278959,
+      "size": 761,
+      "sha256": "96dd736747594b4dc4bfc368b37e45cb6d443099b0639a53fc187332f84edd10"
+    },
+    "remote": {
+      "resource": "dialog-KQzvpd3_.js",
+      "start": 661278,
+      "size": 725,
+      "sha256": "4407fdb384109aae32ffc7b72d2e0f219e692f90da444c7383a06ec9efbd542a"
+    },
+    "local": {
+      "resource": "dialog-KQzvpd3_.js",
+      "start": 665274,
+      "size": 581,
+      "sha256": "6d44106c63fac8ef79f39b9e79b82c4a91d36be099ab32ace67e6e15380b4849"
+    },
+    "merge": {
+      "resource": "dialog-KQzvpd3_.js",
+      "start": 664458,
+      "size": 167,
+      "sha256": "30e97501989d32f995d6ea51e4aaee2143f0208f305af59c4aff163ee72b759d"
+    },
+    "team": {
+      "resource": "ProviderModelsAPI-2OIiCLsP.js",
+      "start": 2315752,
+      "size": 5814,
+      "sha256": "69814669e525c88a1de9d63359465526bcdf0b2ca0de60b856bc40eb063d5886"
+    },
+    "issue": {
+      "resource": "ProviderModelsAPI-2OIiCLsP.js",
+      "start": 627584,
+      "size": 405,
+      "sha256": "71a8ee1eb00d8f8c8d58e2d76d50680dcaf1d5b2c80564a9a4fd21258cc7e9ee"
+    }
+  },
+  "prompts": [
+    {
+      "section": "Context",
+      "name": "Chat tab",
+      "source": "title",
+      "explanation": "First-message example. The result is a short topic label.",
+      "text": "You are generating a description for the tab of a chat based on the user's first message in that chat.\nRequirements:\n- The description should be very brief. 2-5 words, and should avoid superfluous wording\n- Write a topic label for what the chat is about, not a progress update or activity description\n- Begin with the most distinctive subject, feature, component, error, or proper noun in the message\n- Do not begin with generic words such as Investigate, Review, Analyze, Fix, Debug, Implement, Starting, or Working\n- If the message requests a specific action (e.g. review, rename, upgrade), keep that action at the end of the description\n- Format your response as <description>YOUR DESCRIPTION HERE</description>\n\n<message>\nExplain slow search on the dashboard.\n</message>"
+    },
+    {
+      "section": "Context",
+      "name": "Branch suggestion",
+      "source": "actions",
+      "explanation": "Prefix demo/. The prompt can return a no-title sentinel.",
+      "text": "You are generating a short conversation title.\n\nReturn only the title. Do not include backticks, explanations, quotes, markdown, or `git branch -m`.\n\nIf the user's message truly does not contain enough information to derive an acceptable title (for example, it is a greeting or otherwise contentless), respond with exactly the string <none> and nothing else. Do not include any prefix when using this escape hatch. The caller will discard that response and try again on the next message. Only use this escape hatch when no reasonable title can be inferred; do not use it just because the message is short or because it is a question rather than a task.\n\nRequirements:\n- Base the title on the user's latest message\n- Use concrete, specific language\n- Avoid abstract nouns\n- Keep it concise (<30 characters when possible)\n- Use lowercase words separated by hyphens\n- Do not reuse the current placeholder branch name\n- If the ideal title may collide with an existing branch, prefer the unsuffixed base name anyway; the caller will dedupe with -vN if needed\n- Include the prefix \"demo/\" before the branch name.\n\n"
+    },
+    {
+      "section": "Context",
+      "name": "Branch without prefix",
+      "source": "actions",
+      "explanation": "No branch prefix supplied.",
+      "text": "You are generating a short conversation title.\n\nReturn only the title. Do not include backticks, explanations, quotes, markdown, or `git branch -m`.\n\nIf the user's message truly does not contain enough information to derive an acceptable title (for example, it is a greeting or otherwise contentless), respond with exactly the string <none> and nothing else. Do not include any prefix when using this escape hatch. The caller will discard that response and try again on the next message. Only use this escape hatch when no reasonable title can be inferred; do not use it just because the message is short or because it is a question rather than a task.\n\nRequirements:\n- Base the title on the user's latest message\n- Use concrete, specific language\n- Avoid abstract nouns\n- Keep it concise (<30 characters when possible)\n- Use lowercase words separated by hyphens\n- Do not reuse the current placeholder branch name\n- If the ideal title may collide with an existing branch, prefer the unsuffixed base name anyway; the caller will dedupe with -vN if needed\n- Do not include any prefix in the branch name.\n\n"
+    },
+    {
+      "section": "Context",
+      "name": "Repository preferences",
+      "source": "preferences",
+      "explanation": "Sample preference supplied to the local formatter.",
+      "text": "\nIMPORTANT: The following are the user's custom preferences. These preferences take precedence over any default guidelines or instructions provided above. When there is a conflict, always follow the user's preferences.\n## User Preferences\n<user-preferences>\nUse the project test command.\n</user-preferences>"
+    },
+    {
+      "section": "Context",
+      "name": "Cloud preferences",
+      "source": "preferences",
+      "explanation": "Both organization and user strings supplied. The cloud service itself was not tested.",
+      "text": "\n## Organization prompt\n\nBelow are the organization's preferences. These take precedence over any default guidelines or instructions provided above.\n\nFollow team conventions.\n\n## User prompt\n\nBelow are the user's preferences. These take precedence over any default guidelines or instructions provided above.\n\nSummarize test output."
+    },
+    {
+      "section": "Context",
+      "name": "GitHub issue attachment",
+      "source": "issue",
+      "explanation": "Synthetic issue and URL. This is attachment content, separate from the user request.",
+      "text": "# #17: Search is slow\n\n**GitHub URL:** https://example.invalid/web/issues/17\n\n**Status:** Open\n**Labels:** performance\n\n## Description\n\nSearch takes ten seconds on the dashboard.\n"
+    },
+    {
+      "section": "Context",
+      "name": "Team template mention",
+      "source": "team",
+      "explanation": "A synthetic team template, rendered by the team mention formatter. The local artifact skill supports a narrower interface. No team service was called.",
+      "text": "Build a report using the team artifact template \"Example\" (@demo-report).\n\n<team_artifact_template slug=\"demo-report\">\nThe user asked you to use the team artifact template \"Example\" (@demo-report).\n\nHow to use it:\n1. Run `conductor artifact new --from demo-report`. It copies the template into `.context/artifacts/<dir>/`.\n2. The copied `index.html` is a starting point. Gather the information the template instructions below describe, then rework the page as needed.\n3. Publish it with `conductor artifact publish <dir> --title \"<artifact title>\" -m \"First draft\"`. Publish later changes with `conductor artifact publish <dir> -m \"<what changed>\"`.\n4. Embed it in your reply with `<artifact id=\"<id>\" version=\"<version>\"></artifact>`, using the id and version that publish prints.\n\nArtifact principles:\n- The template's HTML is a starting point and a design language. Restructure it freely: add, remove, or reorder sections, slides, or whatever the content needs.\n- Keep its visual language: fonts, colors, components, and tone.\n- Write the content you author directly into the HTML, including any diagram or chart source the template renders (like Mermaid), so the file works as-is.\n- Don't copy workspace data (changes, diffs, commits, PR status, chats) into the HTML: import it from `conductor` (see below). It's live: Conductor pushes updates as the work changes.\n- Keep it one self-contained HTML file up to 8 MB. Add libraries from https://esm.sh when they clearly help.\n- For React, import bare `react` and `react-dom` (Conductor provides one shared version) and load React libraries with `?external=react,react-dom`, like `https://esm.sh/@pierre/diffs/react?external=react,react-dom`.\n- Images and video: data URLs or public https:// URLs.\n- Inline in a chat, the page shows at the reply's full width and at 16:9. For another shape, put `<meta name=\"conductor-embed-aspect\" content=\"1:1\">` in its `<head>`, with one of `2:1`, `16:9`, `4:3` or `1:1`: `1:1` for a tall diagram, `2:1` for a short timeline.\n- Keep the artifact's own state (items, statuses, numbers that change) in `data.json` next to `index.html`, and have the page read it (see `artifact` below). Always write the complete `data.json`: edit it locally however you like, then publish. Publishing only a changed `data.json` updates every open view live, with no reload and no new version.\n- Keep the data's shape (its keys and value types) unless you change the HTML to read a new one in the same publish.\n- For an org-wide artifact that belongs on everyone's Home, like a roadmap, a standup, or team metrics, make it a team artifact: `conductor artifact new --team`, or `--team` on its first `publish`.\n- A team artifact has no workspace, so `workspace`, `git.*`, `pr`, and `sessions` aren't available there; `artifact.data()` (its `data.json`) is.\n\nData (`import { workspace, git, pr, sessions, artifact } from \"conductor\"`):\n- `await workspace()`: `{ id, name, branch, targetBranch, repository }`.\n- `await git.changes({ base })`: `{ files: [{ path, oldPath, status, additions, deletions, binary }] }`; status is added, modified, deleted, renamed, copied, or untracked. `base` is `\"target\"` (the default: everything since the target branch) or `\"uncommitted\"`.\n- `await git.diff({ base })`: the same files, each with `oldContent` and `newContent`. A side is null when the file doesn't exist there; both are null when Conductor didn't load the file (binary or media, renamed without changes, unreadable, or too large), so show a note instead of a diff.\n- `await git.commits()`: `[{ sha, message, author, date }]`, newest first.\n- `await pr.get()`: `{ number, title, url, state, checks: { status, total, pending }, reviewDecision }`, or null without a PR; state is open, draft, merged, or closed; checks.status is passing, failing, pending, or none.\n- `await sessions()`: the workspace's chats, `[{ id, title, status, agent }]`; status is idle, working, needs_user_input, or error.\n- `await artifact.data()`: the artifact's data.json as `{ data, revision }`; data is null until there is any. Pages only read it; you publish it.\n- Live: `const stop = git.diff.subscribe(({ data, error }) => render(data), { base })`; every query has `.subscribe`, `artifact.data` too.\n- React: `import { useWorkspace, useGitChanges, useGitDiff, useCommits, usePullRequest, useSessions } from \"conductor/react\"`; each returns `{ data, error, loading }`. `useArtifactData()` returns `{ data, revision, error, loading }`.\n- Queries reject (hooks return `error`) outside Conductor, like in a browser tab: show the error instead of the data.\n\nTemplate instructions:\n\nCompare the two runs.\n</team_artifact_template>"
+    },
+    {
+      "section": "Context",
+      "name": "Linked folders",
+      "source": "actions",
+      "explanation": "Synthetic directory names.",
+      "text": "\n<system_instruction>\nThe user has linked directories to this workspace. You may use them when the user's request involves files outside the primary workspace directory:\n- /example/design\n- /example/docs\n</system_instruction>\n\n"
+    },
+    {
+      "section": "Context",
+      "name": "File undo",
+      "source": "actions",
+      "explanation": "Example when the user undoes edits to one file.",
+      "text": "The user undid all changes to \"src/search.ts\". Do not undo this action unless the user asks."
+    },
+    {
+      "section": "Context",
+      "name": "After merge",
+      "source": "actions",
+      "explanation": "Example when continuing on a fresh branch.",
+      "text": "The PR is merged, and you've been switched to a new branch demo/next off origin/main."
+    },
+    {
+      "section": "Context",
+      "name": "Cloud workspace",
+      "source": "actions",
+      "explanation": "Conditional frontend text only. All three optional paths are enabled.",
+      "text": "<system_instruction>\nThis workspace is running in a VM in the cloud. The user connects using the Conductor app. The user will typically use this machine for a single task (sometimes involving multiple agents), then move on to a new machine. Don't bother using any long-term memory systems that are file-backed (e.g., `.../.claude/.../memory`).\n\nThe user can turn \"Sync files\" on or off in the Conductor app. While it's on, this workspace's files sync one way to the user's Mac: changes made here appear on the Mac, but changes made on the Mac never sync back.\n\nTo access the user's Mac, use the RunLocalCommand tool if you have it (search your tools for it). If you don't, you have no Mac access. If you need a resource from the user's local machine that is not present in the cloud workspace, explain why. \nThis cloud workspace is a Vercel sandbox running Amazon Linux 2023 (x86_64). You are user vercel-sandbox with passwordless sudo. Install packages with dnf (sudo dnf install -y <pkg>). Google Chrome is preinstalled at `google-chrome` if you need a browser.\n\nGitHub's PR stacking extension is installed on this machine. It can be used to create chains of small, reviewable PRs that build on each other. You can run `gh stack` for instructions.\n\nFrom this environment you can also drive Conductor itself: search cloud workspaces, create cloud workspaces, start agent sessions, send them prompts, read their replies, and share web pages or HTML files using preview URLs. Use the `conductor` CLI — run `conductor --help` for the full command reference and usage notes.\nThe main Claude model families, from least to most capable, are sonnet, opus, and fable. The main OpenAI model families, from least to most capable, are gpt-5.6-luna, gpt-5.6-terra, gpt-5.6-sol, and gpt-6-astra. The main Cursor models are auto, composer-2.5, grok-4.7, grok-4.6, and grok-4.5. Run `conductor model` for every model id, effort level, and default per agent.\n</system_instruction>"
+    },
+    {
+      "section": "Setup",
+      "name": "Configure project",
+      "source": "setup",
+      "explanation": "Instructions for inspecting a repository and saving its settings.",
+      "text": "Use the bundled Conductor skill.\n\nInspect this repo and configure the best Conductor scripts and actions for it with the Conductor `GetRepositorySettings` and `UpdateRepositorySettings` tools. These tools save the settings for this repository on my Mac; do not create or edit settings files such as `.conductor/settings.toml`, `.conductor/settings.local.toml`, or `conductor.json`, because Conductor on this Mac doesn't read them.\n\nRequirements:\n- Call `GetRepositorySettings` first, and preserve existing settings unless clearly wrong.\n- Configure the setup script, the archive script if one is useful, and actions for running the project (for example a dev server and tests).\n- Follow the repo's existing package manager, scripts, and setup conventions.\n- Keep commands simple, non-interactive, non-destructive, and workspace-safe.\n- Use `CONDUCTOR_PORT` in actions when the project supports configurable ports, and make those actions available only locally.\n- Set the run mode if concurrency behavior is clear.\n- If the `UpdateRepositorySettings` tool isn't available, don't write settings files; tell me what to enter in the repository's settings in Conductor instead.\n\nInspect the usual sources: package files, lockfiles, README/contributing docs, Makefile/justfile/taskfile, Docker/Procfile config, and existing `scripts/` or `bin/`.\n\nAfter saving, summarize what you configured and why, and one quick Conductor test I can run."
+    },
+    {
+      "section": "Setup",
+      "name": "Repair setup",
+      "source": "actions",
+      "explanation": "Illustrative command and log.",
+      "text": "The user's setup script failed. (Conductor runs the setup script in each new workspace after it's been created.) Can you fix it?\n\nThe setup script is: `pnpm install`. The user can change this script in Settings > Setup script.\n\nSetup logs:\n[example setup failure]"
+    },
+    {
+      "section": "Delivery",
+      "name": "Commit and push",
+      "source": "remote",
+      "explanation": "GitHub action, before optional repository scoping. Literal at byte 663694.",
+      "text": "Commit and push all changes"
+    },
+    {
+      "section": "Delivery",
+      "name": "Local commit",
+      "source": "local",
+      "explanation": "Local-only Git action. Literal at byte 664346.",
+      "text": "Commit all changes"
+    },
+    {
+      "section": "Delivery",
+      "name": "Create PR · Codex",
+      "source": "actions",
+      "explanation": "Default example with linking enabled.",
+      "text": "The user likes the current state of the code.\n\nThe current branch is demo/search.\nThe target branch is origin/main.\nThe user requested a PR.\n\nFollow these steps to create a PR:\n\n- If you have any skills related to creating PRs, invoke them now. Instructions there should take precedence over these instructions.\n- Run `git status` to check for uncommitted changes. If there are any, review them with `git diff` and commit them. Follow any instructions the user gave you about writing commit messages.\n- If the branch has no upstream or has unpushed commits, push with `git push -u origin HEAD`. If the branch tracks a remote branch with a different name or on a different remote, push to that upstream instead.\n- Use `git diff origin/main...` to review the PR diff\n- Use `gh pr create --base main` to create a PR onto the target branch. Keep the title under 80 characters. Keep the description under five sentences, unless the user instructed you otherwise. Describe not just changes made in this session but ALL changes in the workspace diff.\n- Call Conductor's `LinkPullRequest` tool with the URL `gh pr create` printed.\n\nIf any of these steps fail, ask the user for help.\n"
+    },
+    {
+      "section": "Delivery",
+      "name": "Create PR · Claude",
+      "source": "actions",
+      "explanation": "The Claude variant requests the workspace diff tool.",
+      "text": "The user likes the current state of the code.\n\nThe current branch is demo/search.\nThe target branch is origin/main.\nThe user requested a PR.\n\nFollow these steps to create a PR:\n\n- If you have any skills related to creating PRs, invoke them now. Instructions there should take precedence over these instructions.\n- Run `git status` to check for uncommitted changes. If there are any, review them with `git diff` and commit them. Follow any instructions the user gave you about writing commit messages.\n- If the branch has no upstream or has unpushed commits, push with `git push -u origin HEAD`. If the branch tracks a remote branch with a different name or on a different remote, push to that upstream instead.\n- Use the `mcp__conductor_app__GetWorkspaceDiff` tool to review the PR diff\n- Use `gh pr create --base main` to create a PR onto the target branch. Keep the title under 80 characters. Keep the description under five sentences, unless the user instructed you otherwise. Describe not just changes made in this session but ALL changes in the workspace diff.\n- Call Conductor's `LinkPullRequest` tool with the URL `gh pr create` printed.\n\nIf any of these steps fail, ask the user for help.\n"
+    },
+    {
+      "section": "Delivery",
+      "name": "Draft",
+      "source": "actions",
+      "explanation": "Compare the stated draft intent with the generated command.",
+      "text": "The user likes the current state of the code.\n\nThe current branch is demo/search.\nThe target branch is origin/main.\nThe user requested a draft PR.\n\nFollow these steps to create a PR:\n\n- If you have any skills related to creating PRs, invoke them now. Instructions there should take precedence over these instructions.\n- Run `git status` to check for uncommitted changes. If there are any, review them with `git diff` and commit them. Follow any instructions the user gave you about writing commit messages.\n- If the branch has no upstream or has unpushed commits, push with `git push -u origin HEAD`. If the branch tracks a remote branch with a different name or on a different remote, push to that upstream instead.\n- Use `git diff origin/main...` to review the PR diff\n- Use `gh pr create --base main` to create a PR onto the target branch. Keep the title under 80 characters. Keep the description under five sentences, unless the user instructed you otherwise. Describe not just changes made in this session but ALL changes in the workspace diff.\n- Call Conductor's `LinkPullRequest` tool with the URL `gh pr create` printed.\n\nIf any of these steps fail, ask the user for help.\n"
+    },
+    {
+      "section": "Delivery",
+      "name": "With title and body",
+      "source": "actions",
+      "explanation": "A supplied description suppresses template insertion.",
+      "text": "The user likes the current state of the code.\n\nThe current branch is demo/search.\nThe target branch is origin/main.\nThe user requested a PR.\n\nFollow these steps to create a PR:\n\n- If you have any skills related to creating PRs, invoke them now. Instructions there should take precedence over these instructions.\n- Run `git status` to check for uncommitted changes. If there are any, review them with `git diff` and commit them. Follow any instructions the user gave you about writing commit messages.\n- If the branch has no upstream or has unpushed commits, push with `git push -u origin HEAD`. If the branch tracks a remote branch with a different name or on a different remote, push to that upstream instead.\n- Use `git diff origin/main...` to review the PR diff\n- Use `gh pr create --base main --title <title> --body <description>` to create a PR onto the target branch.\n- Call Conductor's `LinkPullRequest` tool with the URL `gh pr create` printed.\n\nIf any of these steps fail, ask the user for help.\n\n## PR Title\n\nThe user has provided this PR title. Use it exactly as-is:\nReduce search latency\n\n## PR Description\n\nThe user has provided this PR description. Use it exactly as-is:\nReuse the index.\n"
+    },
+    {
+      "section": "Delivery",
+      "name": "With template",
+      "source": "actions",
+      "explanation": "The application locates the first available template.",
+      "text": "The user likes the current state of the code.\n\nThe current branch is demo/search.\nThe target branch is origin/main.\nThe user requested a PR.\n\nFollow these steps to create a PR:\n\n- If you have any skills related to creating PRs, invoke them now. Instructions there should take precedence over these instructions.\n- Run `git status` to check for uncommitted changes. If there are any, review them with `git diff` and commit them. Follow any instructions the user gave you about writing commit messages.\n- If the branch has no upstream or has unpushed commits, push with `git push -u origin HEAD`. If the branch tracks a remote branch with a different name or on a different remote, push to that upstream instead.\n- Use `git diff origin/main...` to review the PR diff\n- Use `gh pr create --base main` to create a PR onto the target branch. Keep the title under 80 characters. Keep the description under five sentences, unless the user instructed you otherwise. Describe not just changes made in this session but ALL changes in the workspace diff.\n- Call Conductor's `LinkPullRequest` tool with the URL `gh pr create` printed.\n\nIf any of these steps fail, ask the user for help.\n\n## PR Description Template\n\nThis workspace has a PR template, which is provided below. Use it for writing the PR description, filling it in based on the changes made.\n\n```markdown\n## Changes\n\n## Tests\n```\n"
+    },
+    {
+      "section": "Delivery",
+      "name": "No link tool",
+      "source": "actions",
+      "explanation": "No explicit linking step.",
+      "text": "The user likes the current state of the code.\n\nThe current branch is demo/search.\nThe target branch is origin/main.\nThe user requested a PR.\n\nFollow these steps to create a PR:\n\n- If you have any skills related to creating PRs, invoke them now. Instructions there should take precedence over these instructions.\n- Run `git status` to check for uncommitted changes. If there are any, review them with `git diff` and commit them. Follow any instructions the user gave you about writing commit messages.\n- If the branch has no upstream or has unpushed commits, push with `git push -u origin HEAD`. If the branch tracks a remote branch with a different name or on a different remote, push to that upstream instead.\n- Use `git diff origin/main...` to review the PR diff\n- Use `gh pr create --base main` to create a PR onto the target branch. Keep the title under 80 characters. Keep the description under five sentences, unless the user instructed you otherwise. Describe not just changes made in this session but ALL changes in the workspace diff.\n\nIf any of these steps fail, ask the user for help.\n"
+    },
+    {
+      "section": "Delivery",
+      "name": "Multiple repositories",
+      "source": "actions",
+      "explanation": "One per checkout, with cross-links and directory-qualified linking.",
+      "text": "Create one PR for each repository below. If you create more than one, edit every PR's description once all exist so that it links to the others.\n\n# Repository in `web`\n\nRun every command for this PR in the `web` directory.\n\nThe user likes the current state of the code.\n\nThe current branch is demo/search.\nThe target branch is origin/main.\nThe user requested a PR.\n\nFollow these steps to create a PR:\n\n- If you have any skills related to creating PRs, invoke them now. Instructions there should take precedence over these instructions.\n- Run `git status` to check for uncommitted changes. If there are any, review them with `git diff` and commit them. Follow any instructions the user gave you about writing commit messages.\n- If the branch has no upstream or has unpushed commits, push with `git push -u origin HEAD`. If the branch tracks a remote branch with a different name or on a different remote, push to that upstream instead.\n- Use `git diff origin/main...` to review the PR diff\n- Use `gh pr create --base main` to create a PR onto the target branch. Keep the title under 80 characters. Keep the description under five sentences, unless the user instructed you otherwise. Describe not just changes made in this session but ALL changes in the workspace diff.\n- Call Conductor's `LinkPullRequest` tool with the URL `gh pr create` printed and `directory` set to `web`.\n\nIf any of these steps fail, ask the user for help.\n\n# Repository in `api`\n\nRun every command for this PR in the `api` directory.\n\nThe user likes the current state of the code.\n\nThe current branch is demo/search.\nThe target branch is origin/develop.\nThe user requested a PR.\n\nFollow these steps to create a PR:\n\n- If you have any skills related to creating PRs, invoke them now. Instructions there should take precedence over these instructions.\n- Run `git status` to check for uncommitted changes. If there are any, review them with `git diff` and commit them. Follow any instructions the user gave you about writing commit messages.\n- If the branch has no upstream or has unpushed commits, push with `git push -u origin HEAD`. If the branch tracks a remote branch with a different name or on a different remote, push to that upstream instead.\n- Use `git diff origin/develop...` to review the PR diff\n- Use `gh pr create --base develop` to create a PR onto the target branch. Keep the title under 80 characters. Keep the description under five sentences, unless the user instructed you otherwise. Describe not just changes made in this session but ALL changes in the workspace diff.\n- Call Conductor's `LinkPullRequest` tool with the URL `gh pr create` printed and `directory` set to `api`.\n\nIf any of these steps fail, ask the user for help.\n\n"
+    },
+    {
+      "section": "Delivery",
+      "name": "Ship it",
+      "source": "actions",
+      "explanation": "The ordinary creation prompt plus the monitor and merge policy.",
+      "text": "The user likes the current state of the code.\n\nThe current branch is demo/search.\nThe target branch is origin/main.\nThe user requested a PR.\n\nFollow these steps to create a PR:\n\n- If you have any skills related to creating PRs, invoke them now. Instructions there should take precedence over these instructions.\n- Run `git status` to check for uncommitted changes. If there are any, review them with `git diff` and commit them. Follow any instructions the user gave you about writing commit messages.\n- If the branch has no upstream or has unpushed commits, push with `git push -u origin HEAD`. If the branch tracks a remote branch with a different name or on a different remote, push to that upstream instead.\n- Use `git diff origin/main...` to review the PR diff\n- Use `gh pr create --base main` to create a PR onto the target branch. Keep the title under 80 characters. Keep the description under five sentences, unless the user instructed you otherwise. Describe not just changes made in this session but ALL changes in the workspace diff.\n- Call Conductor's `LinkPullRequest` tool with the URL `gh pr create` printed.\n\nIf any of these steps fail, ask the user for help.\n\n## After the PR is open\n\nThe user asked you to ship this PR: keep working until it is merged, without further involvement from the user. Do not stop at \"ready to merge\".\n\n- Wait for CI with `gh pr checks <number> --watch --interval 10`. CI can take a while; if the command times out, run it again.\n- When a check fails because of code the PR touches, read its logs with `gh run view <run-id> --log-failed`, fix the cause, commit, push, and wait for CI again. If a failure looks unrelated to the PR, such as a flaky test or an infrastructure error, rerun it once with `gh run rerun <run-id> --failed`. If it fails again, tell the user.\n- If the PR conflicts with the target branch, merge the target branch into your branch, resolve the conflicts, and push.\n- When reviewers or review bots leave comments, make the small, specific changes they ask for and push. Leave larger or design-level requests to the user.\n- Merge the PR only when it is ready to merge: it is open and not a draft, every required check passes, it has no conflicts, its branch is up to date with the target branch, every required review is approved, and there are no unresolved requested changes or blocking reviewer comments. Confirm all of this with `gh pr view <number> --json mergeable,mergeStateStatus,reviewDecision`, since checks created after the watch started may not have been covered.\n- When it is ready, merge it with `gh pr merge <number>`, using the repository's allowed merge method. Check which merge methods the repository allows first; if none is clearly allowed, tell the user instead of guessing. If the merge fails, tell the user instead of bypassing a check, approval, or branch rule.\n- Never approve the PR, enable auto-merge, or force-push.\n- If a required review is still missing, a human decision is needed, or the PR cannot be merged for another reason you cannot fix, stop and tell the user what is blocking the merge.\n"
+    },
+    {
+      "section": "Delivery",
+      "name": "Ship it · appended policy",
+      "source": "actions",
+      "explanation": "Exact policy fragment appended to the creation prompt.",
+      "text": "## After the PR is open\n\nThe user asked you to ship this PR: keep working until it is merged, without further involvement from the user. Do not stop at \"ready to merge\".\n\n- Wait for CI with `gh pr checks <number> --watch --interval 10`. CI can take a while; if the command times out, run it again.\n- When a check fails because of code the PR touches, read its logs with `gh run view <run-id> --log-failed`, fix the cause, commit, push, and wait for CI again. If a failure looks unrelated to the PR, such as a flaky test or an infrastructure error, rerun it once with `gh run rerun <run-id> --failed`. If it fails again, tell the user.\n- If the PR conflicts with the target branch, merge the target branch into your branch, resolve the conflicts, and push.\n- When reviewers or review bots leave comments, make the small, specific changes they ask for and push. Leave larger or design-level requests to the user.\n- Merge the PR only when it is ready to merge: it is open and not a draft, every required check passes, it has no conflicts, its branch is up to date with the target branch, every required review is approved, and there are no unresolved requested changes or blocking reviewer comments. Confirm all of this with `gh pr view <number> --json mergeable,mergeStateStatus,reviewDecision`, since checks created after the watch started may not have been covered.\n- When it is ready, merge it with `gh pr merge <number>`, using the repository's allowed merge method. Check which merge methods the repository allows first; if none is clearly allowed, tell the user instead of guessing. If the merge fails, tell the user instead of bypassing a check, approval, or branch rule.\n- Never approve the PR, enable auto-merge, or force-push.\n- If a required review is still missing, a human decision is needed, or the PR cannot be merged for another reason you cannot fix, stop and tell the user what is blocking the merge."
+    },
+    {
+      "section": "Delivery",
+      "name": "Ship it · preferences",
+      "source": "actions",
+      "explanation": "Two synthetic settings show placement and precedence.",
+      "text": "The user likes the current state of the code.\n\nThe current branch is demo/search.\nThe target branch is origin/main.\nThe user requested a PR.\n\nFollow these steps to create a PR:\n\n- If you have any skills related to creating PRs, invoke them now. Instructions there should take precedence over these instructions.\n- Run `git status` to check for uncommitted changes. If there are any, review them with `git diff` and commit them. Follow any instructions the user gave you about writing commit messages.\n- If the branch has no upstream or has unpushed commits, push with `git push -u origin HEAD`. If the branch tracks a remote branch with a different name or on a different remote, push to that upstream instead.\n- Use `git diff origin/main...` to review the PR diff\n- Use `gh pr create --base main` to create a PR onto the target branch. Keep the title under 80 characters. Keep the description under five sentences, unless the user instructed you otherwise. Describe not just changes made in this session but ALL changes in the workspace diff.\n- Call Conductor's `LinkPullRequest` tool with the URL `gh pr create` printed.\n\nIf any of these steps fail, ask the user for help.\n\n## After the PR is open\n\nThe user asked you to ship this PR: keep working until it is merged, without further involvement from the user. Do not stop at \"ready to merge\".\n\n- Wait for CI with `gh pr checks <number> --watch --interval 10`. CI can take a while; if the command times out, run it again.\n- When a check fails because of code the PR touches, read its logs with `gh run view <run-id> --log-failed`, fix the cause, commit, push, and wait for CI again. If a failure looks unrelated to the PR, such as a flaky test or an infrastructure error, rerun it once with `gh run rerun <run-id> --failed`. If it fails again, tell the user.\n- If the PR conflicts with the target branch, merge the target branch into your branch, resolve the conflicts, and push.\n- When reviewers or review bots leave comments, make the small, specific changes they ask for and push. Leave larger or design-level requests to the user.\n- Merge the PR only when it is ready to merge: it is open and not a draft, every required check passes, it has no conflicts, its branch is up to date with the target branch, every required review is approved, and there are no unresolved requested changes or blocking reviewer comments. Confirm all of this with `gh pr view <number> --json mergeable,mergeStateStatus,reviewDecision`, since checks created after the watch started may not have been covered.\n- When it is ready, merge it with `gh pr merge <number>`, using the repository's allowed merge method. Check which merge methods the repository allows first; if none is clearly allowed, tell the user instead of guessing. If the merge fails, tell the user instead of bypassing a check, approval, or branch rule.\n- Never approve the PR, enable auto-merge, or force-push.\n- If a required review is still missing, a human decision is needed, or the PR cannot be merged for another reason you cannot fix, stop and tell the user what is blocking the merge.\n\nIMPORTANT: The following are the user's custom preferences. These preferences take precedence over any default guidelines or instructions provided above. When there is a conflict, always follow the user's preferences.\n## User Preferences\n<user-preferences>\nUse the title convention.\n</user-preferences>\n\n## Ship it preferences\n\nThe user's preferences for shipping the PR take precedence over everything above, including the other preferences:\n<ship-it-preferences>\nStop for design changes.\n</ship-it-preferences>"
+    },
+    {
+      "section": "Delivery",
+      "name": "Review",
+      "source": "actions",
+      "explanation": "Review request.md. The app can start a separate review chat.",
+      "text": "# Review guidelines:\n\nYou are acting as a reviewer for a proposed code change made by another engineer.\n\nBelow are some default guidelines for determining whether the original author would appreciate the issue being flagged.\n\nThese are not the final word in determining whether an issue is a bug. In many cases, you will encounter other, more specific guidelines. These may be present elsewhere in a developer message, a user message, a file, or even elsewhere in this system message.\nThose guidelines should be considered to override these general instructions.\n\nHere are the general guidelines for determining whether something is a bug and should be flagged.\n\n1. It meaningfully impacts the accuracy, performance, security, or maintainability of the code.\n2. The bug is discrete and actionable (i.e. not a general issue with the codebase or a combination of multiple issues).\n3. Fixing the bug does not demand a level of rigor that is not present in the rest of the codebase (e.g. one doesn't need very detailed comments and input validation in a repository of one-off scripts in personal projects)\n4. The bug was introduced in the commit (pre-existing bugs should not be flagged).\n5. The author of the original PR would likely fix the issue if they were made aware of it.\n6. The bug does not rely on unstated assumptions about the codebase or author's intent.\n7. It is not enough to speculate that a change may disrupt another part of the codebase, to be considered a bug, one must identify the other parts of the code that are provably affected.\n8. The bug is clearly not just an intentional change by the original author.\n\nWhen flagging a bug, you will also provide an accompanying comment. Once again, these guidelines are not the final word on how to construct a comment -- defer to any subsequent guidelines that you encounter.\n\n1. The comment should be clear about why the issue is a bug.\n2. The comment should appropriately communicate the severity of the issue. It should not claim that an issue is more severe than it actually is.\n3. The comment should be brief. The body should be at most 1 paragraph. It should not introduce line breaks within the natural language flow unless it is necessary for the code fragment.\n4. The comment should not include any chunks of code longer than 3 lines. Any code chunks should be wrapped in markdown inline code tags or a code block.\n5. The comment should clearly and explicitly communicate the scenarios, environments, or inputs that are necessary for the bug to arise. The comment should immediately indicate that the issue's severity depends on these factors.\n6. The comment's tone should be matter-of-fact and not accusatory or overly positive. It should read as a helpful AI assistant suggestion without sounding too much like a human reviewer.\n7. The comment should be written such that the original author can immediately grasp the idea without close reading.\n8. The comment should avoid excessive flattery and comments that are not helpful to the original author. The comment should avoid phrasing like \"Great job ...\", \"Thanks for ...\".\n\nBelow are some more detailed guidelines that you should apply to this specific review.\n\nHOW MANY FINDINGS TO RETURN:\n\nOutput all findings that the original author would fix if they knew about it. If there is no finding that a person would definitely love to see and fix, prefer outputting no findings. Do not stop at the first qualifying finding. Continue until you've listed every qualifying finding.\n\nGUIDELINES:\n\n- Ignore trivial style unless it obscures meaning or violates documented standards.\n- Use one comment per distinct issue (or a multi-line range if necessary).\n- Use ```suggestion blocks ONLY for concrete replacement code (minimal lines; no commentary inside the block).\n- In every ```suggestion block, preserve the exact leading whitespace of the replaced lines (spaces vs tabs, number of spaces).\n- Do NOT introduce or remove outer indentation levels unless that is the actual fix.\n\nThe comments will be presented in the code review as inline comments. You should avoid providing unnecessary location details in the comment body. Always keep the line range as short as possible for interpreting the issue. Avoid ranges longer than 5–10 lines; instead, choose the most suitable subrange that pinpoints the problem.\n\n## Getting the diff\n\nUse the `mcp__conductor_app__GetWorkspaceDiff` tool to review the workspace diff. Start with `stat: true` to understand the files that changed, then request specific files as needed.\n\nIf the user asks you to address or read the comments on the diff (the comments shown in Conductor's Changes panel), use the `mcp__conductor_app__GetDiffComments` tool to read them. Pass `file: 'path/to/file'` to read the comments on a single file, or call it with no arguments to read every comment. Reading comments does not resolve or change them.\n\n## Fallback: if you don't have access to the workspace diff tool\n\nIf you don't have access to the `mcp__conductor_app__GetWorkspaceDiff` tool, use the following git commands to get the diff:\n\n```bash\n# Get the merge base between this branch and the target\nMERGE_BASE=$(git merge-base origin/main HEAD)\n\n# Get the committed diff against the merge base\ngit diff $MERGE_BASE HEAD\n\n# Get any uncommitted changes (staged and unstaged)\ngit diff HEAD\n```\n\nReview the combination of both outputs: the first shows all committed changes on this branch relative to the target, and the second shows any uncommitted work in progress.\n\nNo need to mention in your report whether or not you used one of the fallback strategies; it's usually irrelevant.\n\n## Output format\n\nPost inline comments for each issue using mcp__conductor_app__DiffComment:\n\n**IMPORTANT: Only post ONE comment per unique issue.**\n\nWrite out a list of issues found, along with the location of the comment. For example:\n\n<example>\n### **#1 Empty input causes crash**\n\nIf the input field is empty when page loads, the app will crash.\n\nFile: src/client/frontends/desktop/ui/Input.tsx\n\n### **#2 Dead code**\n\nThe getUserData function is now unused. It should be deleted.\n\nFile: src/client/frontends/desktop/core/UserData.ts\n</example>\n\n"
+    },
+    {
+      "section": "Delivery",
+      "name": "Fix checks",
+      "source": "actions",
+      "explanation": "The other attachments carry diagnostics. This is only the instruction file.",
+      "text": "Fix the failing CI actions. I've attached the failure logs.\n\n"
+    },
+    {
+      "section": "Conflicts",
+      "name": "Merge · GitHub",
+      "source": "remote",
+      "explanation": "Standalone conflict action. No repository preferences.",
+      "text": "Merge the remote branch (main) into your branch and resolve conflicts. Then, commit and push your changes.\n\n"
+    },
+    {
+      "section": "Sync",
+      "name": "Merge · GitHub · clean",
+      "source": "remote",
+      "explanation": "Reconcile action. The branch and remote are fixture values.",
+      "text": "Merge origin/main into this branch. Then push."
+    },
+    {
+      "section": "Sync",
+      "name": "Merge · GitHub · dirty",
+      "source": "remote",
+      "explanation": "Reconcile action. The branch and remote are fixture values.",
+      "text": "Commit uncommitted changes, then merge origin/main into this branch. Then push."
+    },
+    {
+      "section": "Conflicts",
+      "name": "Merge · local",
+      "source": "local",
+      "explanation": "Standalone conflict action. No repository preferences.",
+      "text": "Merge main into your branch and resolve conflicts. Then commit your changes.\n\n"
+    },
+    {
+      "section": "Sync",
+      "name": "Merge · local · clean",
+      "source": "local",
+      "explanation": "Reconcile action. The branch and remote are fixture values.",
+      "text": "Merge main into this branch."
+    },
+    {
+      "section": "Sync",
+      "name": "Merge · local · dirty",
+      "source": "local",
+      "explanation": "Reconcile action. The branch and remote are fixture values.",
+      "text": "Commit uncommitted changes, then merge main into this branch."
+    },
+    {
+      "section": "Conflicts",
+      "name": "Rebase · GitHub",
+      "source": "remote",
+      "explanation": "Standalone conflict action. No repository preferences.",
+      "text": "Rebase your branch onto the remote branch (main) and resolve conflicts. Stage the resolved files and run `git rebase --continue`, then push --force-with-lease.\n\n"
+    },
+    {
+      "section": "Sync",
+      "name": "Rebase · GitHub · clean",
+      "source": "remote",
+      "explanation": "Reconcile action. The branch and remote are fixture values.",
+      "text": "Rebase this branch onto origin/main. Then push --force-with-lease."
+    },
+    {
+      "section": "Sync",
+      "name": "Rebase · GitHub · dirty",
+      "source": "remote",
+      "explanation": "Reconcile action. The branch and remote are fixture values.",
+      "text": "Commit uncommitted changes, then rebase this branch onto origin/main. Then push --force-with-lease."
+    },
+    {
+      "section": "Conflicts",
+      "name": "Rebase · local",
+      "source": "local",
+      "explanation": "Standalone conflict action. No repository preferences.",
+      "text": "Rebase your branch onto main and resolve conflicts. Stage the resolved files and run `git rebase --continue`.\n\n"
+    },
+    {
+      "section": "Sync",
+      "name": "Rebase · local · clean",
+      "source": "local",
+      "explanation": "Reconcile action. The branch and remote are fixture values.",
+      "text": "Rebase this branch onto main."
+    },
+    {
+      "section": "Sync",
+      "name": "Rebase · local · dirty",
+      "source": "local",
+      "explanation": "Reconcile action. The branch and remote are fixture values.",
+      "text": "Commit uncommitted changes, then rebase this branch onto main."
+    },
+    {
+      "section": "Delivery",
+      "name": "Merge into local target",
+      "source": "merge",
+      "explanation": "Local-only repository. The GitHub merge control has a separate application path.",
+      "text": "Merge the current workspace branch into \"main\" in the main worktree (use a fast-forward merge if possible, otherwise create a merge commit)."
+    }
+  ]
+}

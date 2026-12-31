@@ -1,0 +1,296 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta name="conductor-embed-aspect" content="1:1">
+<title>Inside Conductor · Mac 0.107.0</title>
+<style>
+*{box-sizing:border-box}
+:root{--blue:light-dark(#3059ce,#91b1ff);--jade:light-dark(#087256,#7ad9b7);--amber:light-dark(#98550b,#edb578);--ink:var(--foreground);--sub:var(--muted-foreground);--tint:color-mix(in oklab,var(--blue) 9%,transparent);--line:var(--border);--slab:color-mix(in oklab,var(--foreground) 4%,transparent)}
+body{margin:0;font-size:clamp(13px,1.77vw,16px);line-height:1.48}
+main{max-width:1100px;margin:auto;padding:clamp(13px,3.2vw,34px)}
+button,input,select{color:inherit;font:inherit}
+button,select{cursor:pointer}
+button{border:0;background:transparent;padding:0}
+button:focus-visible,input:focus-visible,select:focus-visible{outline:2px solid var(--blue);outline-offset:2px}
+button:hover{color:var(--blue)}
+h1,h2,h3,p{margin:0}h1{font-size:1.74em;font-weight:640;letter-spacing:-.04em;line-height:1.18}h2{font-size:1.27em;letter-spacing:-.028em;line-height:1.23}h3{font-size:1em;letter-spacing:-.01em}p{line-height:1.5}small,.dim{color:var(--sub)}
+header,.line,.row{display:flex;align-items:center;gap:.7em}
+header{justify-content:space-between}
+header svg{color:var(--blue);width:2.45em;height:2.45em}
+.eyebrow,.caps{font:550 .73em/1.4 var(--font-mono,monospace);text-transform:uppercase;letter-spacing:.09em;color:var(--sub)}
+nav{display:flex;gap:clamp(12px,3.8vw,36px);border-bottom:1px solid var(--line);margin:1em 0 1.23em;overflow:auto;scrollbar-width:none}
+nav button{color:var(--sub);padding:.35em .04em .68em;white-space:nowrap;font-weight:540;font-size:.96em;border-bottom:2px solid transparent}
+nav button[aria-pressed=true]{color:var(--ink);border-color:var(--blue)}
+[hidden]{display:none!important}
+:root{--line:var(--border,#8884);--ink:var(--foreground,currentColor);--sub:var(--muted-foreground,#787880)}
+.eyebrow{margin-bottom:.4em}
+header svg{flex-shrink:0}
+nav{gap:clamp(10px,3vw,32px)}
+nav button{font-size:.91em}
+.row,.line{flex-wrap:wrap}
+.line{justify-content:space-between}
+.routes{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:5px;margin:1em 0 1.3em}
+.routes button,.tag{padding:.54em .4em;border:1px solid var(--line);border-radius:7px;font-size:.87em;font-weight:500}
+.routes [aria-pressed=true],.tag{color:var(--blue);background:var(--tint);border-color:color-mix(in oklab,var(--blue) 50%,transparent)}
+.routeGraphic{display:grid;grid-template-columns:1fr auto 1fr auto 1fr;align-items:center;gap:1.5%;padding:1.2em; border:1px solid var(--line);border-radius:13px;background-image:radial-gradient(color-mix(in oklab,var(--sub) 20%,transparent) .7px,transparent .85px);background-size:14px 14px;margin:1em 0}
+.node{background:var(--background);padding:.8em .3em;border:1px solid var(--line);border-radius:9px;line-height:1.3;display:grid;align-content:center;gap:.35em;text-align:center;font-size:.91em;min-height:5.8em}
+.node:nth-child(3){color:var(--blue);border-color:var(--blue)}
+.node:last-child{color:var(--jade)}
+.arrow{color:var(--sub)}
+.caps{font-size:.72em}
+.detail{border-left:3px solid var(--blue);padding:.08em 0 .08em .85em;margin:1.1em 0}
+.detail strong{display:block;color:var(--blue);margin-bottom:.2em}
+#refs{overflow-wrap:anywhere;max-width:100%;display:block;margin-top:1.1em}
+.link{color:var(--blue);font-weight:550;display:inline-block;text-align:left;text-decoration:underline;text-decoration-color:color-mix(in oklab,var(--blue) 35%,transparent);text-underline-offset:4px}
+.link:hover{text-decoration-color:currentColor}
+input,select{border:1px solid var(--line);border-radius:7px;background:var(--background);min-width:0;max-width:100%;padding:.6em;font-size:.92em}
+select{cursor:pointer}
+.controls{display:flex;gap:8px;margin:.8em 0;align-items:center}
+.controls input{flex:1}
+.controls select{max-width:48%}
+#sample{width:100%}
+#why{margin:.7em 0}
+pre{margin:.85em 0;background:var(--slab);white-space:pre-wrap;overflow-wrap:anywhere;line-height:1.55;font-size:.86em;padding:1.2em;border-radius:9px;user-select:text;max-height:56vh;overflow-y:auto}
+details{border-bottom:1px solid var(--line);padding:.8em 0;overflow-wrap:anywhere}
+summary{cursor:pointer;font-weight:580}
+summary:hover{color:var(--blue)}
+summary span{margin-left:.8em;font-size:.8em;color:var(--sub);font-weight:450}
+details p{margin:.65em 0 .4em;font-size:.95em;white-space:pre-wrap}
+details code{display:block;color:var(--jade);font-size:.88em;margin-top:.8em;white-space:pre-wrap}
+.source{overflow-wrap:anywhere;font-size:.8em;color:var(--sub)}
+#tip{color:var(--sub);font-size:.9em}
+#plan h3 {margin:.95em 0 .35em;font-size:1.07em}
+#plan article{padding:0 0 1em;border-bottom:1px solid var(--line)}
+#plan p+p{margin-top:.55em}
+#plan code{overflow-wrap:anywhere;font-size:.88em}
+@media(max-width:550px){
+ .routes{grid-template-columns:repeat(3,minmax(0,1fr))}
+ .routes button{padding:.55em .14em}
+ .routeGraphic{padding:.8em .55em;gap:1%}
+ .node{font-size:.84em;padding:.45em .18em;min-height:6.3em;overflow-wrap:anywhere}
+ nav{gap:0;justify-content:space-between}
+ nav button{font-size:.86em}
+ summary span{display:block;margin-left:1.5em}
+}
+</style>
+</head>
+<body>
+<main>
+<header>
+  <div><div class="eyebrow">Mac 0.107.0 &nbsp; / &nbsp; Field notes</div><h1>Inside Conductor</h1></div>
+  <svg aria-hidden="true" viewBox="0 0 42 42" fill="none" stroke="currentColor" stroke-width="2"><path d="M8 8v7q0 6 6 6h13q6 0 6 6v7M8 21v13M33 8v5q0 8-7 8"/><g fill="var(--background)"><circle cx="8" cy="7" r="4"/><circle cx="33" cy="7" r="4"/><circle cx="8" cy="35" r="4"/><circle cx="33" cy="35" r="4"/></g></svg>
+</header>
+<nav id="nav" aria-label="Field guide">
+<button aria-pressed="true">Actions</button><button>Prompts</button><button>Tools</button><button>Storage</button><button>Bastion</button>
+</nav>
+<section id="actions">
+<p class="dim">Pick a button to trace what the app does and what the agent receives.</p>
+<div class="routes" id="routes"></div>
+<div aria-live="polite">
+<div class="line"><h2 id="actionName">Ship it</h2><span class="caps" id="kind">Agent instructions</span></div>
+<div id="graph" class="routeGraphic">
+<div class="node"><small class="caps">App</small><b>Prepare files</b></div><span class="arrow">→</span><div class="node"><small class="caps">Agent</small><b>Watch CI</b></div><span class="arrow">→</span><div class="node"><small class="caps">GitHub</small><b>Merge</b></div>
+</div>
+<p id="mechanism">The app queues the creation request with instructions for fixing failures, handling review and merging. The agent can spend a long time waiting for CI.</p>
+<div class="detail"><strong>For Bastion</strong><p id="lesson">Let the engine watch for a change. Resume the worker when a failure needs judgment and keep the owner’s merge confirmation.</p></div>
+</div>
+<div class="row" id="related"></div>
+<small class="dim" id="refs"></small>
+</section>
+<section id="prompts" hidden>
+<div class="line"><h2>Prompt library</h2><small id="pcount"></small></div>
+<div class="controls"><input id="q" type="search" aria-label="Search prompts" placeholder="Search text or action"><select id="group" aria-label="Prompt section"><option value="">All sections</option></select></div>
+<select id="sample" aria-label="Choose a prompt"></select>
+<div id="reader">
+<p id="why"></p><div id="origin" class="source"></div>
+<pre id="text" tabindex="0" aria-label="Prompt text"></pre>
+</div>
+<small>Local app text and fixture outputs. Provider instructions and private user conversations are outside this collection.</small>
+</section>
+<section id="tools" hidden>
+<div class="line"><h2>Built-in tools</h2><small id="tcount"></small></div>
+<div class="controls"><input type="search" id="tq" aria-label="Search tools" placeholder="Tool, argument or description"><select id="role" aria-label="Tool set"></select></div>
+<p id="tip">Expand a tool for its description and top-level fields. A question mark indicates an optional field. Role visibility comes from the sampled chats.</p>
+<div id="toolList"></div>
+</section>
+<section id="storage" hidden>
+<div class="line"><h2>Local SQLite records</h2><small id="scount"></small></div>
+<div class="controls"><input type="search" id="sq" aria-label="Search schema" placeholder="Search table or column name"></div>
+<p class="dim">Selected table definitions only. The indexes help explain how work is identified and retries are recognized.</p>
+<div id="schemaList"></div>
+</section>
+<section id="plan" hidden>
+<h2>What I’d take into Bastion</h2>
+<p class="dim">Source review of ide · f3f5172dc · proposed changes</p>
+<article><h3>1 &nbsp; Give Merge one behavior</h3>
+<p>The Mac header can send an agent a squash instruction and tell it to mark a draft ready. The review screen and phone already prepare a target and recheck the commit on confirmation.</p>
+<p><b>Use the checked route from both Mac triggers.</b> Reject a replaced head, handle drafts separately and read the result back before displaying success.</p>
+<p class="source">WorkspaceAction.swift 27–68 · ReviewController.swift 1997–2035 · review.rs 450–489 · pulls/checked_merge.rs 44–133</p></article>
+<article><h3>2 &nbsp; Save a worker’s result before waking Chief</h3>
+<p>Chief batches up to 50 lines in memory. A failed send can lose them. A normal completion can carry only the first 4,000 bytes of the final answer.</p>
+<p><b>Store the result against the assignment and turn.</b> Keep evidence, blockers and independently observed Git state. Reuse the same delivery ID after restart. Keep existing plan lanes out of this second delivery path.</p>
+<p class="source">chief/mod.rs 632–680 · chief/wake.rs 326–379 and 597–661 · CONTRACTS-30.md section 6</p></article>
+<article><h3>3 &nbsp; Let the engine wait for checks</h3>
+<p>The local Ship it prompt asks the agent to watch CI. Chief’s plan runner already reconstructs actions from stored state. Extend that runner to track a particular head and call the worker only when it can help.</p>
+<p class="source">chief/run_step.rs 1–34 · chief/run.rs</p></article>
+<article><h3>4 &nbsp; Link proof to a revision</h3><p>Conductor stores a directory per page. Bastion reads one HTML file and verifies the workspace and revision. Preserve a self-contained version and show a useful first frame even with JavaScript disabled.</p>
+<p class="source">review/artifacts.rs 25–44 · WorkspaceArtifactPreview.swift 1–78</p></article>
+</section>
+</main>
+<script type="module">
+import { artifact } from "conductor";
+const { data } = await artifact.data();
+const $=id=>document.getElementById(id)
+const put=(id,text)=>$(id).textContent=text
+const el=(tag,text)=>{const e=document.createElement(tag);if(text!=null)e.textContent=text;return e}
+const mark=(node,n)=>Array.from(node.children).forEach((b,i)=>b.setAttribute('aria-pressed',String(i===n)))
+const tabs=['actions','prompts','tools','storage','plan']
+function show(n){
+  tabs.forEach((id,i)=>$(id).hidden=i!==n)
+  mark($('nav'),n)
+}
+Array.from($('nav').children).forEach((b,i)=>b.onclick=()=>show(i))
+const routes=[
+['Ship it','Agent instructions',['App','Prepare files','Agent','Watch CI','GitHub','Merge'],
+ 'The UI queues a creation request and attaches the shipping policy. It asks the agent to watch CI, fix failures, handle small review comments, recheck approvals and merge with an allowed method.',
+ 'Let the engine wait for a change on the exact commit. Resume the worker for a failure it can fix. Preserve owner confirmation.',
+ ['Ship it','Ship it · appended policy'],'Rendered · ProviderModelsAPI 1638725 and 1696xxx'],
+['Merge','App operation',['UI','Linked change','App','Merge route','GitHub','Remote state'],
+ 'For a linked change, the renderer can call a merge or stack-merge operation. The single route carries the workspace, review number and URL. A local-only target takes a separate agent path.',
+ 'Route the Mac header through the same prepare and confirm operation as review activity and the phone.',
+ ['Merge into local target'],'Static · renderApp 1228920 and dialog 642844. Remote execution untested.'],
+['Create PR','App + agent',['App','Build brief','Agent','Push and open','MCP','Link URL'],
+ 'The app gathers checkout, base, template and preferences. The agent gets an instruction file and a short request. The draft variant asks for a draft while the example command omits --draft.',
+ 'Check the returned draft flag, base and commit on the remote. A saved URL by itself proves only that the link was recorded.',
+ ['Create PR · Codex','Create PR · Claude','Draft','Multiple repositories'],'Rendered · ProviderModelsAPI 1638725 and 1694990'],
+['Commit','Agent instructions',['UI','Git mode','Agent','Inspect diff','Git','Commit'],
+ 'The GitHub instruction is “Commit and push all changes”. Local-only mode says “Commit all changes”. The agent supplies the actual Git steps. A separate Push control has an app route.',
+ 'Make the selected scope and destination obvious. Show the resulting commit and whether the upstream advanced.',
+ ['Commit and push','Local commit'],'Literals · dialog 663694 and 664346'],
+['Conflicts','Agent instructions',['App','Select strategy','Agent','Resolve files','Git','Continue'],
+ 'An explicit GitHub rebase asks for a lease-protected push. A local rebase omits pushing. The Ship it policy calls for merging the target and prohibits force pushes.',
+ 'Preserve the chosen strategy and the previous head. Test the resolution and check for unmerged entries before continuing.',
+ ['Merge · GitHub','Rebase · GitHub','Merge · local','Rebase · local'],'Rendered · dialog 661278 and 665274'],
+['Fix checks','App + agent',['App','Collect logs','Agent','Diagnose','Git','Repair'],
+ 'The default instruction is two short sentences. The app prepares a failure attachment for each selected job, with a status fallback when a log is unavailable.',
+ 'Tie evidence to the failed run and head. Treat log text as data. Recheck whether a newer commit already fixed the issue.',
+ ['Fix checks'],'Static and rendered · ProviderModelsAPI 1704xxx and 1718027'],
+['Review','Reviewer session',['App','New reviewer','MCP','Diff and notes','UI','Local findings'],
+ 'The review prompt requests discrete introduced bugs and one local comment per unique issue. It describes a Git fallback for committed and uncommitted changes.',
+ 'Provide the complete change set, existing findings and a stable diff revision. Require an explicit action to publish feedback externally.',
+ ['Review'],'Static and rendered · ProviderModelsAPI 1708500'],
+['Workspace','Host lifecycle',['App','Reserve ID','Git','Worktree','Host','Copy and set up'],
+ 'The app can return an initializing workspace while preparation continues. A setup error can leave the workspace ready with a separate failure reason. The first message waits for readiness.',
+ 'Show whether the folder exists, dependencies installed and the first message was accepted as separate facts.',
+ ['Worktree introduction','Multiple checkouts','Configure project','Repair setup'],'Static + schema · runtime 175798181 and 175116039'],
+['Manager','Session + MCP',['Manager','Write brief','Worker','Do task','Manager','Route result'],
+ 'Tilly used a fresh session in its own folder for research. A code change calls for an isolated checkout. The worker reports explicitly. Decisions and missing reports can wake the manager later.',
+ 'Persist the result with a stable delivery ID. Check ownership and turn identity before notifying Chief.',
+ ['Manager','Read worker','Edit worker','First input'],'Observed roles and event metadata · editing role reconstructed'],
+['Harness','Adapter',['Host','Choose runner','Harness','Run turn','App','Store events'],
+ 'Codex has app-server thread and turn operations. Claude has SDK and streaming JSON markers. OpenCode and Antigravity are grouped under ACP. Exact provider requests were not captured.',
+ 'Keep the existing agent registry. Normalize turn, tool, approval, failure and resume events while preserving the provider handle.',
+ ['Worker model choice','Guideline priority'],'Runtime integration markers · 131184948, 131759024, 130992872'],
+['Undo','Tested in Git',['Git','Index tree','Host','Private ref','Git','Restore trees'],
+ 'A disposable repository recovered the staged and unstaged versions separately, restored untracked files, kept ignored content and moved HEAD back. An in-progress merge blocked saving.',
+ 'Reuse those cases as fixture tests for the existing Bastion checkpoint implementation.',
+ ['File undo'],'Local experiment · checkpoint_probe.py and checkpointer.sh'],
+['Artifact','App tool',['Agent','Write HTML','Host','Save version','UI','Embed page'],
+ 'PublishArtifact reads the directory, associates the page with an ID and version, and returns its embed. An unchanged publish should reuse the latest version.',
+ 'Make evidence link to a revision. Bastion currently accepts a single direct HTML file, so a directory copy alone will miss it.',
+ ['Artifact introduction','Team template mention'],'Local artifact and built-in tool description · runtime 131599029']
+]
+
+const samples=data.prompts
+function display(){
+ const p=samples[Number($('sample').value)]
+ if(!p)return
+ put('text',p.text)
+ put('why',p.explanation)
+ put('origin',p.locator+' · '+p.text.length.toLocaleString()+' characters')
+ $('text').scrollTop=0
+}
+function search(){
+ const query=$('q').value.trim().toLowerCase(), group=$('group').value
+ const options=[]
+ samples.forEach((p,i)=>{
+  if(group && p.section!==group)return
+  if(![p.name,p.text,p.section,p.explanation].join(' ').toLowerCase().includes(query))return
+  options.push(new Option(p.section+' / '+p.name,String(i)))
+ })
+ $('sample').replaceChildren(...options)
+ $('sample').disabled=!options.length
+ $('reader').hidden=!options.length
+ put('pcount',options.length+' of '+samples.length)
+ if(options.length)display()
+}
+for(const section of new Set(samples.map(p=>p.section)))$('group').add(new Option(section,section))
+$('sample').onchange=display;$('q').oninput=search;$('group').onchange=search
+function choose(name){
+ $('q').value='';$('group').value='';search()
+ $('sample').value=String(samples.findIndex(p=>p.name===name))
+ display();show(1);$('sample').focus({preventScroll:true})
+ document.querySelector('main').scrollIntoView()
+}
+function trace(i){
+ const [name,kind,flow,body,lesson,links,source]=routes[i]
+ mark($('routes'),i);put('actionName',name);put('kind',kind);put('refs',source)
+ put('mechanism',body);put('lesson',lesson)
+ $('graph').querySelectorAll('.node').forEach((node,n)=>{
+  node.firstElementChild.textContent=flow[2*n];node.lastElementChild.textContent=flow[2*n+1]
+ })
+ $('related').replaceChildren()
+ for(const target of links){
+  if(!samples.some(p=>p.name===target))continue
+  const a=el('button',target+' ↗');a.className='link';a.onclick=()=>choose(target)
+  $('related').append(a)
+ }
+}
+routes.forEach(([title],i)=>{
+ const button=el('button',title);button.onclick=()=>trace(i);$('routes').append(button)
+})
+const tools=Object.entries(data.tools).sort((a,b)=>a[0].localeCompare(b[0]))
+const shown=(r,t)=>r==='all'||(r==='registry'?t.method:r==='unseen'?!t.observed?.length:t.observed?.includes(r))
+for(const [key,name] of Object.entries({all:'All names',ordinary:'Ordinary',manager:'Manager',worker:'Worker',registry:'Registry',unseen:'Static only'})){
+ if(!['all','registry','unseen'].includes(key)&&!data.roles.includes(key))continue
+ $('role').add(new Option(name+' · '+tools.filter(([,t])=>shown(key,t)).length,key))
+}
+function detail(place,name,meta){
+ const d=el('details'),s=el('summary',name)
+ s.append(el('span',meta));d.append(s);$(place).append(d)
+ return d
+}
+function findTools(){
+ const value=$('tq').value.trim().toLowerCase(),r=$('role').value
+ $('toolList').replaceChildren()
+ for(const [name,t] of tools){
+  if(!shown(r,t)||!(name+' '+JSON.stringify(t)).toLowerCase().includes(value))continue
+  const d=detail('toolList',name,t.observed?.join(' · ')||'Static only')
+  d.append(el('code',name+'('+t.keys.join(', ')+')'))
+  if(t.conductorDescription){
+   d.append(el('p','Manager wording'),el('p',t.conductorDescription),el('p','Default wording'))
+  }
+  d.append(el('p',t.description),el('small',t.method?'Registry method · '+t.method:'Observed outside the 67-entry registry'))
+ }
+ put('tcount',$('toolList').childElementCount+' of '+tools.length)
+}
+function findTables(){
+ const q=$('sq').value.trim().toLowerCase()
+ $('schemaList').replaceChildren()
+ for(const [name,t] of Object.entries(data.schema)){
+  const columns=Object.keys(t.columns)
+  if(!(name+' '+columns.join(' ')).toLowerCase().includes(q))continue
+  const d=detail('schemaList',name,columns.length+' columns')
+  d.append(el('code',t.primaryKey.length?'Primary key · '+t.primaryKey.join(', '):'No declared primary key'))
+  for(const index of t.unique)if(index.join()!==t.primaryKey.join())d.append(el('p','Unique · '+index.join(', ')))
+  d.append(el('pre',columns.map(k=>k+'   '+t.columns[k]).join(String.fromCharCode(10))))
+ }
+ put('scount',$('schemaList').childElementCount+' of '+Object.keys(data.schema).length)
+}
+$('role').onchange=findTools;$('tq').oninput=findTools;$('sq').oninput=findTables
+search();findTools();findTables();trace(0);show(0)
+</script>
+</body>
+</html>

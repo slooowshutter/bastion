@@ -93,6 +93,15 @@ final class DashboardPlans: ObservableObject {
     var openURL: @MainActor (URL) -> Void = { NSWorkspace.shared.open($0) }
     var openItem: @MainActor (_ hostID: String, _ itemID: String) -> Void
 
+    struct StopReview: Identifiable {
+        let id = UUID()
+        let key: DashboardRowKey
+        let plan: BNPlan
+        let laneID: String?
+        let session: ChiefWorkSession
+    }
+    @Published var stopReview: StopReview?
+
     /// The plans of the hosts' own state at the last `sync`.
     private var live: [DashboardRowKey: BNPlan] = [:]
     /// The fixture's pictures (`PlansFixture`): the commands of its host in memory, in place of the window's.
@@ -253,6 +262,7 @@ final class DashboardPlans: ObservableObject {
 
     /// `start_plan`: Start, or "Yes, go on".
     func start(_ key: DashboardRowKey) {
+        guard known[key]?.requiresWorkerReports != true else { return }
         var start = BNStartPlan()
         start.planID = key.id
         let word = known[key].flatMap(PlanWords.yes) == PlanWords.yesGoOn ? PlanPageWords.notGoneOn : PlanPageWords.notStarted
@@ -260,15 +270,15 @@ final class DashboardPlans: ObservableObject {
     }
 
     /// `change_plan` with `drop_task_id`: the cross of a task.
-    func drop(_ key: DashboardRowKey, taskID: String) {
+    func drop(_ key: DashboardRowKey, taskID: String, context: PlanContext? = nil) {
         var change = BNChangePlan()
         change.planID = key.id
         change.dropTaskID = taskID
-        send(key, PlanAction.drop(taskID), .changePlan(change), failed: PlanPageWords.notDropped)
+        send(key, PlanAction.drop(taskID), .changePlan(change), failed: PlanPageWords.notDropped, context: context)
     }
 
     /// `change_plan` with a step: the switch of a step.
-    func switchStep(_ key: DashboardRowKey, laneID: String, kind: BNPlanStepKind, on: Bool) {
+    func switchStep(_ key: DashboardRowKey, laneID: String, kind: BNPlanStepKind, on: Bool, context: PlanContext? = nil) {
         var step = BNPlanStepSwitch()
         step.laneID = laneID
         step.kind = kind
@@ -276,12 +286,12 @@ final class DashboardPlans: ObservableObject {
         var change = BNChangePlan()
         change.planID = key.id
         change.step = step
-        send(key, PlanAction.step(laneID, kind), .changePlan(change), failed: PlanPageWords.notSwitched)
+        send(key, PlanAction.step(laneID, kind), .changePlan(change), failed: PlanPageWords.notSwitched, context: context)
     }
 
     /// `change_plan` with an answer: the field of a question for the owner. An empty answer sends nothing.
-    func answer(_ key: DashboardRowKey, number: UInt32) {
-        let draft = PlanAction.draft(key, number)
+    func answer(_ key: DashboardRowKey, number: UInt32, context: PlanContext? = nil) {
+        let draft = PlanAction.draft(key, number, plan: context?.plan)
         let text = (drafts[draft] ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
         guard !text.isEmpty else { return }
         var answer = BNPlanAnswer()
@@ -290,13 +300,22 @@ final class DashboardPlans: ObservableObject {
         var change = BNChangePlan()
         change.planID = key.id
         change.answer = answer
-        send(key, PlanAction.answer(number), .changePlan(change), failed: PlanPageWords.notAnswered) { [weak self] in
+        send(key, PlanAction.answer(number), .changePlan(change), failed: PlanPageWords.notAnswered, context: context) { [weak self] in
             self?.drafts[draft] = nil
         }
     }
 
     /// `stop_plan`: one lane, or with `nil` the whole plan.
     func stop(_ key: DashboardRowKey, laneID: String? = nil) {
+        if let plan = known[key], let session = MacChiefWork.session(key.hostID, thread: plan.threadID, app: dashboard?.registeredApp(),
+                                                                   visible: { [weak self] in self?.front?.id == key }) {
+            stopReview = StopReview(key: key, plan: plan, laneID: laneID, session: session)
+            return
+        }
+        stopConfirmed(key, laneID: laneID)
+    }
+
+    func stopConfirmed(_ key: DashboardRowKey, laneID: String?) {
         var stop = BNStopPlan()
         stop.planID = key.id
         stop.laneID = laneID ?? ""
@@ -311,13 +330,14 @@ final class DashboardPlans: ObservableObject {
     /// Sends one command of a plan, once: while it is on its way, the same click sends nothing. The plan the host
     /// answers takes the page's place; a refusal shows under the head of the page, in the host's words.
     private func send(
-        _ key: DashboardRowKey, _ action: String, _ command: BNCommand.OneOf_Body, failed: String, sent: (@MainActor () -> Void)? = nil
+        _ key: DashboardRowKey, _ action: String, _ command: BNCommand.OneOf_Body, failed: String, context: PlanContext? = nil,
+        sent: (@MainActor () -> Void)? = nil
     ) {
         let id = Self.sendKey(key, action)
         guard let commands, !sending.contains(id) else { return }
         sending.insert(id)
         if failure?.key == key { failure = nil }
-        commands.send(key.hostID, command) { [weak self] answer in
+        let done: @MainActor (DashboardCommands.Answer) -> Void = { [weak self] answer in
             guard let self else { return }
             self.sending.remove(id)
             switch answer {
@@ -329,6 +349,25 @@ final class DashboardPlans: ObservableObject {
             case .failure(let refused):
                 self.failure = DashboardPlanFailure(key: key, text: "\(failed): \(PlanPageWords.sentence(PairSheetModel.shown(refused.text)))")
             }
+        }
+        if case .changePlan(let change) = command, known[key]?.requiresWorkerReports == true || context?.plan.requiresWorkerReports == true {
+            guard let context, context.key == key, known[key] == context.plan,
+                  let edit = change.change, let session = context.session else {
+                done(.failure(DashboardCommandFailure("The plan or its Mac changed. Review the current plan.")))
+                return
+            }
+            Task {
+                do {
+                    let updated = try await session.changePlan(edit, on: context.plan)
+                    done(.success(.plan(updated)))
+                } catch let refusal as CommandError {
+                    done(.failure(DashboardCommandFailure(refusal.message)))
+                } catch {
+                    done(.failure(DashboardCommandFailure("The Mac did not confirm the change. Review the latest plan.")))
+                }
+            }
+        } else {
+            commands.send(key.hostID, command, done)
         }
     }
 
@@ -376,5 +415,9 @@ enum PlanAction {
     static func answer(_ number: UInt32) -> String { "answer.\(number)" }
     static func stop(_ laneID: String?) -> String { laneID.map { "stop.\($0)" } ?? "stop" }
     /// Where the answer typed to a question is kept.
-    static func draft(_ key: DashboardRowKey, _ number: UInt32) -> String { "\(key.hostID).\(key.id).\(number)" }
+    static func draft(_ key: DashboardRowKey, _ number: UInt32, plan: BNPlan? = nil) -> String {
+        let id = "\(key.hostID).\(key.id).\(number)"
+        guard let plan, plan.requiresWorkerReports else { return id }
+        return id + "." + plan.workRevision.base64EncodedString()
+    }
 }

@@ -55,6 +55,8 @@ struct FollowedHost {
 final class ChatFollows {
     var chats: [ChatKey: FollowedChat] = [:]
     var order: [ChatKey] = []
+    /// The followed chats that the owner looked at last, the newest first (`ChatController.recentMax`).
+    var recent: [ChatKey] = []
     /// Chats whose stream the host ended with `NOT_FOUND`: not watched again
     /// until they stop waiting and wait again, or their host connects again,
     /// so a stream that cannot be read is not asked for at each render.
@@ -76,6 +78,14 @@ extension ChatController {
     /// longest are followed first; the others show their record's words
     /// until a place frees.
     static let followMax = 8
+
+    /// How many chats that left the front stay followed besides those, so
+    /// that going back to one shows it at once, with no replay. The same
+    /// bound as `followMax`, for the same cost.
+    static let recentMax = 8
+
+    /// How long a history that replays may bring nothing before its pane is drawn without its end.
+    static let stalledAfter = Duration.milliseconds(250)
 
     /// True when the record of a chat says it waits on the owner, as the
     /// workspaces list's mark does (`AgentDot.needsYou`): an approval, an
@@ -188,15 +198,17 @@ extension ChatController {
         adoptFollowed()
         let waiting = waitingChats().filter { slots[$0.chat.chatID]?.chat.hostID != $0.chat.hostID }
         let wanted = Set(waiting.map { ChatKey(hostID: $0.chat.hostID, chatID: $0.chat.chatID) })
+        // One that the owner looked at last stays, while its workspace is in the list.
+        follows.recent.removeAll { key in follows.chats[key].map { !isListed($0.chat) } ?? true }
         // Let go: no longer waiting, in front now, or its host is gone.
-        for key in follows.order where !wanted.contains(key) {
+        for key in follows.order where !wanted.contains(key) && !follows.recent.contains(key) {
             unfollow(key)
         }
         follows.failed.formIntersection(wanted)
         // The ones that wait longest first; the ones followed keep their places.
         let fresh = waiting.filter { follows.chats[ChatKey(hostID: $0.chat.hostID, chatID: $0.chat.chatID)] == nil }.sorted { $0.activeMs < $1.activeMs }
         for (chat, _) in fresh {
-            guard follows.order.count < Self.followMax else { break }
+            guard waitingFollows < Self.followMax else { break }
             let key = ChatKey(hostID: chat.hostID, chatID: chat.chatID)
             guard !follows.failed.contains(key), let connection = connection(chat.hostID) else { continue }
             follows.chats[key] = FollowedChat(chat: chat, model: ChatModel(chatID: chat.chatID, connection: connection), connection: connection)
@@ -206,6 +218,15 @@ extension ChatController {
             let chatID = chat.chatID
             inOrder { await connection.watchChat(chatID) }
         }
+    }
+
+    /// How many chats are followed because they wait: the recent ones have room of their own.
+    private var waitingFollows: Int { follows.order.count { !follows.recent.contains($0) } }
+
+    /// The chat is in the list of its host, in a workspace that is ready.
+    private func isListed(_ chat: ShownChat) -> Bool {
+        guard let work = workHost(chat.hostID)?.work, work.chats.contains(where: { $0.chatID == chat.chatID }) else { return false }
+        return work.workspaces.contains { $0.workspaceID == chat.workspaceID && $0.state == .ready }
     }
 
     /// Card A966b. A host whose connection was replaced, or that is ready
@@ -251,7 +272,7 @@ extension ChatController {
     /// state: its model goes to the follows before `syncSlots` lets go of
     /// its pane, which then does not unwatch it (a new watch would cost the
     /// host a new reset). With `followMax` reached, it is let go as before.
-    /// Called before `syncSlots`.
+    /// Called at the start of `syncSlots`.
     func keepLeavingChats() {
         guard followsInBackground else { return }
         let wanted = wantedChats()
@@ -260,9 +281,12 @@ extension ChatController {
         let waiting = Set(waitingChats().map { ChatKey(hostID: $0.chat.hostID, chatID: $0.chat.chatID) })
         for slot in leaving {
             let key = ChatKey(hostID: slot.chat.hostID, chatID: slot.chat.chatID)
-            guard let model = slot.model, let connection = connection(key.hostID), waiting.contains(key), follows.order.count < Self.followMax else { continue }
+            let waits = waiting.contains(key) && waitingFollows < Self.followMax
+            guard let model = slot.model, let connection = connection(key.hostID), waits || (keepsRecent && isListed(slot.chat)) else { continue }
             follows.chats[key] = FollowedChat(chat: slot.chat, model: model, connection: connection)
             follows.order.append(key)
+            // Past the bound, the one looked at the longest ago goes at the next `syncFollows`.
+            if keepsRecent { follows.recent = Array(([key] + follows.recent).prefix(Self.recentMax)) }
             slot.approvalVisit = UUID()
             slot.model = nil
         }
@@ -285,6 +309,7 @@ extension ChatController {
         guard let followed = follows.chats[key], followed.connection === connection(key.hostID) else { return false }
         follows.chats[key] = nil
         follows.order.removeAll { $0 == key }
+        follows.recent.removeAll { $0 == key }
         slot.approvalVisit = UUID()
         slot.model = followed.model
         slot.rowsAreStale = true
@@ -295,6 +320,7 @@ extension ChatController {
     private func unfollow(_ key: ChatKey) {
         let followed = follows.chats.removeValue(forKey: key)
         follows.order.removeAll { $0 == key }
+        follows.recent.removeAll { $0 == key }
         follows.behind.remove(key)
         guard let connection = followed?.connection, connection === self.connection(key.hostID) else { return }
         let chatID = key.chatID
@@ -311,7 +337,7 @@ extension ChatController {
         if behind, let slot = slots[chatID], slot.chat.hostID == hostID { slot.approvalVisit = UUID() }
         if let followed = follows.chats[key] {
             if behind { followed.approvalVisit = UUID() }
-            changed()
+            if !follows.recent.contains(key) { changed() }
         } else if !behind {
             caughtUp(key)
         }
@@ -347,7 +373,8 @@ extension ChatController {
             // Card A1901: the first text that streams ends a retry, and stores no event.
             let retrying = model.state.retry != nil
             model.receive(event)
-            guard !follows.behind.contains(key) else { return }
+            // A recent chat only waits to come back in front: the list draws its state from the host's record.
+            guard !follows.behind.contains(key), !follows.recent.contains(key) || model.state.approvals != approvals else { return }
             if model.state.approvals != approvals || model.state.lastSeq != lastSeq || model.state.sessionState != session
                 || (model.state.retry != nil) != retrying
             {

@@ -29,12 +29,21 @@ struct NeedsYouNotionTile: View {
 
     var body: some View {
         let tone = entry.notionTone
-        Image(systemName: symbol)
-            .font(.system(size: NotionMetrics.buttonIcon, weight: .medium))
-            .foregroundStyle(tone.dot.color)
-            .frame(width: 20, height: 20)
+        // The quiet design: an agent that waits or failed is a dot of its state, a test or a to-do its small glyph.
+        let stops = tone == .orange || tone == .red
+        Group {
+            if Quiet.on, stops {
+                Circle().fill(tone.quietDot).frame(width: Quiet.dot, height: Quiet.dot)
+            } else {
+                Image(systemName: symbol)
+                    .font(.system(size: Quiet.on ? 12 : NotionMetrics.buttonIcon, weight: Quiet.on ? .regular : .medium))
+                    .foregroundStyle(Quiet.on ? tone.quietDot.opacity(0.9) : tone.dot.color)
+            }
+        }
+            // In the quiet design the mark sits on the line of the title: a row's words are 13.
+            .frame(width: 20, height: Quiet.on ? 14 : 20)
             .background {
-                RoundedRectangle(cornerRadius: 7).fill(tone.wash.color)
+                RoundedRectangle(cornerRadius: 7).fill(Quiet.on ? Color.clear : tone.wash.color)
                     .frame(width: 28, height: 28)
             }
             .accessibilityLabel(tone == .red ? "Failed" : HomeNeedKind(entry).label)
@@ -49,14 +58,19 @@ struct NeedsYouCardSurface: ViewModifier {
         let radius = tone == nil ? NeedsYouOwnMetrics.cardRadius : NotionMetrics.calloutRadius
         let shape = RoundedRectangle(cornerRadius: radius, style: .continuous)
         content
-            .background(shape.fill(tone?.wash.color ?? look.card))
-            .overlay(shape.strokeBorder(look.hairline, lineWidth: 0.5))
-            .shadow(color: tone == nil ? look.shade(0.4) : .clear, radius: 1, y: 1)
+            // The quiet design: a card is a hairline on the page.
+            .background(shape.fill(Quiet.on ? Color.clear : tone?.wash.color ?? look.card))
+            .overlay(shape.strokeBorder(look.hairline, lineWidth: Quiet.on ? 1 : 0.5))
+            .shadow(color: tone == nil && !Quiet.on ? look.shade(0.4) : .clear, radius: 1, y: 1)
     }
 }
 
 extension NeedsYouButton.Look {
     @MainActor func colors(_ look: DashboardLook, tone: NotionTone?, hover: Bool) -> (fill: Color, ink: Color) {
+        // The quiet design: the one answer that counts is light, as every primary button there; the others are washes.
+        if Quiet.on, self == .solid {
+            return (Color(look.tokens.text, alpha: hover ? 1 : 0.92), Color(look.tokens.window))
+        }
         if tone != nil {
             switch self {
             case .solid: return (hover ? look.mark : look.accent, Color(NotionButton<EmptyView>.onAccent(look.tokens)))

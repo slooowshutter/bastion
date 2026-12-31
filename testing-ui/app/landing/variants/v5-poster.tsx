@@ -804,7 +804,7 @@ function Sheet({ chapter, index, env }: { chapter: Chapter; index: number; env: 
                     <motion.div className="absolute inset-0" style={{ opacity: words }}>
                         {mark ? (
                             <motion.div className="poster-mark absolute" style={{ left: mark.x, top: mark.y, opacity: figure }}>
-                                <AgentMark seed={mark.seed} size={mark.w / MARK} tile={false} working color={mark.dark ? "var(--theme-window)" : "var(--theme-accent)"} />
+                                <AgentMark seed={mark.seed} size={mark.seed === brand.mark ? mark.w : mark.w / MARK} tile={false} working color={mark.dark ? "var(--theme-window)" : "var(--theme-accent)"} />
                             </motion.div>
                         ) : null}
                         {plan?.aside && chapter.points ? (

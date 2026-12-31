@@ -11071,6 +11071,8 @@ Nothing else reaches the main chat. Several side chats can be open on one answer
 - **Not on the owner's own messages, tool outputs or the terminal** in version 1. Only the answers of the agent, where the question came from.
 - **No branch into a new full chat.** A side chat that grows is a sign for a new chat; "Send as a new chat" can come later.
 
+- [ ] **Edit and resend an earlier message in the main chat.** Let the owner go back to one of their messages and change it. On resend, delete the AI reply immediately after it and generate a fresh reply using only the chat up to the edited message.
+
 ### 105.7 Open questions, each with a proposal
 
 1. **The key.** Proposal: ⌘L with a selection (Cursor uses ⌘L for "add the selection to the chat"; it is free in Bastion, where ⌘J is Next Unread), and Return in the card to send.

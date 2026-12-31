@@ -119,9 +119,9 @@ struct NotionHeading: View {
     var body: some View {
         HStack(alignment: .firstTextBaseline, spacing: NotionMetrics.headingCountGap) {
             Text(title)
-                .font(tokens.ui(NotionMetrics.headingFont, .semibold))
-                .tracking(NotionMetrics.headingTracking * NotionMetrics.headingFont)
-                .foregroundStyle(Color(tokens.text))
+                .font(tokens.ui(NotionMetrics.headingFont, Quiet.on ? .regular : .semibold))
+                .tracking(Quiet.on ? 0 : NotionMetrics.headingTracking * NotionMetrics.headingFont)
+                .foregroundStyle(Color(Quiet.on ? tokens.soft : tokens.text))
             if let count {
                 Text("\(count)")
                     .font(tokens.ui(NotionMetrics.headingCountFont))
@@ -151,14 +151,30 @@ struct NotionTag: View {
     }
 
     var body: some View {
-        Text(text)
-            .font(tokens.ui(NotionMetrics.smallFont))
-            .foregroundStyle(NotionTone.text.color)
-            .lineLimit(1)
-            .truncationMode(.tail)
-            .padding(.horizontal, NotionMetrics.tagInset)
+        if Quiet.on {
+            // The quiet design: the tone is a dot, and the words are quiet.
+            HStack(spacing: NotionMetrics.statusGap) {
+                if tone != .default {
+                    Circle().fill(tone.quietDot).frame(width: Quiet.dot, height: Quiet.dot)
+                }
+                Text(text)
+                    .font(tokens.ui(NotionMetrics.smallFont))
+                    .foregroundStyle(Color(tokens.soft))
+                    .lineLimit(1)
+                    .truncationMode(.tail)
+            }
             .frame(height: NotionMetrics.tagHeight)
-            .background(RoundedRectangle(cornerRadius: NotionMetrics.tagRadius).fill(tone.fill.color))
+            .accessibilityElement(children: .combine)
+        } else {
+            Text(text)
+                .font(tokens.ui(NotionMetrics.smallFont))
+                .foregroundStyle(NotionTone.text.color)
+                .lineLimit(1)
+                .truncationMode(.tail)
+                .padding(.horizontal, NotionMetrics.tagInset)
+                .frame(height: NotionMetrics.tagHeight)
+                .background(RoundedRectangle(cornerRadius: NotionMetrics.tagRadius).fill(tone.fill.color))
+        }
     }
 }
 
@@ -181,17 +197,17 @@ struct NotionStatus: View {
             if busy {
                 NotionSpinner(size: NotionMetrics.statusSpinner, label: "")
             } else {
-                Circle().fill(tone.dot.color).frame(width: NotionMetrics.statusDot, height: NotionMetrics.statusDot)
+                Circle().fill(Quiet.on ? tone.quietDot : tone.dot.color).frame(width: NotionMetrics.statusDot, height: NotionMetrics.statusDot)
             }
             Text(text)
                 .font(tokens.ui(NotionMetrics.smallFont))
-                .foregroundStyle(NotionTone.text.color)
+                .foregroundStyle(Quiet.on ? Color(tokens.soft) : NotionTone.text.color)
                 .lineLimit(1)
         }
-        .padding(.leading, NotionMetrics.statusLead)
-        .padding(.trailing, NotionMetrics.statusTrail)
+        .padding(.leading, Quiet.on ? 0 : NotionMetrics.statusLead)
+        .padding(.trailing, Quiet.on ? 0 : NotionMetrics.statusTrail)
         .frame(height: NotionMetrics.statusHeight)
-        .background(Capsule().fill(tone.fill.color))
+        .background(Capsule().fill(Quiet.on ? .clear : tone.fill.color))
         .fixedSize()
         // Its words, as a text: the dot says nothing more and the spinner beside words is hidden.
         .accessibilityElement(children: .combine)

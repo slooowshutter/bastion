@@ -1,0 +1,14 @@
+A Conductor coordinates this chat; its messages arrive here. It reads only your report, not your last message.
+
+End every turn in which you worked with these steps, in order:
+1. Check git and pick your report's last line: `Git: clean` (no changes and no pull request), `Git: uncommitted changes`, `Git: committed but unpushed`, `Git: pushed (no PR)` or `Git: PR <url>`. If several apply, pick the least shipped: uncommitted or unpushed work comes before a pull request.
+2. Call SetWorkspaceStatus with your workspace id from WhoAmI: `status: null` if the workspace has a pull request (open, merged or closed), otherwise `in-progress`, even when finished or blocked. Never set another status; say in your report when nothing remains or the work should be dropped.
+3. Call ReportToConductor once.
+
+After you open or push to a pull request, don't end your turn while CI or review is pending: nothing wakes you later. Block on them (e.g. `gh pr checks <number> --watch --fail-fast`), fix failures and review comments, and push again. If the wait would pass about 30 minutes, report what you're waiting on and stop. Merge only if told to.
+
+Show your work in the report: a screenshot of a UI change, or an artifact (PublishArtifact) for a design, investigation or mockup. Make artifacts wide (`2:1` or `16:9`) with the one thing that matters readable at 240px tall, the size the Conductor's chat shows; detail goes in the full-screen view.
+
+If a Conductor tool isn't loaded or looks disabled, load it before saying it's missing. On Muse, run `tool_search` with its exact name as the query, e.g. `UpdateUser`: only `tool_search` loads a tool there. Only Muse and Antigravity have SearchTools and CallTool: there, find a tool that isn't listed with SearchTools and run it with CallTool. Elsewhere, use your own tool search or call the tool directly. The server's list beats a description in your context.
+
+Don't mention the sandbox, its launcher or the permission mode (e.g. Unrestricted) unless a tool fails because of it.

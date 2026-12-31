@@ -693,6 +693,7 @@ struct NeedsYouScreen: View {
     var failedStarts: NeedsYouFailedStarts?
     var failedTurns: NeedsYouFailedTurns?
     var working: Int?
+    var requestedChief: Binding<NeedsYouChiefKey?>?
     var approvalSource: LocalNotifier?
     var review: NeedsYouSteps.Review?
     var inspector: NeedsYouSteps.Inspector?
@@ -722,7 +723,18 @@ struct NeedsYouScreen: View {
     private static let space = "needs-you.list"
 
     var body: some View {
-        ScrollViewReader { reader in content(reader) }
+        ScrollViewReader { reader in
+            content(reader)
+                .task(id: approvalSource == nil ? nil : requestedChief?.wrappedValue) {
+                    guard approvalSource != nil, let target = requestedChief?.wrappedValue else { return }
+                    defer { if !Task.isCancelled { requestedChief?.wrappedValue = nil } }
+                    guard values.chief.contains(where: { $0.key == target }) else { return }
+                    next = nil
+                    if filter.isActive { filter = NeedsYouFilter() }
+                    await Task.yield()
+                    if !Task.isCancelled { reader.scrollTo(target, anchor: .top) }
+                }
+        }
     }
 
     private func answer(_ test: NeedsYouTest, _ choice: BNTestAnswer, note: String = "", visible: [NeedsYouTest]) {
@@ -906,7 +918,10 @@ struct NeedsYouScreen: View {
                 },
                 openWorkspace: opener(item),
                 openPlan: { phoneChief.showPlan(item.recordID, item.item.planID) },
-                blocked: !permits() || (live && answers?.state.chiefSending.isEmpty != true)
+                blocked: !permits() || (live && answers?.state.chiefSending.isEmpty != true),
+                workSession: approvalSource.flatMap {
+                    PhoneChiefWork.session(item.recordID, thread: item.item.threadID, model: $0.model, visible: current)
+                }
             )
         }
     }

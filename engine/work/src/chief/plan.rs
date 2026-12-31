@@ -33,8 +33,8 @@ use std::collections::{HashMap, HashSet};
 use bastion_agent::hub::CallOutcome;
 use bastion_agent::tools::{ChiefTool, HubTool};
 use bastion_core::limits::{
-    CHIEF_TEXT_MAX_BYTES, EVENT_NAME_MAX_BYTES, IDEA_TEXT_MAX_BYTES, IDEA_TITLE_MAX_BYTES, PLAN_BYTES_MAX, PLAN_LANES_AT_ONCE,
-    PLAN_LANES_MAX, PLAN_QUEUE_TASKS_MAX, PLAN_TASKS_MAX, PLANS_LIST_MAX,
+    CHIEF_TEXT_MAX_BYTES, CHIEF_WAKE_ANSWER_BYTES, EVENT_NAME_MAX_BYTES, IDEA_TEXT_MAX_BYTES, IDEA_TITLE_MAX_BYTES, PLAN_BYTES_MAX,
+    PLAN_LANES_AT_ONCE, PLAN_LANES_MAX, PLAN_QUEUE_TASKS_MAX, PLAN_TASKS_MAX, PLANS_LIST_MAX,
 };
 use bastion_core::{EngineError, text};
 use bastion_protocol::ids::new_id;
@@ -228,6 +228,7 @@ fn plan_schema() -> Value {
         "additionalProperties": false,
         "required": ["title", "items", "lanes"],
         "properties": {
+            "requires_worker_reports": {"type": "boolean", "description": "Set true for new work. The owner approves in the app and each worker must report its outcome."},
             "title": {"type": "string", "minLength": 1, "description": "A few words for the whole request."},
             "items": {
                 "type": "array",
@@ -274,7 +275,16 @@ fn named_schema(lane: bool) -> Value {
 /// The schema of the arguments of one of the five tools.
 fn schema_of(tool: ChiefTool) -> Value {
     match tool {
-        ChiefTool::ProposePlan => plan_schema(),
+        ChiefTool::ProposePlan => {
+            let mut schema = plan_schema();
+            schema["properties"]["requests"] = json!({"type":"array","description":"Group task and question numbers by intended outcome. Use exact owner prompt IDs from overview with owner_messages true. Items and messages can support several requests.",
+            "items":{"type":"object","additionalProperties":false,"required":["title","prompts","items"],"properties":{
+                "title":{"type":"string","minLength":1},
+                "prompts":{"type":"array","minItems":1,"items":{"type":"string","minLength":1}},
+                "items":{"type":"array","minItems":1,"items":{"type":"integer","minimum":1}}
+            }}});
+            schema
+        }
         ChiefTool::ChangePlan => change_schema(),
         ChiefTool::StopPlan => named_schema(true),
         _ => named_schema(false),
@@ -303,7 +313,7 @@ pub(crate) fn tools() -> Vec<HubTool> {
         ),
         (
             ChiefTool::StartPlan,
-            "Starts a proposed plan, once the owner said yes to this version in this chat. The engine then runs it with no help: you are woken when a lane fails, when a review says stop and when the plan ends. Also for a plan that runs, after you changed it: the owner's yes to the change.",
+            "Starts a legacy plan once the owner said yes to this version in this chat. Plans requiring worker reports must be started by the owner in the app. The engine then runs it with no help: you are woken when a lane fails, when a review says stop and when the plan ends. Also for a plan that runs, after you changed it: the owner's yes to the change.",
         ),
         (
             ChiefTool::StopPlan,
@@ -425,7 +435,16 @@ fn conform(schema: &Value, value: &Value, path: &str, errors: &mut Vec<String>) 
 /// text of the tool error, one sentence for each field that is wrong.
 fn conforming(tool: ChiefTool, arguments: &Value) -> Result<(), String> {
     let mut errors = Vec::new();
-    conform(&schema_of(tool), arguments, "", &mut errors);
+    let mut schema = schema_of(tool);
+    // A call using the original plan format keeps its original diagnostics.
+    if arguments.get("requires_worker_reports").is_none()
+        && arguments.get("requests").is_none()
+        && let Some(fields) = schema["properties"].as_object_mut()
+    {
+        fields.remove("requires_worker_reports");
+        fields.remove("requests");
+    }
+    conform(&schema, arguments, "", &mut errors);
     match errors.is_empty() {
         true => Ok(()),
         false => Err(errors.join("\n")),
@@ -515,6 +534,7 @@ fn proposed(arguments: &Value) -> pb::Plan {
         ..Default::default()
     };
     pb::Plan {
+        requires_worker_reports: arguments["requires_worker_reports"].as_bool().unwrap_or(false),
         title: word(arguments, "title"),
         items: entries(arguments, "items").iter().map(item).collect(),
         lanes: entries(arguments, "lanes").iter().map(lane).collect(),
@@ -523,6 +543,59 @@ fn proposed(arguments: &Value) -> pb::Plan {
 }
 
 // -------------------------------------------------------------- the check
+
+fn request_seeds(plan: &pb::Plan, arguments: &Value) -> Result<Vec<pb::ChiefRequest>, String> {
+    let mut seeds = Vec::new();
+    for request in entries(arguments, "requests") {
+        let mut links: Vec<_> = entries(request, "prompts")
+            .iter()
+            .filter_map(Value::as_str)
+            .map(|id| pb::ChiefWorkLink {
+                kind: pb::ChiefLinkKind::Message as i32,
+                chat_id: plan.thread_id.clone(),
+                prompt_id: id.to_owned(),
+                ..Default::default()
+            })
+            .collect();
+        for n in entries(request, "items").iter().map(number) {
+            let mut found = false;
+            for lane in &plan.lanes {
+                for task in lane.tasks.iter().filter(|t| t.items.contains(&n)) {
+                    found = true;
+                    links.push(pb::ChiefWorkLink {
+                        kind: pb::ChiefLinkKind::Task as i32,
+                        plan_id: plan.plan_id.clone(),
+                        lane_id: lane.lane_id.clone(),
+                        task_id: task.task_id.clone(),
+                        ..Default::default()
+                    });
+                }
+            }
+            if plan
+                .items
+                .iter()
+                .any(|i| i.number == n && i.kind() == pb::PlanItemKind::QuestionForOwner)
+            {
+                found = true;
+                links.push(pb::ChiefWorkLink {
+                    kind: pb::ChiefLinkKind::Question as i32,
+                    plan_id: plan.plan_id.clone(),
+                    number: n,
+                    ..Default::default()
+                });
+            }
+            if !found {
+                return Err(format!("Request item {n} must identify a task or an owner question."));
+            }
+        }
+        seeds.push(pb::ChiefRequest {
+            title: super::history::label(word(request, "title").trim()),
+            links,
+            ..Default::default()
+        });
+    }
+    Ok(seeds)
+}
 
 fn plan_word(state: pb::PlanState) -> &'static str {
     match state {
@@ -694,6 +767,9 @@ pub(crate) fn check(
 ) -> Result<Checked, EngineError> {
     let mut plan = plan;
     let mut changes = Vec::new();
+    if let Some(before) = before {
+        plan.requires_worker_reports = before.requires_worker_reports;
+    }
     let held = hold(&mut plan, before)?;
     keep_tasks(&mut plan, before, &held);
     limits(&plan)?;
@@ -839,7 +915,7 @@ fn differs(came: &pb::PlanLane, stored: &pb::PlanLane) -> Option<String> {
 
 /// The limit of `PLAN_BYTES_MAX` of rule 1: of the plan as it came, and of
 /// the plan as it is kept.
-fn fits(plan: &pb::Plan) -> Result<(), EngineError> {
+pub(super) fn fits(plan: &pb::Plan) -> Result<(), EngineError> {
     match plan.encoded_len() {
         bytes if bytes > PLAN_BYTES_MAX => Err(EngineError::invalid(format!(
             "A plan is at most {PLAN_BYTES_MAX} bytes: this one has {bytes}."
@@ -848,7 +924,72 @@ fn fits(plan: &pb::Plan) -> Result<(), EngineError> {
     }
 }
 
-/// Rule 1 of 8.3.
+/// The runner persists a report before it observes the terminal event.
+/// Budget both states, including all three copies of a failure reason.
+fn report_room(plan: &pb::Plan) -> Result<(), EngineError> {
+    if !plan.requires_worker_reports {
+        return Ok(());
+    }
+    let mut reserved = plan.clone();
+    let id = new_id();
+    reserved.work_revision = id.as_bytes().to_vec();
+    reserved.started_ms = u64::MAX;
+    reserved.ended_ms = u64::MAX;
+    for (lane, budget) in plan.lanes.iter().zip(&mut reserved.lanes) {
+        let mut last = None;
+        for (task, slot) in lane.tasks.iter().zip(&mut budget.tasks) {
+            if !matches!(task.state(), pb::PlanTaskState::Waiting | pb::PlanTaskState::Running)
+                || task.attempt.as_ref().is_some_and(|a| a.ended_ms != 0)
+            {
+                continue;
+            }
+            if super::run_step::task_text(plan, lane, task).len() > CHIEF_TEXT_MAX_BYTES {
+                return Err(EngineError::invalid(
+                    "Shorten the task or answer to leave room for the assignment and reporting instructions.",
+                ));
+            }
+            let attempt = slot.attempt.get_or_insert_with(|| pb::WorkerAttempt {
+                prompt_id: id.clone(),
+                ..Default::default()
+            });
+            if attempt.agent.is_empty() {
+                attempt.agent = super::run_step::lane_agent(lane).to_owned();
+                attempt.model.clone_from(&lane.model);
+                attempt.effort.clone_from(&lane.effort);
+                attempt.route_reason.clone_from(&lane.route_reason);
+            }
+            attempt.turn_id.clone_from(&id);
+            attempt.original_prompt_id.clone_from(&id);
+            attempt.report_only = true;
+            attempt.workspace_created_ms = u64::MAX;
+            attempt.started_ms = u64::MAX;
+            attempt.ended_ms = u64::MAX;
+            attempt.outcome = pb::WorkerOutcome::Completed as i32;
+            attempt.report.get_or_insert_with(|| pb::WorkerReport {
+                summary: " ".repeat(CHIEF_WAKE_ANSWER_BYTES),
+                ..Default::default()
+            });
+            last = Some(slot);
+        }
+        // Tasks in a lane are serial. Only one can fail, after all preceding reports.
+        if let Some(task) = last {
+            budget.chat_id.clone_from(&id);
+            budget.workspace_id.clone_from(&id);
+            budget.problem = " ".repeat(CHIEF_WAKE_ANSWER_BYTES);
+            task.problem.clone_from(&budget.problem);
+            if let Some(attempt) = &mut task.attempt {
+                attempt.diagnostic.clone_from(&budget.problem);
+            }
+        }
+    }
+    if reserved.encoded_len() > PLAN_BYTES_MAX {
+        return Err(EngineError::invalid(
+            "Leave room for worker reports by splitting this plan into smaller proposals.",
+        ));
+    }
+    Ok(())
+}
+
 fn limits(plan: &pb::Plan) -> Result<(), EngineError> {
     if plan.lanes.len() > PLAN_LANES_MAX {
         return Err(EngineError::invalid(format!(
@@ -1591,6 +1732,13 @@ fn checked_text(head: &str, checked: &Checked, next: &str) -> String {
 
 /// The answer of `propose_plan`.
 fn proposed_text(checked: &Checked) -> String {
+    if checked.plan.requires_worker_reports {
+        return checked_text(
+            "Proposed",
+            checked,
+            "Each worker must report its outcome. Show the plan and wait for the owner to start it in the app.",
+        );
+    }
     let next = format!(
         "Nothing runs before the owner's yes. Tell him what the plan holds and wait: he starts it in the app, or he says yes here and you call {}. {} prints the plan with the IDs of its lanes and its tasks.",
         ChiefTool::StartPlan.name(),
@@ -1761,6 +1909,17 @@ fn stop_lanes(plan: &mut pb::Plan, lane_id: &str, now_ms: u64) -> Result<Vec<Str
     let mut stop = |lane: &mut pb::PlanLane| {
         lane.state = pb::PlanLaneState::Stopped as i32;
         lane.waits.clear();
+        for attempt in lane
+            .tasks
+            .iter_mut()
+            .filter_map(|task| task.attempt.as_mut())
+            .filter(|a| a.ended_ms == 0)
+        {
+            attempt.outcome = pb::WorkerOutcome::Interrupted as i32;
+            attempt.ended_ms = now_ms;
+            attempt.has_resolution = false;
+            attempt.diagnostic = "Stopped by the owner.".into();
+        }
         stopped.push(lane.title.clone());
     };
     if lane_id.is_empty() {
@@ -1947,7 +2106,7 @@ impl Engine {
         let mut plan = self.stored_plan(&stop.plan_id)?;
         let lanes = stop_lanes(&mut plan, &stop.lane_id, now_ms())?;
         self.plan_changed(&plan)?;
-        Ok((plan, lanes))
+        Ok((self.stored_plan(&plan.plan_id)?, lanes))
     }
 
     /// 8.1, the rule of `start_plan`: true when the owner wrote in the
@@ -1990,14 +2149,22 @@ impl Engine {
         let mut plan = proposed(arguments);
         plan.thread_id = thread.chat_id.clone();
         let host = self.plan_host().map_err(said)?;
-        let checked = check(plan, None, &host, &mut std::iter::repeat_with(new_id), now_ms()).map_err(said)?;
-        self.plan_changed(&checked.plan).map_err(said)?;
+        let mut checked = check(plan, None, &host, &mut std::iter::repeat_with(new_id), now_ms()).map_err(said)?;
+        super::routing::recommend(self, &mut checked.plan).await.map_err(said)?;
+        report_room(&checked.plan).map_err(said)?;
+        let requests = request_seeds(&checked.plan, arguments)?;
+        let plan = checked.plan.clone();
+        self.store_blocking(move |engine| engine.publish_plan_with_requests(&plan, &requests, None))
+            .await
+            .map_err(said)?;
+        self.chief_event(ChiefEvent::PlanChanged {
+            plan_id: checked.plan.plan_id.clone(),
+        });
         Ok(proposed_text(&checked))
     }
 
     /// The tool `change_plan` (8.1).
     async fn change_plan_by_chief(&self, thread: &pb::Chat, arguments: &Value) -> Result<String, String> {
-        let _one = self.plan_changes().await;
         let before = self.own_plan(thread, arguments)?;
         if !open(&before) {
             return Err(format!(
@@ -2008,7 +2175,7 @@ impl Engine {
         let host = self.plan_host().map_err(said)?;
         // On a plan that runs this takes the owner's yes away (8.1), and an
         // idea that joins it is saved at his next yes (8.4).
-        let checked = check(
+        let mut checked = check(
             proposed(arguments),
             Some(&before),
             &host,
@@ -2016,6 +2183,12 @@ impl Engine {
             now_ms(),
         )
         .map_err(said)?;
+        super::routing::recommend(self, &mut checked.plan).await.map_err(said)?;
+        let _one = self.plan_changes().await;
+        if self.own_plan(thread, arguments)? != before {
+            return Err("The plan changed. Read the current plan and try again.".into());
+        }
+        report_room(&checked.plan).map_err(said)?;
         self.plan_changed(&checked.plan).map_err(said)?;
         Ok(changed_text(&checked))
     }
@@ -2031,6 +2204,9 @@ impl Engine {
     async fn start_plan_by_chief(&self, thread: &pb::Chat, arguments: &Value) -> Result<String, String> {
         let _one = self.plan_changes().await;
         let plan = self.own_plan(thread, arguments)?;
+        if plan.requires_worker_reports {
+            return Err("The owner must review and start this version in the app.".into());
+        }
         if let Some(why) = no_yes(&plan) {
             return Err(format!("Nothing starts: {why}."));
         }
@@ -2109,10 +2285,28 @@ impl Engine {
     /// before changes nothing, and wakes nobody.
     pub(crate) async fn change_plan(&self, change: pb::ChangePlan) -> Result<pb::Plan, EngineError> {
         let _one = self.plan_changes().await;
-        let mut plan = self.stored_plan(&change.plan_id)?;
+        let plan = self.stored_plan(&change.plan_id)?;
+        if plan.requires_worker_reports {
+            return Err(failed(
+                ErrorCode::FailedPrecondition,
+                "Open this plan in an updated app to make changes.",
+            ));
+        }
+        self.apply_plan_edit(plan, change)
+    }
+
+    pub(crate) async fn change_reported_plan(&self, edit: pb::ChangeReportedPlan) -> Result<pb::Plan, EngineError> {
+        let change = edit.change.ok_or_else(|| EngineError::invalid("Choose a plan change."))?;
+        let _one = self.plan_changes().await;
+        let plan = self.current_reported_plan(&change.plan_id, &edit.work_revision)?;
+        self.apply_plan_edit(plan, change)
+    }
+
+    fn apply_plan_edit(&self, mut plan: pb::Plan, change: pb::ChangePlan) -> Result<pb::Plan, EngineError> {
         let Some(changed) = change_by_hand(&mut plan, change.change.as_ref(), now_ms())? else {
             return Ok(plan);
         };
+        report_room(&plan)?;
         self.plan_changed(&plan)?;
         // An answer ends as the owner ended it.
         let end = match changed.ends_with(['.', '!', '?']) {
@@ -2123,7 +2317,7 @@ impl Engine {
             &plan.thread_id,
             &format!("Plan \"{}\" ({}): the owner {changed}{end}", plan.title, plan.plan_id),
         );
-        Ok(plan)
+        self.stored_plan(&plan.plan_id)
     }
 
     /// `start_plan` (8.2), the owner's yes: a `PROPOSED` plan is `RUNNING`,
@@ -2136,7 +2330,116 @@ impl Engine {
     pub(crate) async fn start_plan(&self, start: pb::StartPlan) -> Result<pb::Plan, EngineError> {
         let _one = self.plan_changes().await;
         let plan = self.stored_plan(&start.plan_id)?;
+        if plan.requires_worker_reports {
+            return Err(failed(
+                ErrorCode::FailedPrecondition,
+                "Review this plan in an updated app before starting it.",
+            ));
+        }
         Ok(self.started(plan)?.0)
+    }
+
+    fn current_reported_plan(&self, id: &str, revision: &[u8]) -> Result<pb::Plan, EngineError> {
+        let plan = self.stored_plan(id)?;
+        let snapshot = self.registry().host_snapshot();
+        if !plan.requires_worker_reports
+            || revision.is_empty()
+            || plan.work_revision != revision
+            || snapshot.plans.iter().filter(|row| row.plan_id == id).ne([&plan])
+            || !snapshot
+                .chats
+                .iter()
+                .any(|chat| chat.chat_id == plan.thread_id && self.is_thread(chat))
+        {
+            return Err(failed(ErrorCode::FailedPrecondition, "The plan changed. Review it again."));
+        }
+        Ok(plan)
+    }
+
+    pub(crate) async fn start_reported_plan(&self, start: pb::StartReportedPlan) -> Result<pb::Plan, EngineError> {
+        let proposal = self.current_reported_plan(&start.plan_id, &start.work_revision)?;
+        if let Some(reason) = no_yes(&proposal) {
+            return Err(failed(ErrorCode::FailedPrecondition, reason));
+        }
+        report_room(&proposal)?;
+        for lane in proposal.lanes.iter().filter(|lane| lane.state() == pb::PlanLaneState::Waiting) {
+            if let Some(reason) = super::routing::unavailable(self, lane).await {
+                return Err(failed(ErrorCode::FailedPrecondition, reason));
+            }
+        }
+        // Checking a provider may have allowed a revision or a stop to arrive.
+        let _one = self.plan_changes().await;
+        let plan = self.current_reported_plan(&start.plan_id, &start.work_revision)?;
+        self.started(plan)?;
+        self.stored_plan(&start.plan_id)
+    }
+
+    pub(crate) async fn resolve_worker_attempt(&self, resolve: pb::ResolveWorkerAttempt) -> Result<pb::Plan, EngineError> {
+        let resolution = resolve.resolution.trim();
+        if resolution.is_empty() || resolve.resolution.len() > CHIEF_TEXT_MAX_BYTES || resolve.prompt_id.is_empty() {
+            return Err(EngineError::invalid("Supply a resolution for the current attempt."));
+        }
+        let _one = self.plan_changes().await;
+        let mut plan = self.current_reported_plan(&resolve.plan_id, &resolve.work_revision)?;
+        let stale = || {
+            failed(
+                ErrorCode::FailedPrecondition,
+                "This assignment is no longer waiting for that resolution.",
+            )
+        };
+        if plan.state() != pb::PlanState::Running || !approved(&plan) {
+            return Err(stale());
+        }
+        let lane = plan.lanes.iter().find(|row| row.lane_id == resolve.lane_id).ok_or_else(stale)?;
+        let task = lane.tasks.iter().find(|row| row.task_id == resolve.task_id).ok_or_else(stale)?;
+        let attempt = task.attempt.as_ref().ok_or_else(stale)?;
+        let original = if attempt.original_prompt_id.is_empty() {
+            &attempt.prompt_id
+        } else {
+            &attempt.original_prompt_id
+        };
+        let workspace = self.workspace(&lane.workspace_id)?;
+        if lane.state != pb::PlanLaneState::NeedsYou as i32
+            || task.state() != pb::PlanTaskState::Running
+            || *original != resolve.prompt_id
+            || !matches!(
+                attempt.outcome(),
+                pb::WorkerOutcome::Blocked | pb::WorkerOutcome::Partial | pb::WorkerOutcome::Unconfirmed
+            )
+            || !super::worker_report::still_owned(&workspace, &plan, attempt)
+            || super::run::chat_now(self, &lane.chat_id).is_none_or(|chat| {
+                chat.workspace_id != lane.workspace_id
+                    || !super::routing::matches_lane(lane, &chat)
+                    || !super::worker_report::matches_route(attempt, &chat)
+            })
+        {
+            return Err(stale());
+        }
+        let lane = plan.lanes.iter_mut().find(|row| row.lane_id == resolve.lane_id).ok_or_else(stale)?;
+        let task = lane.tasks.iter_mut().find(|row| row.task_id == resolve.task_id).ok_or_else(stale)?;
+        task.state = pb::PlanTaskState::Waiting as i32;
+        task.problem.clear();
+        let prompt_id = new_id();
+        task.attempt = Some(pb::WorkerAttempt {
+            prompt_id: prompt_id.clone(),
+            has_resolution: true,
+            workspace_created_ms: workspace.created_ms,
+            ..Default::default()
+        });
+        lane.state = pb::PlanLaneState::Running as i32;
+        lane.problem.clear();
+        lane.waits.clear();
+        let lane = plan.lanes.iter().find(|l| l.lane_id == resolve.lane_id).ok_or_else(stale)?;
+        let task = lane.tasks.iter().find(|t| t.task_id == resolve.task_id).ok_or_else(stale)?;
+        if !super::run_step::resolution_fits(&plan, lane, task, resolution) {
+            return Err(EngineError::invalid("The assignment and resolution together are too long."));
+        }
+        report_room(&plan)?;
+        self.publish_plan_with_requests(&plan, &[], Some((&prompt_id, resolution)))?;
+        self.chief_event(ChiefEvent::PlanChanged {
+            plan_id: plan.plan_id.clone(),
+        });
+        self.stored_plan(&plan.plan_id)
     }
 
     /// `stop_plan` (8.2): stops one lane, or with an empty `lane_id` every
@@ -2268,6 +2571,52 @@ mod tests {
 
     fn checked(plan: pb::Plan) -> Checked {
         check(plan, None, &host(), &mut ids(), 1_000).expect("the check passes")
+    }
+
+    #[test]
+    fn e4801_preflight_includes_the_rendered_brief_and_the_owners_answer() -> Result<(), EngineError> {
+        let mut p = checked(plan(vec![lane("a", vec![task(1, "test", &[])])])).plan;
+        p.requires_worker_reports = true;
+        let render = |p: &pb::Plan| super::super::run_step::task_text(p, &p.lanes[0], &p.lanes[0].tasks[0]);
+        assert!(render(&p).contains("report_to_chief"));
+        let extra = CHIEF_TEXT_MAX_BYTES - render(&p).len();
+        p.lanes[0].tasks[0].prompt.push_str(&"x".repeat(extra));
+        report_room(&p)?;
+        p.lanes[0].tasks[0].prompt.push('x');
+        assert!(report_room(&p).is_err());
+        p.lanes[0].tasks[0].prompt.pop();
+        p.lanes[0].tasks[0].waits_for_item = 2;
+        let mut question = item(2, pb::PlanItemKind::QuestionForOwner, "Which?");
+        question.answer = "A".into();
+        p.items.push(question);
+        assert!(report_room(&p).is_err());
+        p.requires_worker_reports = false;
+        report_room(&p)
+    }
+
+    #[test]
+    fn e4801_budget_includes_three_failure_diagnostics_even_after_a_report_arrives() -> Result<(), EngineError> {
+        let mut p = checked(plan(vec![lane("a", vec![task(1, "test", &[])])])).plan;
+        p.requires_worker_reports = true;
+        let padding = PLAN_BYTES_MAX - p.encoded_len() - 3 * CHIEF_WAKE_ANSWER_BYTES - 2 * EVENT_NAME_MAX_BYTES;
+        p.lanes[0].tasks[0].files.push("a".repeat(padding));
+        fits(&p)?;
+        assert!(report_room(&p).is_err());
+        let task = &mut p.lanes[0].tasks[0];
+        task.state = pb::PlanTaskState::Running as i32;
+        task.attempt = Some(pb::WorkerAttempt {
+            prompt_id: new_id(),
+            report: Some(pb::WorkerReport {
+                outcome: pb::WorkerOutcome::Failed as i32,
+                summary: "x".repeat(CHIEF_WAKE_ANSWER_BYTES - EVENT_NAME_MAX_BYTES),
+                ..Default::default()
+            }),
+            ..Default::default()
+        });
+        fits(&p)?;
+        assert!(report_room(&p).is_err());
+        p.lanes[0].tasks[0].files.clear();
+        report_room(&p)
     }
 
     fn refused(plan: pb::Plan) -> String {

@@ -1,11 +1,12 @@
 import AppKit
 import BastionKit
+import Combine
 import SwiftUI
 
 // Card A941. The Appearance page, the web's `Rows` of the section `appearance` (v11-palette.tsx, with
 // `SettingRow`; the rows in v11-settings.ts), with the rows the Mac can do: "Counts on tabs", which the dock's tab
 // art reads (`DockTabArt`), and "Motion", which every place that moves reads (`Motion`). The web's other rows are
-// left out: every theme is dark ("Light or dark"), and only SF Pro ships ("Interface font").
+// left out: the default palette follows macOS, and only SF Pro ships ("Interface font").
 // Card A951: "Chat text size", which the chat's list and composer read (`chatSize`), in the web's place.
 // Part 22, card A2202: "Layout" (CONTRACTS-22.md 2.1), the first row, which writes `layout`.
 
@@ -16,11 +17,14 @@ extension SettingsPage {
     static func appearance(settings: AppearanceSettings?) -> SettingsPage {
         SettingsPage(
             id: .appearance, label: "Appearance", glyph: .palette, category: "Appearance",
-            rows: { _ in AppearanceRow.all.map(\.row) },
+            rows: { model in AppearanceRow.all.map(\.row) + (model.app == nil ? [] : [HomeConnections.row]) },
             view: { model in AnyView(AppearancePageView(model: model, settings: settings ?? .current)) },
             results: { model, found in
                 let ids = Set(found.map(\.id))
-                return AnyView(AppearanceRowList(model: model, settings: settings ?? .current, rows: AppearanceRow.all.filter { ids.contains($0.id) }))
+                return AnyView(VStack(alignment: .leading, spacing: 0) {
+                    AppearanceRowList(model: model, settings: settings ?? .current, rows: AppearanceRow.all.filter { ids.contains($0.id) })
+                    if ids.contains(HomeConnections.row.id) { HomeConnections(tokens: model.tokens, access: (settings ?? .current).home) }
+                })
             },
             store: { _ in settings ?? .current })
     }
@@ -44,9 +48,13 @@ final class AppearanceSettings: ObservableObject {
     }
 
     private let defaults: UserDefaults
+    let home: HomeAccess
+    private var homeChanges: AnyCancellable?
 
     init(defaults: UserDefaults) {
         self.defaults = defaults
+        home = HomeAccess(defaults: defaults)
+        homeChanges = home.objectWillChange.sink { [weak self] _ in self?.objectWillChange.send() }
     }
 
     /// "Counts on tabs": the changed files on the tab of Changes, the passed checks on the tab of Checks. A change
@@ -84,8 +92,7 @@ final class AppearanceSettings: ObservableObject {
         }
     }
 
-    /// The web's initial chat text size: the chat's own (`Theme.Chat.textSize`), where nothing moves.
-    static let defaultChatSize = Theme.Chat.textSize
+    static var defaultChatSize: CGFloat { Quiet.on ? 14.5 : Theme.Chat.textSize }
 
     /// A size as the page saves it: "13", "13.5".
     static func text(of size: CGFloat) -> String {
@@ -104,10 +111,18 @@ final class AppearanceSettings: ObservableObject {
 
     /// Part 22. "Layout": how the pages are built, the web's `appearance.layout` (`notion-layout/store.ts`). Classic
     /// at first. A saved value the app does not know reads as Classic.
+    private var savedLayout: PageLayout {
+        defaults.string(forKey: Key.layout.defaultsKey).flatMap(PageLayout.init(rawValue:)) ?? .classic
+    }
+
     var layout: PageLayout {
-        get { defaults.string(forKey: Key.layout.defaultsKey).flatMap(PageLayout.init(rawValue:)) ?? .classic }
+        get {
+            // The quiet design is drawn over the Sidebar and the pages of this layout only.
+            if Quiet.on, self === Self.current { return .notion }
+            return savedLayout
+        }
         set {
-            guard newValue != layout else { return }
+            guard newValue != savedLayout else { return }
             write(newValue.rawValue, .layout)
             NotificationCenter.default.post(name: Self.layoutDidChange, object: self)
         }
@@ -131,11 +146,15 @@ final class AppearanceSettings: ObservableObject {
 
 /// Card A944. "Restore the defaults" puts the web's values back; the docks lay their tabs out again.
 extension AppearanceSettings: SettingsStore {
-    var isChanged: Bool { savedChatSize != Self.defaultChatSize || !tabCounts || motion != .system || layout != .classic }
+    var isChanged: Bool {
+        savedChatSize != Self.defaultChatSize || !tabCounts || motion != .system || savedLayout != .classic
+            || !home.enabled.isEmpty || home.classifier != .rules
+    }
 
     func restore() {
         palettePreview.end()
-        if layout != .classic { layout = .classic }
+        home.restore()
+        if savedLayout != .classic { layout = .classic }
         if savedChatSize != Self.defaultChatSize { chatSize = Self.defaultChatSize }
         if !tabCounts { tabCounts = true }
         if motion != .system { motion = .system }
@@ -189,10 +208,14 @@ struct AppearanceRow: Identifiable, Sendable {
     ]
 
     /// Card A951. The choices of "Chat text size", as the web names them, in points.
-    static let chatSizes = [
-        ThemeChoice(value: "13", label: "Small"), ThemeChoice(value: "13.5", label: "Default"), ThemeChoice(value: "14.5", label: "Large"),
-        ThemeChoice(value: "15.5", label: "Larger"),
-    ]
+    static var chatSizes: [ThemeChoice] {
+        [
+            ThemeChoice(value: "13", label: "Small"),
+            ThemeChoice(value: "13.5", label: Quiet.on ? "Medium" : "Default"),
+            ThemeChoice(value: "14.5", label: Quiet.on ? "Default" : "Large"),
+            ThemeChoice(value: "15.5", label: "Larger"),
+        ]
+    }
 
     /// In the web's order: "Layout" after "Light or dark", "Chat text size" after "Interface font", the two rows
     /// the Mac leaves out.
@@ -220,6 +243,7 @@ private struct AppearancePageView: View {
     var body: some View {
         SettingsPane(model: model, title: SettingsPage.appearance.label) {
             AppearanceRowList(model: model, settings: settings, rows: AppearanceRow.all)
+            HomeConnections(tokens: model.tokens, access: settings.home).settingsRow(HomeConnections.row.id, model: model)
         }
     }
 }

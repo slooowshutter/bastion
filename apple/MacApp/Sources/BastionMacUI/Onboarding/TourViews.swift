@@ -142,7 +142,7 @@ final class TourCardView: NSView {
         didSet { shade.share = status == .done && playing ? countdown : 0 }
     }
 
-    private let face = GSFace(seed: "bastion", size: 14, tile: false)
+    private let mark = NSImageView()
     private var chapter = gsLabel("", 12.5, color: GS.soft)
     private let dots = TourDotsView()
     private var ofLabel = gsLabel("", 12.5, color: GS.mute)
@@ -159,7 +159,11 @@ final class TourCardView: NSView {
         identifier = NSUserInterfaceItemIdentifier(Self.id)
         setAccessibilityElement(true)
         setAccessibilityRole(.group)
-        [face, chapter, dots, ofLabel, titleField, bodyField].forEach(addSubview)
+        mark.image = bastionMark
+        mark.imageScaling = .scaleProportionallyUpOrDown
+        mark.setAccessibilityElement(true)
+        mark.setAccessibilityLabel("Bastion")
+        [mark, chapter, dots, ofLabel, titleField, bodyField].forEach(addSubview)
     }
 
     @available(*, unavailable)
@@ -280,7 +284,7 @@ final class TourCardView: NSView {
         let left = card.minX + pad
         let inner = card.width - 2 * pad
         var y = card.minY + Self.padTop
-        face.frame = CGRect(x: left, y: y + 2, width: 14, height: 14)
+        mark.frame = CGRect(x: left, y: y + 2, width: 14, height: 14)
         let chapterSize = fittedSize(chapter)
         chapter.frame = CGRect(x: left + 22, y: y + (18 - chapterSize.height) / 2, width: min(chapterSize.width, inner / 2), height: chapterSize.height)
         let ofSize = fittedSize(ofLabel)

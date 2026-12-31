@@ -23,7 +23,7 @@ let package = Package(
                 "BastionKit",
                 .product(name: "SwiftTerm", package: "SwiftTerm"),
             ],
-            resources: [.copy("Resources/Fixtures")],
+            resources: [.copy("Resources/Fixtures"), .copy("Resources/bastion-mark.png")],
             swiftSettings: [.swiftLanguageMode(.v6)]
         ),
         .executableTarget(

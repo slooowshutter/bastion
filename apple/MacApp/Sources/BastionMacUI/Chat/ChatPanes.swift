@@ -34,6 +34,10 @@ final class ChatPaneSlot {
     var nested: [BNAgentEvent] = []
     /// The turns that had a tool call of the kind `EDIT` (CONTRACTS-6.md 3.5).
     var editTurns: Set<String> = []
+    /// One of those turns ended in the history that replays: the files and the diff are read again at its end.
+    var editedInHistory = false
+    /// Waits for the next event of that history (`ChatController.drawIfStalled`).
+    var stall: Task<Void, Never>?
     /// The last error of a command of this chat: the line above its composer.
     var lastError: String?
     /// Card A1704b. The notice of a machine that does not answer that this
@@ -87,6 +91,8 @@ extension ChatController {
     /// let go on its host at once. A chat whose host is connected is watched
     /// there; its connection can come after its pane.
     func syncSlots() {
+        // Card A966: a chat that leaves the front while it waits stays watched, and so do the last ones looked at.
+        keepLeavingChats()
         let wanted = wantedChats()
         for (chatID, slot) in slots where !wanted.contains(slot.chat) {
             slot.forgetDataChips()

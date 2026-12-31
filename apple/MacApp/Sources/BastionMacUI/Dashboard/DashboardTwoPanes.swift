@@ -37,6 +37,7 @@ struct DashboardTwoPanes<Top: View, List: View, Front: View, Empty: View>: View 
                                 .frame(width: listWidth)
                                 .frame(maxHeight: .infinity, alignment: .top)
                                 .needsYouSurface(look)
+                                .quietPaneLine(look)
                             ScrollView(.vertical) { front() }
                                 .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
                                 .needsYouSurface(look)

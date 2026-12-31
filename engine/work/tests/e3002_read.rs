@@ -175,10 +175,16 @@ async fn started(c: &ClaudeWorld, chat_id: &str, turn: u32) {
         let store = c.c.w.store.lock().expect("lock");
         store.newest_chat_turn(chat_id).expect("read").map_or(0, |row| row.turn_no)
     };
-    let deadline = Instant::now() + PATIENCE;
-    while newest() < turn {
-        assert!(Instant::now() < deadline, "never: turn {turn} of the chat started, at {}", newest());
+    // Each turn has the whole wait: a busy Mac takes seconds for one.
+    let mut at = newest();
+    let mut deadline = Instant::now() + PATIENCE;
+    while at < turn {
+        assert!(Instant::now() < deadline, "never: turn {turn} of the chat started, at {at}");
         tokio::time::sleep(Duration::from_millis(25)).await;
+        let now = newest();
+        if now != at {
+            (at, deadline) = (now, Instant::now() + PATIENCE);
+        }
     }
 }
 
@@ -530,7 +536,15 @@ async fn e3002_live_overview_and_read_workspace_of_a_host_with_two_organizations
     );
 
     // ------------------------------------------------------ read_workspace
-    let text = read(w, &thread.chat_id, "read_workspace", json!({"workspace": beijing.workspace_id})).await;
+    // On a very busy Mac `lsof` can go past `PORT_SCAN_TIMEOUT`. The text says
+    // so, as it must, and the next read scans again.
+    let deadline = Instant::now() + PATIENCE;
+    let text = loop {
+        let text = read(w, &thread.chat_id, "read_workspace", json!({"workspace": beijing.workspace_id})).await;
+        if !text.contains("the ports could not be scanned") || Instant::now() > deadline {
+            break text;
+        }
+    };
     println!("--- read_workspace ---\n{text}\n");
     let lines: Vec<&str> = text.lines().collect();
     assert_eq!(

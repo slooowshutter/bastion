@@ -75,6 +75,22 @@ public final class DockView: NSView {
     // Temporary visibility is per window and never alters the saved layout.
     private var hiddenGroups: Set<String> = []
     private var revealedBesideMax: Set<String> = []
+    private(set) var openingChat: String?
+    private var revealedWhileOpening: Set<String> = []
+
+    // The app supplies its built-in sections. Standalone docks and
+    // the Classic layout still arrange arbitrary panels.
+    var workspaceTools: Set<String> = []
+    var fixedPanels: Bool {
+        !workspaceTools.isEmpty && AppearanceSettings.current.layout == .notion
+    }
+
+    func showOpeningChat(_ panel: String?) {
+        guard openingChat != panel else { return }
+        openingChat = panel
+        revealedWhileOpening.removeAll()
+        place()
+    }
 
     /// `layout` is the first layout and the one "Reset the layout" goes back
     /// to. A tab whose panel is not in `panels` is closed.
@@ -116,9 +132,59 @@ public final class DockView: NSView {
     /// The room of the groups: apart, they keep the gap from the window's
     /// edges too; flush, they meet the title bar on a line (as the web does).
     public var rootRect: CGRect {
-        tokens.flush
+        // The bars of the top groups are the window's top row: no line above them.
+        if Quiet.on { return bounds }
+        return tokens.flush
             ? CGRect(x: 0, y: DockMetrics.line, width: bounds.width, height: max(0, bounds.height - DockMetrics.line))
             : CGRect(x: tokens.gap, y: 0, width: max(0, bounds.width - tokens.gap * 2), height: max(0, bounds.height - tokens.gap))
+    }
+
+    // MARK: The quiet design
+    /// The room that the window keeps at the start of the bar of the group at its top left: its three
+    /// lights and the buttons beside them.
+    var topLead: CGFloat = 0
+    /// The room that the window keeps at the end of the bar of one group of the top row, for the state of
+    /// the workspace and the buttons of the window's right side.
+    var topTrail: (group: String, width: CGFloat)?
+    /// What the bar of the overview says: the workspace and its project.
+    var overviewTitle: (name: String, detail: String) = ("", "")
+    /// The overview of the workspace, which covers what the tools' group shows until the owner opens one
+    /// of its tabs. The window gives it; nil: the group shows its tabs as before.
+    var overviewView: NSView?
+    private(set) var showsOverview = true
+
+    /// The group whose place the overview takes: the one of the review's tabs, when it holds only tools. The
+    /// overview has no tabs, so a chat under it could not be reached at all.
+    var overviewGroup: DockGroup? {
+        guard Quiet.on, overviewView != nil, let group = model.group(holding: DockReviewHost.panelID(.changes)), !Self.holdsWork(group) else { return nil }
+        return group
+    }
+
+    /// True for a group with a chat, an open file or a terminal among its tabs.
+    static func holdsWork(_ group: DockGroup) -> Bool {
+        group.tabs.contains { id in ["chat:", "file:", "term:"].contains { id.hasPrefix($0) } }
+    }
+
+    /// True while the overview covers the group `id`.
+    func coversWithOverview(_ id: String) -> Bool {
+        showsOverview && overviewGroup?.id == id
+    }
+
+    /// What the window keeps of the top row, and the overview's title: the groups lay their bars out again
+    /// only when one of them changed.
+    func setTopRow(lead: CGFloat, trail: (group: String, width: CGFloat)?, title: (name: String, detail: String)) {
+        let same = lead == topLead && trail?.group == topTrail?.group && trail?.width == topTrail?.width && title == overviewTitle
+        guard !same else { return }
+        topLead = lead
+        topTrail = trail
+        overviewTitle = title
+        place()
+    }
+
+    func setOverview(_ shown: Bool) {
+        guard showsOverview != shown else { return }
+        showsOverview = shown
+        if overviewGroup != nil { place() }
     }
 
     /// The panel being dragged, if a drag is on.
@@ -126,10 +192,21 @@ public final class DockView: NSView {
     /// Where the dragged tab would land now.
     public var dropTarget: DockDropTarget? { drag?.target }
 
+
     private func visiblePlacement() -> DockPlacement {
         var layout = model
         if !revealedBesideMax.isEmpty { layout.restore() }
-        return layout.placement(in: rootRect, gap: tokens.groupGap, hidingGroups: hiddenGroups)
+        var hidden = hiddenGroups
+        // Keep Setup alive and the saved layout intact. A deliberate reveal
+        // wins, including when a late terminal changes the group's contents.
+        if let openingChat, model.group(holding: openingChat)?.active == openingChat {
+            for group in model.groups where !revealedWhileOpening.contains(group.id) {
+                if workspaceTools.contains(group.active) || group.active.hasPrefix("term:") {
+                    hidden.insert(group.id)
+                }
+            }
+        }
+        return layout.placement(in: rootRect, gap: tokens.groupGap, hidingGroups: hidden)
     }
 
     @discardableResult
@@ -151,8 +228,9 @@ public final class DockView: NSView {
             let group = model.group(holding: panel), model.groups.count > 1,
             (placement.rect(of: group.id) != nil) != visible
         else { return false }
-        let previous = (hiddenGroups, revealedBesideMax)
+        let previous = (hiddenGroups, revealedBesideMax, revealedWhileOpening)
         if visible {
+            if openingChat != nil { revealedWhileOpening.insert(group.id) }
             hiddenGroups.remove(group.id)
             if let maximized = model.maximized, group.id != maximized {
                 revealedBesideMax.insert(group.id)
@@ -163,14 +241,14 @@ public final class DockView: NSView {
         }
         let proposed = visiblePlacement()
         guard !proposed.groups.isEmpty else {
-            (hiddenGroups, revealedBesideMax) = previous
+            (hiddenGroups, revealedBesideMax, revealedWhileOpening) = previous
             return false
         }
         if let window, let focused = window.firstResponder as? NSView,
             let group = groupViews.first(where: { focused.isDescendant(of: $0.value) }),
             proposed.rect(of: group.key) == nil, !window.makeFirstResponder(nil)
         {
-            (hiddenGroups, revealedBesideMax) = previous
+            (hiddenGroups, revealedBesideMax, revealedWhileOpening) = previous
             return false
         }
         place()
@@ -245,6 +323,8 @@ public final class DockView: NSView {
     /// Applies a change by which the person used the tab of `panel`, then
     /// tells `onUse`.
     func change(using panel: String, _ body: (inout DockLayout) -> Void) {
+        // A tab of the tools' group that the person asked for shows under the overview's place.
+        if overviewGroup?.tabs.contains(panel) == true { showsOverview = false }
         change(body)
         for use in onUse { use(panel) }
     }
@@ -331,6 +411,8 @@ public final class DockView: NSView {
         let known = DockView.known(layout, in: byID)
         guard !known.groups.isEmpty else { return }
         clearVisibility()
+        openingChat = nil
+        revealedWhileOpening.removeAll()
         model = known
         place()
     }

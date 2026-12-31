@@ -11,6 +11,7 @@ public enum ShareExtensionEntry {
     /// The card of 5.2 for the items of `context`, in a hosting controller.
     /// Cancel and the end of a save complete or cancel `context`'s request.
     @MainActor public static func controller(for context: NSExtensionContext?) -> UIViewController {
+        PhoneRoot.useStudioAppearance()
         let items = context?.inputItems.compactMap { $0 as? NSExtensionItem } ?? []
         let folder = SharedFolder.standard()
         var hosts: [HostRecord] = []
@@ -34,7 +35,6 @@ public enum ShareExtensionEntry {
                 }
             })
         let controller = UIHostingController(rootView: ShareFlowCard(flow: flow).dynamicTypeSize(...PhoneTheme.largestTextSize))
-        controller.overrideUserInterfaceStyle = .dark
         controller.view.backgroundColor = UIColor(PhoneTheme.Color.surface)
         Task { await flow.load(items) }
         return controller

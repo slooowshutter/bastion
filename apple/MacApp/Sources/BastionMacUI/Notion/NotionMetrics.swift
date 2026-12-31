@@ -21,24 +21,24 @@ enum NotionMetrics {
     static let partGap: CGFloat = 36
     static let headingGap: CGFloat = 12
 
-    // Type.
+    // Type. The quiet design (`Quiet.on`) takes its own smaller sizes: 13 for a row, a heading as quiet as a label.
     /// The line at the top of a page.
-    static let lineFont: CGFloat = 18
-    static let headingFont: CGFloat = 18
-    static let headingCountFont: CGFloat = 15
-    static let headingLeading: CGFloat = 27
+    static var lineFont: CGFloat { Quiet.on ? 15 : 18 }
+    static var headingFont: CGFloat { Quiet.on ? Quiet.text : 18 }
+    static var headingCountFont: CGFloat { Quiet.on ? Quiet.text : 15 }
+    static var headingLeading: CGFloat { Quiet.on ? 20 : 27 }
     /// `tracking-[-0.01em]` of a heading.
     static let headingTracking: CGFloat = -0.01
     static let headingCountGap: CGFloat = 8
     /// Body and callouts: 14.5, lines 1.55 apart.
-    static let bodyFont: CGFloat = 14.5
+    static var bodyFont: CGFloat { Quiet.on ? Quiet.text : 14.5 }
     static let bodyLeading: CGFloat = 1.55
     /// Rows, facts, buttons.
-    static let rowFont: CGFloat = 14
+    static var rowFont: CGFloat { Quiet.on ? Quiet.text : 14 }
     /// Tags, statuses, small buttons, the segmented choices.
-    static let smallFont: CGFloat = 13
+    static var smallFont: CGFloat { Quiet.on ? 12 : 13 }
     /// Code, addresses, files.
-    static let codeFont: CGFloat = 12.5
+    static var codeFont: CGFloat { Quiet.on ? 12 : 12.5 }
 
     // A tag: a select option, 21 high, 4 round, 6 at each side.
     static let tagHeight: CGFloat = 21
@@ -55,9 +55,9 @@ enum NotionMetrics {
 
     // A button: 32 high and 12 at each side, or small, 28 and 10; its icon 15, 6 from the words. The
     // corner is the theme's button corner, as the web's `--theme-button-radius` puts on every button.
-    static let buttonHeight: CGFloat = 32
+    static var buttonHeight: CGFloat { Quiet.on ? Quiet.button : 32 }
     static let buttonInset: CGFloat = 12
-    static let smallButtonHeight: CGFloat = 28
+    static var smallButtonHeight: CGFloat { Quiet.on ? 24 : 28 }
     static let smallButtonInset: CGFloat = 10
     static let buttonIcon: CGFloat = 15
     static let buttonGap: CGFloat = 6
@@ -198,4 +198,15 @@ enum NotionTone: String, CaseIterable, Sendable {
 
     /// The words on a tag or a status of any tone: white at 88%.
     static let text = NotionPaint(NotionMetrics.white, NotionMetrics.tagTextAlpha)
+
+    /// The quiet design's dot: its four states where the tone is one of them, else Notion's dot.
+    @MainActor var quietDot: Color {
+        switch self {
+        case .blue: Color(nsColor: Quiet.run)
+        case .green: Color(nsColor: Quiet.done)
+        case .orange: Color(nsColor: Quiet.ask)
+        case .red: Color(nsColor: Quiet.fail)
+        default: dot.color
+        }
+    }
 }

@@ -99,48 +99,104 @@ struct SidebarGroupUndo {
     }
 }
 
+/// A line at the end of the list: what the owner just did, and "Undo".
 @MainActor
-final class SidebarGroupUndoView: FlippedView {
+class SidebarUndoBar: FlippedView {
     private typealias M = SidebarMetrics
+    /// The Sidebar's Undo window in testing-ui/app/variants/v11-sidebar.tsx.
+    static let time = Duration.seconds(7)
+
     private let title = shellLabel("", font: SidebarColors.font(M.headingSize, .medium), color: SidebarColors.soft)
     private let detail = shellLabel("", font: SidebarColors.font(M.headingSize), color: SidebarColors.mute)
-    private let action = SidebarQuietButton(title: "Undo", id: "sidebar.group.undo")
-    private var offer: SidebarGroupUndo?
-    private var expiry: Task<Void, Never>?
-    private var deadline: ContinuousClock.Instant?
+    private let action: SidebarQuietButton
     var height: CGFloat { M.headingHeight * 2 }
 
-    init() {
+    init(title titleID: String, detail detailID: String, action actionID: String) {
+        action = SidebarQuietButton(title: "Undo", id: actionID)
         super.init(frame: .zero)
         isHidden = true
-        title.identifier = NSUserInterfaceItemIdentifier("sidebar.group.removed")
-        detail.identifier = NSUserInterfaceItemIdentifier("sidebar.group.ungrouped")
+        title.identifier = NSUserInterfaceItemIdentifier(titleID)
+        detail.identifier = NSUserInterfaceItemIdentifier(detailID)
     }
 
     @available(*, unavailable)
     required init?(coder: NSCoder) { nil }
 
     func clear() {
-        expiry?.cancel()
-        expiry = nil
-        offer = nil
-        deadline = nil
         action.onClick = nil
+        guard !subviews.isEmpty || !isHidden else { return }
         isHidden = true
         [title, detail, action].forEach { $0.removeFromSuperview() }
         superview?.needsLayout = true
     }
 
+    /// Its words and its "Undo", with the colors of now.
+    fileprivate func fill(_ text: String, detail more: String, label: String, onUndo: @escaping @MainActor () -> Void) {
+        for part in [title, detail, action] where part.superview !== self { addSubview(part) }
+        for (field, words, color) in [(title, text, SidebarColors.soft), (detail, more, SidebarColors.mute)] {
+            field.stringValue = words
+            field.toolTip = words
+            field.textColor = color
+        }
+        action.changed(animated: false)
+        action.setAccessibilityLabel(label)
+        action.onClick = onUndo
+        needsLayout = true
+    }
+
+    /// Shows it. Its owner says when it goes, with `clear`.
+    func show(_ text: String, detail more: String, label: String, onUndo: @escaping @MainActor () -> Void) {
+        // Drawn again only for new words: a press of "Undo" can be on its way.
+        let isNew = isHidden || title.stringValue != text
+        guard isNew || detail.stringValue != more else { return }
+        fill(text, detail: more, label: label, onUndo: onUndo)
+        guard isNew else { return }
+        isHidden = false
+        superview?.needsLayout = true
+        NSAccessibility.post(
+            element: window ?? self, notification: .announcementRequested,
+            userInfo: [.announcement: text, .priority: NSAccessibilityPriorityLevel.medium.rawValue])
+    }
+
+    override func layout() {
+        super.layout()
+        let x = max(0, bounds.width - M.headingPaddingX - action.measuredWidth)
+        action.frame = NSRect(x: x, y: (bounds.height - Theme.List.buttonHeight) / 2,
+                              width: action.measuredWidth, height: Theme.List.buttonHeight)
+        let width = max(0, x - M.headingGap - M.headingPaddingX)
+        for (index, label) in [title, detail].enumerated() {
+            let h = fittedSize(label).height
+            label.frame = NSRect(x: M.headingPaddingX, y: CGFloat(index) * M.headingHeight + (M.headingHeight - h) / 2,
+                                 width: width, height: h)
+        }
+    }
+}
+
+@MainActor
+final class SidebarGroupUndoView: SidebarUndoBar {
+    private var offer: SidebarGroupUndo?
+    private var expiry: Task<Void, Never>?
+    private var deadline: ContinuousClock.Instant?
+
+    init() {
+        super.init(title: "sidebar.group.removed", detail: "sidebar.group.ungrouped", action: "sidebar.group.undo")
+    }
+
+    @available(*, unavailable)
+    required init?(coder: NSCoder) { nil }
+
+    override func clear() {
+        expiry?.cancel()
+        expiry = nil
+        offer = nil
+        deadline = nil
+        super.clear()
+    }
+
     func begin(_ undo: SidebarGroupUndo, perform: @escaping @MainActor (SidebarGroupUndo) -> Void) {
         clear()
-        [title, detail, action].forEach(addSubview)
         offer = undo
-        title.stringValue = "Removed “\(undo.group.name)”"
-        title.toolTip = title.stringValue
-        detail.stringValue = "\(undo.members.count) now in No group"
-        action.setAccessibilityLabel("Undo removal of “\(undo.group.name)”")
-        // The Sidebar's Undo window in testing-ui/app/variants/v11-sidebar.tsx.
-        let end = ContinuousClock.now.advanced(by: .seconds(7))
+        let end = ContinuousClock.now.advanced(by: Self.time)
         deadline = end
         expiry = Task { [weak self] in
             do { try await Task.sleep(until: end, clock: .continuous) }
@@ -149,7 +205,8 @@ final class SidebarGroupUndoView: FlippedView {
             guard self?.deadline == end else { return }
             self?.clear()
         }
-        action.onClick = { [weak self] in
+        let name = "“\(undo.group.name)”"
+        fill("Removed \(name)", detail: "\(undo.members.count) now in No group", label: "Undo removal of \(name)") { [weak self] in
             guard let self, self.deadline == end, !self.isHiddenOrHasHiddenAncestor, .now < end else { return }
             self.clear()
             perform(undo)
@@ -163,19 +220,6 @@ final class SidebarGroupUndoView: FlippedView {
             if isHidden { isHidden = false; superview?.needsLayout = true }
         } else if !isHidden || !work.workspaceGroups.contains(offer.group) {
             clear()
-        }
-    }
-
-    override func layout() {
-        super.layout()
-        let x = max(0, bounds.width - M.headingPaddingX - action.measuredWidth)
-        action.frame = NSRect(x: x, y: (bounds.height - Theme.List.buttonHeight) / 2,
-                              width: action.measuredWidth, height: Theme.List.buttonHeight)
-        let width = max(0, x - M.headingGap - M.headingPaddingX)
-        for (index, label) in [title, detail].enumerated() {
-            let h = fittedSize(label).height
-            label.frame = NSRect(x: M.headingPaddingX, y: CGFloat(index) * M.headingHeight + (M.headingHeight - h) / 2,
-                                 width: width, height: h)
         }
     }
 }

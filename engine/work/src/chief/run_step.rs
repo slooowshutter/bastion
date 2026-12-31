@@ -35,9 +35,11 @@
 
 use std::collections::BTreeMap;
 
+use super::worker_report;
 use bastion_core::limits::{CHIEF_WAKE_ANSWER_BYTES, PLAN_LANES_AT_ONCE, PLAN_REVIEW_ROUNDS, PR_BODY_MAX_BYTES, PR_TITLE_MAX};
 use bastion_core::text;
 use bastion_protocol::pb;
+use bastion_protocol::pb::WorkerOutcome;
 use bastion_protocol::pb::{PlanLaneState as LaneState, PlanStepKind as StepKind, PlanStepState as StepState, PlanTaskState as TaskState};
 use sha2::{Digest, Sha256};
 
@@ -282,6 +284,11 @@ pub(crate) struct LaneFacts {
     /// of one turn never counts for the next prompt.
     pub(crate) prompt_id: String,
     pub(crate) turn: Turn,
+    /// The route and workspace as observed for a new assignment, not the proposal.
+    pub(crate) worker: Option<pb::WorkerAttempt>,
+    /// Set only for the exact TurnStarted of the dispatched prompt.
+    pub(crate) turn_id: String,
+    pub(crate) unavailable: Option<String>,
     /// `RUNNING`, before a review step that names no agent: the agent that
     /// the engine picks (8.6 rule 1). Empty: the lane's own.
     pub(crate) reviewer: String,
@@ -410,7 +417,16 @@ fn id_of(parts: &[&str]) -> String {
 }
 
 fn task_prompt_id(plan: &pb::Plan, lane: &pb::PlanLane, task: &pb::PlanTask) -> String {
+    if plan.requires_worker_reports
+        && let Some(attempt) = &task.attempt
+    {
+        return attempt.prompt_id.clone();
+    }
     id_of(&["task", &plan.plan_id, &lane.lane_id, &task.task_id])
+}
+
+pub(super) fn report_prompt_id(original: &str) -> String {
+    id_of(&["worker-report", original])
 }
 
 /// The first prompt of review round `round`, from 1.
@@ -577,12 +593,18 @@ fn kept_tasks(lane: &pb::PlanLane) -> impl Iterator<Item = (usize, &pb::PlanTask
     kept.enumerate().map(|(at, task)| (at + 1, task))
 }
 
-fn task_text(plan: &pb::Plan, lane: &pb::PlanLane, task: &pb::PlanTask) -> String {
+pub(super) fn task_text(plan: &pb::Plan, lane: &pb::PlanLane, task: &pb::PlanTask) -> String {
     let number = kept_tasks(lane)
         .find(|(_, kept)| kept.task_id == task.task_id)
         .map_or(1, |(number, _)| number);
     let (said, answer) = said_and_answer(plan, task);
-    fill(
+    if plan.requires_worker_reports
+        && let Some(attempt) = &task.attempt
+        && attempt.report_only
+    {
+        return worker_report::reminder(&attempt.prompt_id);
+    }
+    let mut text = fill(
         TASK_PROMPT,
         &[
             ("title", &one_line(&task.title)),
@@ -594,7 +616,17 @@ fn task_text(plan: &pb::Plan, lane: &pb::PlanLane, task: &pb::PlanTask) -> Strin
             ("said", &said),
             ("answer", &answer),
         ],
-    )
+    );
+    if plan.requires_worker_reports {
+        worker_report::brief(&mut text, &task_prompt_id(plan, lane, task));
+    }
+    text
+}
+
+/// Check the complete prompt before accepting a resolution. The private
+/// answer itself never appears in a plan or a stored effect.
+pub(super) fn resolution_fits(plan: &pb::Plan, lane: &pb::PlanLane, task: &pb::PlanTask, resolution: &str) -> bool {
+    task_text(plan, lane, task).len() + worker_report::RESOLUTION.len() + resolution.len() <= bastion_core::limits::CHIEF_TEXT_MAX_BYTES
 }
 
 fn review_text(plan: &pb::Plan, lane: &pb::PlanLane, round: u32) -> String {
@@ -833,7 +865,22 @@ impl Moving<'_> {
     /// can be long.
     fn fail(&mut self, lane: &mut pb::PlanLane, why: String) {
         let why = text::head(&why, CHIEF_WAKE_ANSWER_BYTES).to_string();
-        for task in lane.tasks.iter_mut().filter(|task| task.state() == TaskState::Running) {
+        let mut reported = false;
+        for task in lane.tasks.iter_mut().filter(|task| {
+            task.state() == TaskState::Running
+                || task.state() == TaskState::Waiting && task.attempt.as_ref().is_some_and(|a| a.has_resolution)
+        }) {
+            if self.plan.requires_worker_reports
+                && let Some(attempt) = &mut task.attempt
+            {
+                reported = true;
+                if attempt.outcome() != WorkerOutcome::Interrupted {
+                    attempt.outcome = WorkerOutcome::Failed as i32;
+                }
+                attempt.ended_ms = self.facts.now_ms;
+                attempt.has_resolution = false;
+                attempt.diagnostic.clone_from(&why);
+            }
             task.state = TaskState::Failed as i32;
             task.problem.clone_from(&why);
         }
@@ -842,14 +889,17 @@ impl Moving<'_> {
         }
         lane.state = LaneState::Failed as i32;
         lane.waits.clear();
-        self.effects.push(Effect::Wake {
-            line: format!(
-                "Plan \"{}\": the lane \"{}\" failed: {}",
-                one_line(&self.plan.title),
-                one_line(&lane.title),
-                one_line(&why)
-            ),
-        });
+        // The durable notice for an attempt is recorded with the plan.
+        if !reported {
+            self.effects.push(Effect::Wake {
+                line: format!(
+                    "Plan \"{}\": the lane \"{}\" failed: {}",
+                    one_line(&self.plan.title),
+                    one_line(&lane.title),
+                    one_line(&why)
+                ),
+            });
+        }
         lane.problem = why;
     }
 
@@ -892,6 +942,9 @@ impl Moving<'_> {
         let held = self.plan.lanes.iter().filter(|other| holds_slot(other)).count() + self.facts.slots_elsewhere;
         if held >= PLAN_LANES_AT_ONCE {
             return Some("waits for a free slot".to_string());
+        }
+        if let Some(why) = &self.known.unavailable {
+            return Some(why.clone());
         }
         self.known
             .week_full
@@ -990,6 +1043,10 @@ impl Moving<'_> {
         match &self.known.workspace {
             Space::Making => {}
             Space::Ready => {
+                if let Some(why) = &self.known.unavailable {
+                    lane.waits.clone_from(why);
+                    return false;
+                }
                 lane.state = LaneState::Running as i32;
                 lane.waits.clear();
                 self.make_chat(lane, None);
@@ -1014,13 +1071,93 @@ impl Moving<'_> {
         });
     }
 
+    /// A claim is data until the matching turn has ended normally. Never let
+    /// the legacy "continue after a cut" prompt replay a reported assignment.
+    fn reported_turn(&mut self, lane: &mut pb::PlanLane, at: usize) -> bool {
+        let Some(attempt) = &mut lane.tasks[at].attempt else {
+            self.fail(lane, "The worker assignment is missing.".into());
+            return false;
+        };
+        let prompt = attempt.prompt_id.clone();
+        let Some(turn) = self.turn(&prompt) else { return false };
+        if !self.known.turn_id.is_empty() {
+            if !attempt.turn_id.is_empty() && attempt.turn_id != self.known.turn_id {
+                attempt.outcome = WorkerOutcome::Interrupted as i32;
+                self.fail(lane, "The worker turn was replaced.".into());
+                return false;
+            }
+            attempt.turn_id.clone_from(&self.known.turn_id);
+            attempt.has_resolution = false;
+        }
+        match turn {
+            Turn::Running => return false,
+            Turn::Unsent | Turn::Queued => {
+                if let Some(why) = &self.known.unavailable {
+                    lane.waits.clone_from(why);
+                } else if self.facts.resumed || !lane.waits.is_empty() {
+                    lane.waits.clear();
+                    let text = task_text(self.plan, lane, &lane.tasks[at]);
+                    self.send(lane, &lane.chat_id, prompt, text);
+                }
+                return false;
+            }
+            Turn::Failed(why) => {
+                self.fail(lane, why.clone());
+                return false;
+            }
+            Turn::Cut(_) => {
+                attempt.outcome = WorkerOutcome::Interrupted as i32;
+                self.fail(lane, "The worker turn was interrupted or replaced.".into());
+                return false;
+            }
+            Turn::Ended => {}
+        }
+        if attempt.turn_id.is_empty() || self.known.turn_id.is_empty() {
+            attempt.outcome = WorkerOutcome::Interrupted as i32;
+            self.fail(lane, "The worker turn could not be verified.".into());
+            return false;
+        }
+        if attempt.report.is_none() && !attempt.report_only {
+            if let Some(why) = &self.known.unavailable {
+                lane.waits.clone_from(why);
+                return false;
+            }
+            lane.waits.clear();
+            worker_report::request_missing(attempt, self.facts.now_ms);
+            let id = attempt.prompt_id.clone();
+            self.send(lane, &lane.chat_id, id.clone(), worker_report::reminder(&id));
+            return false;
+        }
+        let outcome = worker_report::finish(attempt, self.facts.now_ms);
+        match outcome {
+            WorkerOutcome::Completed => {
+                lane.tasks[at].state = TaskState::Done as i32;
+                lane.waits.clear();
+                true
+            }
+            WorkerOutcome::Blocked | WorkerOutcome::Partial | WorkerOutcome::Unconfirmed => {
+                lane.state = LaneState::NeedsYou as i32;
+                lane.waits.clone_from(&attempt.diagnostic);
+                false
+            }
+            _ => {
+                let why = attempt.diagnostic.clone();
+                self.fail(lane, why);
+                false
+            }
+        }
+    }
+
     /// 8.5 rule 3, then the steps in their order.
     fn running(&mut self, lane: &mut pb::PlanLane) -> bool {
         if lane.chat_id.is_empty() {
             match self.found.take() {
                 Some(chat_id) => lane.chat_id = chat_id.to_string(),
                 None => {
-                    if self.facts.resumed {
+                    if let Some(why) = &self.known.unavailable {
+                        lane.waits.clone_from(why);
+                    } else if self.facts.resumed || !lane.waits.is_empty() {
+                        lane.waits.clear();
                         self.make_chat(lane, None);
                     }
                     return false;
@@ -1028,6 +1165,9 @@ impl Moving<'_> {
             }
         }
         if let Some(at) = lane.tasks.iter().position(|task| task.state() == TaskState::Running) {
+            if self.plan.requires_worker_reports {
+                return self.reported_turn(lane, at);
+            }
             let prompt_id = task_prompt_id(self.plan, lane, &lane.tasks[at]);
             match waited(self.turn(&prompt_id), self.facts.resumed) {
                 Waited::Still => return false,
@@ -1063,6 +1203,27 @@ impl Moving<'_> {
                 lane.state = LaneState::NeedsYou as i32;
                 lane.waits = format!("waits for your answer to {number}");
                 return false;
+            }
+            if self.plan.requires_worker_reports {
+                if let Some(why) = &self.known.unavailable {
+                    lane.waits.clone_from(why);
+                    return false;
+                }
+                let Some(mut attempt) = self.known.worker.clone() else {
+                    self.fail(lane, "The assigned worker is unavailable.".into());
+                    return false;
+                };
+                attempt.prompt_id = task_prompt_id(self.plan, lane, &lane.tasks[at]);
+                if let Some(prior) = &lane.tasks[at].attempt {
+                    if prior.workspace_created_ms != attempt.workspace_created_ms {
+                        self.fail(lane, "The assigned workspace was replaced before the task resumed.".into());
+                        return false;
+                    }
+                    attempt.has_resolution = prior.has_resolution;
+                }
+                attempt.started_ms = self.facts.now_ms;
+                lane.tasks[at].attempt = Some(attempt);
+                lane.waits.clear();
             }
             lane.tasks[at].state = TaskState::Running as i32;
             let (prompt_id, text) = (
@@ -1285,6 +1446,10 @@ impl Moving<'_> {
     }
 
     fn needs_you(&mut self, lane: &mut pb::PlanLane) -> bool {
+        // A checked owner resolution is the only transition out of this wait.
+        if self.plan.requires_worker_reports && lane.tasks.iter().any(|task| task.state() == TaskState::Running) {
+            return false;
+        }
         let test = lane
             .steps
             .iter()
@@ -1406,7 +1571,10 @@ pub(crate) fn step(mut plan: pb::Plan, facts: &Facts) -> (pb::Plan, Vec<Effect>)
             break;
         }
     }
-    if plan.lanes.iter().all(ended) {
+    // Checked proposals have a change time, even when they have no lanes.
+    // An empty record without a revision gives recovery no evidence of completion.
+    let has_work_or_revision = !plan.lanes.is_empty() || !plan.items.is_empty() || plan.changed_ms != 0;
+    if has_work_or_revision && plan.lanes.iter().all(ended) {
         plan.state = pb::PlanState::Done as i32;
         plan.ended_ms = facts.now_ms;
         effects.push(Effect::Wake { line: ended_line(&plan) });
@@ -1512,6 +1680,22 @@ mod tests {
             resumed: true,
             ..facts(lanes)
         }
+    }
+
+    #[test]
+    fn e4802_recovery_does_not_infer_completion_from_an_empty_unversioned_record() {
+        let mut stored = plan(Vec::new());
+        stored.items.clear();
+        let facts = resumed(Vec::new());
+        let (unchanged, effects) = step(stored.clone(), &facts);
+        assert_eq!(unchanged, stored);
+        assert!(effects.is_empty());
+
+        // A checked proposal can legitimately have no worker lanes.
+        stored.changed_ms = stored.started_ms;
+        let (finished, effects) = step(stored, &facts);
+        assert_eq!(finished.state(), pb::PlanState::Done);
+        assert!(matches!(effects.as_slice(), [Effect::Wake { .. }]));
     }
 
     fn found(id: &str) -> LaneFacts {
@@ -3116,5 +3300,196 @@ mod tests {
             );
             assert_eq!(run.step_of("a", StepKind::Review).state(), StepState::Failed, "{said:?}");
         }
+    }
+
+    #[test]
+    fn e4801_a_claim_waits_for_its_exact_terminal_event_and_failures_win() {
+        let mut p = plan(vec![lane(
+            "csv",
+            "Export",
+            vec![task("fix", "Fix CSV", &[1]), task("sample", "Example", &[2])],
+            vec![],
+        )]);
+        p.requires_worker_reports = true;
+        p.lanes[0].state = LaneState::Running as i32;
+        p.lanes[0].chat_id = "chat".into();
+        let worker = LaneFacts {
+            worker: Some(pb::WorkerAttempt::default()),
+            ..Default::default()
+        };
+        let (mut p, effects) = step(p, &facts(vec![("csv", worker.clone())]));
+        assert!(matches!(&effects[..],[Effect::SendPrompt{text,..}] if text.contains("report_to_chief")));
+        let attempt = p.lanes[0].tasks[0].attempt.as_mut().expect("assignment");
+        let prompt_id = attempt.prompt_id.clone();
+        attempt.report = Some(pb::WorkerReport {
+            outcome: WorkerOutcome::Completed as i32,
+            summary: "Done".into(),
+            ..Default::default()
+        });
+        attempt.turn_id = "turn".into();
+        let known = LaneFacts {
+            prompt_id,
+            turn_id: "turn".into(),
+            ..worker
+        };
+        let (p, waiting) = step(p, &facts(vec![("csv", known.clone())]));
+        assert!(waiting.is_empty());
+        for (turn, turn_id) in [
+            (Turn::Failed("Failure".into()), "turn"),
+            (Turn::Cut("turn".into()), "turn"),
+            (Turn::Ended, "another"),
+        ] {
+            let (failed, effects) = step(
+                p.clone(),
+                &resumed(vec![(
+                    "csv",
+                    LaneFacts {
+                        turn,
+                        turn_id: turn_id.into(),
+                        ..known.clone()
+                    },
+                )]),
+            );
+            assert_eq!(failed.lanes[0].state(), LaneState::Failed);
+            assert_eq!(failed.lanes[0].tasks[1].state(), TaskState::Waiting);
+            assert!(effects.iter().all(|e| matches!(e, Effect::Wake { .. })));
+        }
+        let terminal = facts(vec![(
+            "csv",
+            LaneFacts {
+                turn: Turn::Ended,
+                ..known
+            },
+        )]);
+        let (done, sent) = step(p, &terminal);
+        assert_eq!(done.lanes[0].tasks[0].state(), TaskState::Done);
+        assert!(matches!(&sent[..],[Effect::SendPrompt{text,..}] if text.contains("Example")));
+        assert_eq!(step(done.clone(), &terminal), (done, Vec::new()));
+    }
+
+    #[test]
+    fn e4801_missing_report_asks_once_without_replaying_work() {
+        let mut p = plan(vec![lane("csv", "Export", vec![task("fix", "Fix CSV", &[1])], vec![])]);
+        p.requires_worker_reports = true;
+        p.lanes[0].state = LaneState::Running as i32;
+        p.lanes[0].chat_id = "chat".into();
+        let worker = LaneFacts {
+            worker: Some(pb::WorkerAttempt::default()),
+            ..Default::default()
+        };
+        let (p, _) = step(p, &facts(vec![("csv", worker)]));
+        let turn = |p: &pb::Plan, state: Turn| LaneFacts {
+            prompt_id: awaited(p, &p.lanes[0]).expect("awaited").prompt_id,
+            turn_id: if state == Turn::Ended { "worker".into() } else { String::new() },
+            turn: state,
+            ..Default::default()
+        };
+        let (again, reminder) = step(p.clone(), &facts(vec![("csv", turn(&p, Turn::Ended))]));
+        assert!(matches!(&reminder[..],[Effect::SendPrompt{text,..}] if text.starts_with("Report only") && !text.contains("Fix CSV")));
+        let (same, resent) = step(again.clone(), &resumed(vec![("csv", turn(&again, Turn::Unsent))]));
+        assert_eq!((same, resent), (again.clone(), reminder));
+        let (paused, effects) = step(again.clone(), &facts(vec![("csv", turn(&again, Turn::Ended))]));
+        assert!(effects.is_empty());
+        assert_eq!(paused.lanes[0].state(), LaneState::NeedsYou);
+        assert_eq!(
+            paused.lanes[0].tasks[0].attempt.as_ref().expect("assignment").outcome(),
+            WorkerOutcome::Unconfirmed
+        );
+        assert_eq!(step(paused.clone(), &resumed(vec![])), (paused, Vec::new()));
+    }
+
+    #[test]
+    fn e4801_changed_route_waits_without_sending_or_substituting() {
+        let mut p = plan(vec![lane("csv", "Export", vec![task("fix", "Fix CSV", &[1])], vec![])]);
+        p.requires_worker_reports = true;
+        p.lanes[0].state = LaneState::Running as i32;
+        p.lanes[0].chat_id = "chat".into();
+        p.lanes[0].agent = "approved".into();
+        let unavailable = LaneFacts {
+            unavailable: Some("No access".into()),
+            ..Default::default()
+        };
+        let (p, effects) = step(p, &resumed(vec![("csv", unavailable)]));
+        assert!(effects.is_empty());
+        assert_eq!(p.lanes[0].agent, "approved");
+        assert_eq!(p.lanes[0].waits, "No access");
+        assert_eq!(p.lanes[0].tasks[0].state(), TaskState::Waiting);
+    }
+
+    #[test]
+    fn e4801_private_resolution_never_reaches_a_replaced_workspace() {
+        let mut p = plan(vec![lane("csv", "Export", vec![task("fix", "Fix CSV", &[1])], vec![])]);
+        p.requires_worker_reports = true;
+        p.lanes[0].state = LaneState::Running as i32;
+        p.lanes[0].chat_id = "chat".into();
+        p.lanes[0].tasks[0].attempt = Some(pb::WorkerAttempt {
+            prompt_id: "fresh".into(),
+            has_resolution: true,
+            workspace_created_ms: 1,
+            ..Default::default()
+        });
+        let different = LaneFacts {
+            worker: Some(pb::WorkerAttempt {
+                workspace_created_ms: 2,
+                ..Default::default()
+            }),
+            ..Default::default()
+        };
+        let (failed, effects) = step(p, &resumed(vec![("csv", different)]));
+        assert_eq!(failed.lanes[0].state(), LaneState::Failed);
+        assert!(!failed.lanes[0].tasks[0].attempt.as_ref().expect("kept").has_resolution);
+        assert!(effects.iter().all(|effect| matches!(effect, Effect::Wake { .. })));
+    }
+
+    #[test]
+    fn e4801_paused_lane_does_not_stop_an_independent_lane() {
+        let mut lanes = vec![
+            lane(
+                "csv",
+                "CSV",
+                vec![task("fix", "Fix export", &[1]), task("example", "Update example", &[2])],
+                vec![a_step(StepKind::Review, StepState::Waiting)],
+            ),
+            lane(
+                "charts",
+                "Dashboard",
+                vec![task("chart", "Investigate", &[3]), task("test", "Verify", &[4])],
+                vec![],
+            ),
+        ];
+        for lane in &mut lanes {
+            lane.state = LaneState::Running as i32;
+            lane.chat_id = lane.lane_id.clone();
+        }
+        let mut p = plan(lanes);
+        p.requires_worker_reports = true;
+        let worker = LaneFacts {
+            worker: Some(pb::WorkerAttempt::default()),
+            ..Default::default()
+        };
+        let (mut p, effects) = step(p, &facts(vec![("csv", worker.clone()), ("charts", worker.clone())]));
+        assert_eq!(effects.len(), 2);
+        let settled = |lane: &mut pb::PlanLane, outcome: WorkerOutcome| {
+            let attempt = lane.tasks[0].attempt.as_mut().expect("dispatched");
+            attempt.turn_id = lane.chat_id.clone();
+            attempt.report = Some(pb::WorkerReport {
+                outcome: outcome as i32,
+                summary: "Fixture".into(),
+                ..Default::default()
+            });
+            LaneFacts {
+                turn: Turn::Ended,
+                turn_id: attempt.turn_id.clone(),
+                prompt_id: attempt.prompt_id.clone(),
+                ..worker.clone()
+            }
+        };
+        let csv = settled(&mut p.lanes[0], WorkerOutcome::Partial);
+        let charts = settled(&mut p.lanes[1], WorkerOutcome::Completed);
+        let (p, effects) = step(p, &facts(vec![("csv", csv), ("charts", charts)]));
+        assert_eq!(p.lanes[0].state(), LaneState::NeedsYou);
+        assert_eq!(p.lanes[0].tasks[1].state(), TaskState::Waiting);
+        assert_eq!(p.lanes[0].steps[0].state(), StepState::Waiting);
+        assert!(matches!(&effects[..],[Effect::SendPrompt{lane_id,..}] if lane_id=="charts"));
     }
 }

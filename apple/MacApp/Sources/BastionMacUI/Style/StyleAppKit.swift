@@ -34,6 +34,9 @@ extension StyleTokens {
         StyleTokens(ThemeLook(Themes.named(id) ?? Themes.all[0]))
     }
 
+    var isLight: Bool { AgentsMetrics.isLight(self) }
+    var controlAppearance: NSAppearance? { NSAppearance(named: isLight ? .aqua : .darkAqua) }
+
     public var lineColor: NSColor { line.color(lineAlpha) }
 
     /// A pill (`.infinity`) is half the height.

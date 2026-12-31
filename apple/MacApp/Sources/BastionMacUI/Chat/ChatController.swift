@@ -128,7 +128,9 @@ public final class ChatController {
     private(set) var chatChoices: [String: UUID] = [:]
     /// A chat that this app just made, until its host lists it.
     private var made: [ChatKey: BNChat] = [:]
+    private var firstChats = Set<ChatKey>()
     private var expanded: [String: Set<String>] = [:]
+    private var fullChiefTranscripts = Set<ChatKey>()
     private var drafts: [String: String] = [:]
     private var unsavedDrafts: Set<String> = []
     private var draftSaver: Task<Void, Never>?
@@ -218,6 +220,9 @@ public final class ChatController {
     /// Card A962d. False for a sample's controller (the tour's): it has no host to follow chats on, and looks up
     /// no connection for that.
     var followsInBackground = true
+    /// True in the app: a chat that leaves the front stays followed for a while (`recentMax`). A controller with no
+    /// app lets it go at once.
+    var keepsRecent = false
     /// The first pane. Before any chat is in front, the pane that the
     /// first one takes.
     let idlePane = ChatPaneView()
@@ -281,16 +286,31 @@ public final class ChatController {
     public func chats(ofWorkspace workspaceID: String, onHost hostID: String) -> [BNChat] {
         let key = hostID + "/" + workspaceID
         if let known = passChats?[key] { return known }
-        var chats = work(ofHost: hostID)?.chats(ofWorkspace: workspaceID) ?? []
-        if !made.isEmpty {
-            for chat in chats { made[ChatKey(hostID: hostID, chatID: chat.chatID)] = nil }
-            for (key, chat) in made where key.hostID == hostID && chat.workspaceID == workspaceID {
-                chats.append(chat)
-            }
-        }
-        let sorted = chats.sorted { ($0.createdMs, $0.chatID) < ($1.createdMs, $1.chatID) }
+        let listed = work(ofHost: hostID)?.chats(ofWorkspace: workspaceID) ?? []
+        let sorted = orderedChats(includingMade(listed, onHost: hostID, workspaceID: workspaceID))
         passChats?[key] = sorted
         return sorted
+    }
+
+    /// A rail or sidebar visits every workspace. Group this snapshot once instead of filtering it for every row.
+    func chatsByWorkspace(_ listed: [BNChat], onHost hostID: String) -> [String: [BNChat]] {
+        let chats = includingMade(listed, onHost: hostID, workspaceID: nil)
+        return Dictionary(grouping: chats, by: \.workspaceID).mapValues { orderedChats($0) }
+    }
+
+    /// A create reply can reach this Mac before the host lists the new chat.
+    private func includingMade(_ listed: [BNChat], onHost hostID: String, workspaceID: String?) -> [BNChat] {
+        guard !made.isEmpty else { return listed }
+        var chats = listed
+        for chat in listed { made[ChatKey(hostID: hostID, chatID: chat.chatID)] = nil }
+        for (key, chat) in made where key.hostID == hostID && (workspaceID == nil || chat.workspaceID == workspaceID) {
+            chats.append(chat)
+        }
+        return chats
+    }
+
+    private func orderedChats(_ chats: [BNChat]) -> [BNChat] {
+        chats.sorted { ($0.createdMs, $0.chatID) < ($1.createdMs, $1.chatID) }
     }
 
     /// Runs `body` as one pass over a stream event: the hosts' chats are read
@@ -349,8 +369,6 @@ public final class ChatController {
             // A chat that comes in front takes the keyboard, unless the owner put it there.
             wantsKeyboard = next != nil && !paneHasKeyboard(next)
         }
-        // Card A966: a chat that leaves the front while it waits stays watched.
-        keepLeavingChats()
         syncSlots()
         markSeen()
         syncFollows()
@@ -582,7 +600,8 @@ public final class ChatController {
     func dot(of chat: BNChat, onHost hostID: String) -> AgentDot {
         var chat = chat
         var failed = false
-        if let state = state(of: chat.chatID, onHost: hostID) {
+        // While its history replays, the state walks through the turns of before: the record says what is true now.
+        if let state = state(of: chat.chatID, onHost: hostID), !replays(ofChat: chat.chatID, onHost: hostID) {
             chat.state = state.sessionState
             chat.lastSeq = max(chat.lastSeq, state.lastSeq)
             chat.pendingApprovals = UInt32(clamping: state.approvals.count)
@@ -614,8 +633,9 @@ public final class ChatController {
         for host in currentHosts() {
             // An archived workspace is not in the rail: its chats do not count.
             let rows = WorkspaceList.sections(WorkController.active(host.work)).flatMap(\.projects).flatMap(\.rows)
+            let chats = chatsByWorkspace(host.work.chats, onHost: host.chip.id)
             for row in rows {
-                for chat in chats(ofWorkspace: row.id, onHost: host.chip.id) {
+                for chat in chats[row.id] ?? [] {
                     guard include(ShownChat(hostID: host.chip.id, workspaceID: row.id, chatID: chat.chatID)) else { continue }
                     // The tool of the oldest approval: known for the chats on the screen.
                     let tool = slots[chat.chatID] != nil ? (state(of: chat.chatID, onHost: host.chip.id)?.approvals.first?.request.toolName ?? "") : ""
@@ -716,8 +736,10 @@ public final class ChatController {
             return
         }
         let chats = chats(ofWorkspace: selection.workspace.workspaceID, onHost: selection.hostID)
-        // A workspace that is not ready has no agent yet: no "+".
-        if chats.isEmpty && selection.workspace.state != .ready {
+        let hasTabs = !chats.isEmpty || selection.workspace.state == .ready
+        // The dock draws its own tabs. It still needs the agent menu anchor and a refresh of its marks.
+        header.tabs.showsAgentMenu = hasTabs && !agents(onHost: selection.hostID).isEmpty
+        if !hasTabs || shell is DockAppHost || shell is DockChatHost {
             shell.setHeaderCenter(nil, width: 0)
         } else {
             // A nested chat sits right after its parent (CONTRACTS-4.md 11.6).
@@ -726,9 +748,6 @@ public final class ChatController {
             }
             if header.tabs.tabs != tabs { header.tabs.tabs = tabs }
             if header.tabs.selectedID != shown?.chatID { header.tabs.selectedID = shown?.chatID }
-            // Card A42: the arrow of the agent menu, for a host with a registry.
-            let showsAgentMenu = !agents(onHost: selection.hostID).isEmpty
-            if header.tabs.showsAgentMenu != showsAgentMenu { header.tabs.showsAgentMenu = showsAgentMenu }
             shell.setHeaderCenter(header, width: header.fittingSize.width)
             header.needsLayout = true
         }
@@ -761,9 +780,19 @@ public final class ChatController {
         // Card A3002: what the host dropped leaves the owner's clicks and edits first, so the box below shows
         // the right draft.
         pruneChief(onHost: shown.hostID)
-        let state = state(in: shown)
+        var state = state(in: shown)
         let record = record(of: shown) ?? state.chat
         let host = chip(ofHost: shown.hostID)
+        // While its history replays (or before its first reset) the list
+        // keeps what it shows: no row one by one, and no words of an empty
+        // chat for a chat that is not empty. What is beside the list (the
+        // button Stop, a limit) is of now, from the host's record. With no
+        // turn that runs, a prompt that waits is one of a turn of before.
+        let replaying = replays(slot)
+        if replaying {
+            state.chat.state = record.state
+            if ![.starting, .running, .compacting].contains(record.state) { state.queue.removeAll { $0.state != .sending } }
+        }
 
         let list = pane.list
         if slot.sentData?.current(slot, in: self) == false { slot.forgetDataChips() }
@@ -779,7 +808,41 @@ public final class ChatController {
         }
         // Card A3002 (10.3 rule 4): in a thread of Chief, a wake is drawn folded to its first event.
         let thread = workHost(shown.hostID)?.work.isChiefThread(shown.chatID) == true
-        if list.foldsWakes != thread { list.foldsWakes = thread }
+        if list.foldsWakes != thread {
+            list.foldsWakes = thread
+            slot.rowsAreStale = true
+        }
+        let transcript = ChatKey(hostID: shown.hostID, chatID: shown.chatID)
+        let full = fullChiefTranscripts.contains(transcript)
+        if thread {
+            let session = MacChiefWork.session(shown.hostID, thread: shown.chatID, app: fileReview?.feedApp) { [weak self, weak slot] in
+                guard let self, let slot else { return false }
+                return self.frontSlot === slot && self.shown == shown && !self.replays(slot)
+            }
+            pane.showChiefWork(MacChiefWorkBar(full: full, session: session, chat: { [weak self, weak slot] in
+                guard let self, let slot, self.frontSlot === slot, !self.replays(slot),
+                      let link = self.connection(shown.hostID), slot.model?.holdsCurrentTranscript(on: link) == true
+                else { return nil }
+                return self.state(in: shown)
+            }, toggle: { [weak self, weak slot] in
+                guard let self, let slot, self.slots[shown.chatID] === slot else { return }
+                if full { self.fullChiefTranscripts.remove(transcript) } else { self.fullChiefTranscripts.insert(transcript) }
+                slot.rowsAreStale = true
+                self.renderPane(slot)
+            }, open: { [weak pane] entry in
+                guard let pane, let dock = pane.window?.windowController as? DockWindowController else { return }
+                if entry.link.kind == .item {
+                    dock.showNeedsYou(nil)
+                    dock.dashboard?.model.pickNeedsYou(NeedsYouKey.chief(shown.hostID, entry.link.itemID))
+                } else if !entry.link.planID.isEmpty {
+                    ChiefAsk.showPlan(entry.link.planID, from: pane)
+                } else if !entry.workspaceID.isEmpty, let model = dock.dashboard?.model {
+                    DashboardPlans.of(model).openWorkspace(shown.hostID, entry.workspaceID, entry.chatID)
+                }
+            }))
+        } else {
+            pane.showChiefWork(nil)
+        }
         // Card A945b: in a workspace that moves or moved, the buttons of the
         // list that would send are off, with the reason.
         let moved = movedReason(of: shown)
@@ -805,12 +868,7 @@ public final class ChatController {
         let kept = keptNotices(of: shown.chatID)
         if list.keptNotices != kept { list.keptNotices = kept }
         let nested = nestedRuns(of: shown, state: state)
-        // While its history replays (or before its first reset) the list
-        // keeps what it shows: no row one by one, and no words of an empty
-        // chat for a chat that is not empty.
-        let replaying = replays(slot)
         let loading = slot.model != nil && (replaying || state.chat.chatID.isEmpty)
-        if list.isCatchingUp != loading { list.isCatchingUp = loading }
         if !replaying, slot.rowsAreStale || nested != slot.nested {
             slot.rowsAreStale = false
             slot.nested = nested
@@ -821,9 +879,18 @@ public final class ChatController {
                 guard let self, let slot, !slot.rowsAreStale else { return }
                 reference.open(path, from: slot, in: self)
             }
-            list.setRows(rows, hasOlder: state.hasOlder && slot.model != nil, state: state, chat: shown, artifacts: artifacts,
+            let visible: [ChatRow]
+            if thread && !full {
+                let quiet = QuietChief(state)
+                visible = rows.filter { !quiet.hides($0) }
+            } else {
+                visible = rows
+            }
+            list.setRows(visible, hasOlder: state.hasOlder && slot.model != nil, state: state, chat: shown, artifacts: artifacts,
                          dataChips: slot.sentData?.displayed(in: state) ?? [:])
         }
+        // After its rows are in: the words of an empty chat do not show in between.
+        if list.isCatchingUp != loading { list.isCatchingUp = loading }
         pane.parent = parentLink(of: record, in: shown)
         // The list draws at the next display frame. With no window on the
         // screen (a screenshot, a test) there is no frame.
@@ -879,12 +946,23 @@ public final class ChatController {
         // Card A1704b: the line of a machine that does not answer has its button while it is that line.
         pane.connectAgain = moved == nil ? slot.unanswered.flatMap { $0.text == slot.lastError ? unanswered[$0.hostID] : nil } : nil
         pane.limit = limitModel(of: shown, record: record, state: state, names: names)
+        if firstChats.contains(transcript), !ChatStarter.empty(record, in: shown) || !state.entries.isEmpty || !state.queue.isEmpty
+            || chats(ofWorkspace: shown.workspaceID, onHost: shown.hostID).count > 1 {
+            firstChats.remove(transcript)
+        }
+        let opening = firstChats.contains(transcript)
+        let centered = opening && (loading || list.emptyForStarters) && pane.notice == nil && pane.limit == nil
+        if list.isHidden != centered {
+            list.isHidden = centered
+            pane.needsLayout = true
+        }
         // Card A1711: the line of the workspace's stage above the chat. Card A3002: none in Chief's own workspace.
         let work = workHost(shown.hostID)?.work
-        pane.progress = work?.isChiefWorkspace(shown.workspaceID) == true ? nil : WorkspaceStages.progress(ofWorkspace: shown.workspaceID, in: work)
+        pane.progress = opening || work?.isChiefWorkspace(shown.workspaceID) == true ? nil : WorkspaceStages.progress(ofWorkspace: shown.workspaceID, in: work)
         // Card A3002: the strip above the box, the level chip right of the stage, the wakes of a thread folded.
         renderChief(slot, work: work)
         if slot === frontSlot {
+            (shell as? DockAppHost)?.controller.dock.showOpeningChat(opening ? DockChatHost.panelID(shown.chatID) : nil)
             pane.refreshPage = { [weak self] in self?.refreshChatPage() }
             refreshChatPage()
         } else {
@@ -951,7 +1029,7 @@ public final class ChatController {
 
     private func starterChoices(_ slot: ChatPaneSlot, record: BNChat, state: ChatState) -> [ChatStarter] {
         let chat = slot.chat
-        guard ChatStarter.empty(record, in: chat), ChatStarter.empty(state.chat, in: chat),
+        guard !slot.pane.list.isHidden, ChatStarter.empty(record, in: chat), ChatStarter.empty(state.chat, in: chat),
             state.lastSeq == 0, !state.hasOlder, state.entries.isEmpty, state.queue.isEmpty, state.approvals.isEmpty,
             state.startSteps == nil, state.retry == nil, state.nestedRuns.isEmpty, slot.nested.isEmpty, !replays(slot),
             slot.pane.composer.acceptsStarter, draft(of: chat.chatID).isEmpty,
@@ -1260,7 +1338,7 @@ public final class ChatController {
             return
         }
         let dotChanged = inOnePass { () -> Bool in
-            let before = shellKey(slot)
+            let before = replays(slot) ? nil : shellKey(slot)
             if case .reset = event {
                 slot.forgetDataChips()
                 slot.approvalVisit = UUID()
@@ -1271,7 +1349,13 @@ public final class ChatController {
                 if prompt.state == .cancelled { slot.sentData?.cancel(prompt.promptID) }
             }
             noteEdits(event, of: slot)
-            return paneChanged(slot, from: before)
+            slot.rowsAreStale = true
+            // An event of the history draws nothing: its end draws all of it at once.
+            if case .event = event, replays(slot) {
+                drawIfStalled(slot)
+                return false
+            }
+            return before.map { paneChanged(slot, from: $0) } ?? true
         }
         if dotChanged || recovered { changed() }
         else if case .reset = event, slot === frontSlot { refreshComposerTools() }
@@ -1282,13 +1366,36 @@ public final class ChatController {
     /// Its rows are not made until then (`renderPane`): the history lands
     /// in one draw, not event by event.
     func replays(_ slot: ChatPaneSlot) -> Bool {
-        guard let state = slot.model?.state else { return false }
-        return follows.behind.contains(ChatKey(hostID: slot.chat.hostID, chatID: slot.chat.chatID)) && state.lastSeq < state.chat.lastSeq
+        slot.model != nil && replays(ofChat: slot.chat.chatID, onHost: slot.chat.hostID)
+    }
+
+    /// The same for any chat that this app holds, in front or followed: its
+    /// state walks through the turns of before, so nothing shows it as the
+    /// state of now.
+    func replays(ofChat chatID: String, onHost hostID: String) -> Bool {
+        guard follows.behind.contains(ChatKey(hostID: hostID, chatID: chatID)), let state = heldState(ofChat: chatID, onHost: hostID) else { return false }
+        return state.lastSeq < state.chat.lastSeq
+    }
+
+    /// A history that stops on its way (a slow link, or one that is cut):
+    /// what is beside the list (the queue, the buttons) is drawn without
+    /// its end. The list keeps what it shows.
+    private func drawIfStalled(_ slot: ChatPaneSlot) {
+        slot.stall?.cancel()
+        slot.stall = Task { [weak self, weak slot] in
+            try? await Task.sleep(for: Self.stalledAfter)
+            guard !Task.isCancelled, let self, let slot, slots[slot.chat.chatID] === slot, replays(slot) else { return }
+            renderPane(slot)
+        }
     }
 
     /// The stream of a chat with a pane is current again: all of it, in one draw.
     func caughtUp(_ key: ChatKey) {
         guard let slot = slots[key.chatID], slot.chat.hostID == key.hostID, slot.model != nil else { return }
+        if slot.editedInHistory {
+            slot.editedInHistory = false
+            turnEdited(key.hostID, slot.chat.workspaceID)
+        }
         if windowIsKey() { markSeen(slot.chat) }
         changed()
     }
@@ -1303,7 +1410,10 @@ public final class ChatController {
         case .itemUpdated(let updated)? where updated.item.toolKind == .edit: slot.editTurns.insert(event.turnID)
         case .itemCompleted(let completed)? where completed.item.toolKind == .edit: slot.editTurns.insert(event.turnID)
         case .turnCompleted?:
-            if slot.editTurns.remove(event.turnID) != nil { turnEdited(chat.hostID, chat.workspaceID) }
+            guard slot.editTurns.remove(event.turnID) != nil else { return }
+            // The turns of a history that replays ask for one read at its end, not for one each.
+            slot.editedInHistory = replays(slot)
+            if !slot.editedInHistory { turnEdited(chat.hostID, chat.workspaceID) }
         default: break
         }
     }
@@ -1461,6 +1571,79 @@ public final class ChatController {
         defaults?.set(chatID, forKey: Self.selectedKey(workspaceID))
     }
 
+    /// A chat picked outside its tabs (the Sidebar, the panel of a workspace): its workspace shows it, at once when it
+    /// is the one in front.
+    func pick(_ chatID: String, inWorkspace workspaceID: String) {
+        select(chatID, inWorkspace: workspaceID)
+        changed()
+    }
+
+    /// The chat that the selected workspace shows.
+    var shownChatID: String? { target()?.chatID }
+
+    private func newChatRequest(_ workspaceID: String, on hostID: String, agent: String?, model: String?,
+                                project: ProjectChatDefaults.Choice?) -> BNCreateChat {
+        let agentID = agentForNewChat(inWorkspace: workspaceID, onHost: hostID, chosen: agent ?? project?.agent ?? chatSettings.newChatAgent)
+        let saved = newChatChoices(agent: agentID, onHost: hostID)
+        return .with {
+            $0.workspaceID = workspaceID
+            $0.agent = agentID
+            $0.model = model ?? project?.model ?? saved.model
+            $0.effort = model == nil ? (project?.effort ?? saved.effort) : ""
+        }
+    }
+
+    /// New workspaces whose first chat is on its way: the overview offers no second one meanwhile.
+    private(set) var openingFirstChat: Set<String> = []
+
+    func openFirstChat(in space: WorkSelection, on link: Connection, generation: Int) {
+        let host = space.hostID
+        let id = space.workspace.workspaceID
+        let project = projectChatChoice(id, on: host)
+        let request = newChatRequest(id, on: host, agent: nil, model: nil, project: project)
+        let current = { [weak self] in
+            guard let self, self.connection(host) === link, self.isReady(host), self.hasHostSnapshot(host),
+                  self.selection() == space else { return false }
+            return self.chats(ofWorkspace: id, onHost: host).isEmpty
+        }
+        let create = enqueue(on: link, ofHost: host, checking: { [weak self] in
+            current() && self?.projectChatChoice(id, on: host) == project
+        }) {
+            try await $0.runWorkspaceStart(.createChat(request), generation: generation)
+        }
+        openingFirstChat.insert(id)
+        Task {
+            defer { openingFirstChat.remove(id) }
+            do {
+                let result = try await create.value
+                if case .error(let error) = result.result { throw CommandError(code: error.code, message: error.message) }
+                // A stream event may already have opened the chat. Never raise it
+                // again over a tab the owner has since selected.
+                guard await link.chatActionGeneration == generation, connection(host) === link, selection() == space else { return }
+                guard case .chat(let chat) = result.result, chat.workspaceID == id, BastionID.isValid(chat.chatID),
+                      chat.parentChatID.isEmpty, AgentKinds.orClaude(chat.agent) == AgentKinds.orClaude(request.agent) else {
+                    notice("The first chat was not confirmed. Check the workspace before opening another chat.")
+                    return
+                }
+                let opened = ShownChat(hostID: host, workspaceID: id, chatID: chat.chatID)
+                let key = ChatKey(hostID: host, chatID: chat.chatID)
+                if shown == opened {
+                    firstChats.insert(key)
+                    renderPane()
+                    return
+                }
+                guard current(), !currentHosts().contains(where: { $0.work.chats.contains { $0.chatID == chat.chatID } }) else { return }
+                firstChats.insert(key)
+                made[key] = chat
+                changed()
+            } catch is Unsent {
+                notice("The workspace or chat settings changed before the first chat could open.")
+            } catch {
+                notice("Could not confirm the first chat: \(Self.text(of: error))")
+            }
+        }
+    }
+
     /// "+": a new chat with the defaults of the host, selected. Returns its
     /// ID, or `nil` when the host refused: the notice says why. `agent`
     /// (card A42): an explicit choice; otherwise the saved default, then the
@@ -1480,19 +1663,16 @@ public final class ChatController {
             return nil
         }
         let project = agent == nil && selectedModel == nil ? projectChatChoice(workspaceID, on: hostID) : nil
-        let agentID = agentForNewChat(inWorkspace: workspaceID, onHost: hostID, chosen: agent ?? project?.agent ?? chatSettings.newChatAgent)
-        let saved = newChatChoices(agent: agentID, onHost: hostID)
-        let model = selectedModel ?? project?.model ?? saved.model
-        let effort = selectedModel == nil ? (project?.effort ?? saved.effort) : ""
+        let request = newChatRequest(workspaceID, on: hostID, agent: agent, model: selectedModel, project: project)
         let create = enqueue(on: connection, ofHost: hostID, checking: { [weak self] in
             project == nil || self?.projectChatChoice(workspaceID, on: hostID) == project
         }) {
-            try await $0.createChat(workspaceID: workspaceID, model: model, effort: effort, agent: agentID)
+            try await $0.createChat(workspaceID: workspaceID, model: request.model, effort: request.effort, agent: request.agent)
         }
         do {
             let chat = try await create.value
             // The agent of the menu is the one that "+" takes from now on.
-            if agent != nil, !agentID.isEmpty { rememberAgent(agentID, inWorkspace: workspaceID) }
+            if agent != nil, !request.agent.isEmpty { rememberAgent(request.agent, inWorkspace: workspaceID) }
             made[ChatKey(hostID: hostID, chatID: chat.chatID)] = chat
             select(chat.chatID, inWorkspace: workspaceID)
             changed()

@@ -64,6 +64,20 @@ struct DashboardLook: Equatable {
     /// words on its colored bar (`StatusBarLook.ink`, the web's `--at-on-status`).
     var onStatus: Color { Color(tokens.window) }
 
+    /// The ring of the card in front. The quiet design keeps its blue for what runs.
+    var ring: Color { Quiet.on ? faint : accent }
+
+    /// The quiet design's dot of a state. Nil: the state has none.
+    @MainActor func dot(_ status: DashboardAgent.Status) -> Color? {
+        switch status {
+        case .running: Color(nsColor: Quiet.run)
+        case .needsYou: Color(nsColor: Quiet.ask)
+        case .failed: Color(nsColor: Quiet.fail)
+        case .done: Color(nsColor: Quiet.done)
+        case .idle: nil
+        }
+    }
+
     /// The words and the washes of a state's badge.
     func tone(_ status: DashboardAgent.Status) -> (text: Color, wash: Color) {
         switch status {
@@ -151,8 +165,11 @@ extension View {
     /// A card of a block: its fill, the theme's corner, a hairline ring and a soft shadow (the web's `--ui-mscc-shadow`).
     func dashboardCard(_ look: DashboardLook, fill: Color? = nil, radius: CGFloat? = nil, lifted: Bool = false) -> some View {
         let corner = radius ?? look.cardRadius
-        return background(RoundedRectangle(cornerRadius: corner, style: .continuous).fill(fill ?? look.card))
-            .overlay(RoundedRectangle(cornerRadius: corner, style: .continuous).strokeBorder(lifted ? look.hairlineStrong : look.hairline, lineWidth: 0.5))
-            .shadow(color: look.shade(lifted ? 0.5 : 0.4), radius: lifted ? 2 : 1, y: lifted ? 2 : 1)
+        // The quiet design: a hairline around the content, on the page's ground, and a wash only under the pointer.
+        let quiet = Quiet.on
+        let ground = quiet ? Color(look.tokens.text, alpha: lifted ? QuietWash.hover : 0) : fill ?? look.card
+        return background(RoundedRectangle(cornerRadius: corner, style: .continuous).fill(ground))
+            .overlay(RoundedRectangle(cornerRadius: corner, style: .continuous).strokeBorder(lifted && !quiet ? look.hairlineStrong : look.hairline, lineWidth: 0.5))
+            .shadow(color: quiet ? .clear : look.shade(lifted ? 0.5 : 0.4), radius: lifted ? 2 : 1, y: lifted ? 2 : 1)
     }
 }

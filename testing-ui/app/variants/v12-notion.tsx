@@ -1,5 +1,6 @@
 "use client";
 
+import { BastionIcon } from "../shared/bastion-icon";
 import { Fragment, useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { AnimatePresence, motion, useReducedMotion } from "framer-motion";
 import {
@@ -7,7 +8,6 @@ import {
     AudioLines,
     Blend,
     BookOpen,
-    Castle,
     Check,
     ChevronDown,
     ChevronLeft,
@@ -140,7 +140,7 @@ const sizes = {
 /** Each repository has a page icon, as a Notion page has: a glyph in one of Notion's colors. */
 const repoLook: Record<string, { Icon: LucideIcon; color: string }> = {
     fitfight: { Icon: Trophy, color: ink.yellow },
-    bastion: { Icon: Castle, color: ink.blue },
+    bastion: { Icon: BastionIcon, color: ink.blue },
     "voice-agent": { Icon: AudioLines, color: ink.purple },
     pitlane: { Icon: Gauge, color: ink.red },
     blend: { Icon: Blend, color: ink.pink },

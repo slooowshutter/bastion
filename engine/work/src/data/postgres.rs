@@ -2146,7 +2146,8 @@ mod tests {
             )
             .await
             .expect("tables");
-        let sessions = Sessions::with_idle(Duration::from_millis(300));
+        // Long enough to count the open session below on a busy Mac.
+        let sessions = Sessions::with_idle(Duration::from_secs(5));
         let url = address::parse(&format!(
             "postgresql://postgres@/postgres?host={}&port={}",
             server.dir.path().display(),

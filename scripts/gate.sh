@@ -136,6 +136,10 @@ step() {  # step <name> <command...>
 # run, and the gate passed (found after A920: LeadMainLoop.swift in the
 # tests of MacApp).
 swift_test() {
+    # Keep a login shell's prompt from wrapping the text checked in the Setup tab.
+    if [ "$2" = apple/MacApp ]; then
+        local -x ENV="$root/scripts/mac-test-prompt.sh"
+    fi
     # With skips, leave selection to SwiftPM as usual.
     if [ "$#" -eq 2 ] && [ -n "${BASTION_MAC_TEST_BATCH_SIZE:-}" ]; then
         case "$2" in
@@ -147,7 +151,10 @@ swift_test() {
         esac
     fi
     local out; out="$(mktemp)"
-    swift test "$@" 2>&1 | tee "$out"
+    # Swift Testing starts all tests at once. The 3,800 of the Mac app share
+    # one main thread: a wait of 5 ms then came back up to 70 s later, and
+    # tests that pass alone ran out of time. So a few run at a time.
+    SWT_EXPERIMENTAL_MAXIMUM_PARALLELIZATION_WIDTH=8 swift test "$@" 2>&1 | tee "$out"
     local status=${PIPESTATUS[0]}
     if [ "$status" -eq 0 ] && ! grep -q "Test run with .* passed after" "$out"; then
         echo "The Swift Testing run ended before its summary line: some tests never ran."

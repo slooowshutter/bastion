@@ -985,6 +985,7 @@ impl Engine {
             snapshot.supports_workspace_pins = true;
             snapshot.supports_idea_deletion = true;
             snapshot.supports_checked_chief_answers = true;
+            snapshot.supports_chief_work = true;
             snapshot.supports_checked_server_copy = true;
             snapshot.supports_reviewed_vault_edits = true;
             None
@@ -1609,6 +1610,11 @@ impl Engine {
             Body::ReadPlan(read) => self.read_plan(read).await.map(Outcome::Plan),
             Body::ListPlans(_) => self.list_plans().await.map(Outcome::Plans),
             Body::ChangePlan(change) => self.change_plan(change).await.map(Outcome::Plan),
+            Body::ReadChiefWork(target) => self.read_chief_work(target).await.map(Outcome::ChiefWork),
+            Body::ChangeChiefRequest(change) => self.change_chief_request(change).await.map(Outcome::ChiefWork),
+            Body::ChangeReportedPlan(edit) => self.change_reported_plan(edit).await.map(Outcome::Plan),
+            Body::StartReportedPlan(start) => self.start_reported_plan(start).await.map(Outcome::Plan),
+            Body::ResolveWorkerAttempt(resolution) => self.resolve_worker_attempt(resolution).await.map(Outcome::Plan),
             Body::StartPlan(start) => self.start_plan(start).await.map(Outcome::Plan),
             Body::StopPlan(stop) => self.stop_plan(stop).await.map(Outcome::Plan),
             // The connection layer answers these before the upper engine (8.1).
@@ -2215,6 +2221,11 @@ impl Engine {
                 | Body::ReadRecentTurns(_)
                 | Body::ReadProjectMerges(_)
                 | Body::ReadChiefAnswers(_)
+                | Body::ReadChiefWork(_)
+                | Body::ChangeChiefRequest(_)
+                | Body::ChangeReportedPlan(_)
+                | Body::StartReportedPlan(_)
+                | Body::ResolveWorkerAttempt(_)
                 | Body::AnswerCurrentChiefItem(_)
                 | Body::ReadWorkspaceActivity(_)
                 | Body::CheckAgentServerCopy(_)

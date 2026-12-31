@@ -25,7 +25,7 @@ struct HomeWorkspaces: View {
         let shown = Array(workspaces.prefix(M.workspaceRows))
         VStack(alignment: .leading, spacing: 0) {
             HomeOverviewHead(
-                title: "Workspaces", count: workspaces.count,
+                title: Quiet.on ? "Recent workspaces" : "Workspaces", count: workspaces.count,
                 button: workspaces.isEmpty ? nil : ("All \(workspaces.count)", HomeOverviewID.allWorkspaces, { model.showWorkspaces() })
             ) { EmptyView() }
             if shown.isEmpty {
@@ -65,6 +65,41 @@ private struct HomeWorkspaceRow: View {
             model.leaveHome()
             work.openWorkspace(workspace.hostID, workspace.workspaceID)
         } label: {
+            if Quiet.on { quiet(stage.words, next) } else { classic(stage, next) }
+        }
+        .buttonStyle(.plain)
+        .onHover { hovering = $0 }
+        .animation(Motion.moves ? .easeOut(duration: M.hoverTime) : nil, value: hovering)
+        .help(workspace.project.isEmpty ? "On \(workspace.hostName)" : "\(workspace.project), on \(workspace.hostName)")
+        .accessibilityLabel("\(workspace.name), \(stage.words)")
+        .accessibilityIdentifier(HomeOverviewID.workspace(workspace.id))
+    }
+
+    private func quiet(_ stage: String, _ next: String) -> some View {
+        HStack(spacing: 14) {
+            HomeProjectIcon(projectID: workspace.projectID.isEmpty ? nil : workspace.projectID, state: workspace.mark)
+                .frame(width: SidebarMetrics.iconBox, height: SidebarMetrics.iconBox)
+            VStack(alignment: .leading, spacing: 4) {
+                Text(workspace.name).font(tokens.ui(15, .medium)).foregroundStyle(Color(tokens.text))
+                Text([stage, next].filter { !$0.isEmpty }.joined(separator: " · "))
+                    .foregroundStyle(Color(tokens.soft))
+            }
+            .lineLimit(1)
+            Spacer(minLength: M.rowGap)
+            if !workspace.ports.isEmpty {
+                Text(HomeOverviewData.runs(workspace.ports.count)).foregroundStyle(Color(tokens.soft)).fixedSize()
+            }
+            Text(HomeOverviewData.ago(workspace.touchedMs, nowMs: model.nowMs, timeZone: model.timeZone))
+                .foregroundStyle(Color(tokens.soft)).monospacedDigit().fixedSize()
+        }
+        .font(tokens.ui(13.5))
+        .padding(.horizontal, QuietHomeMetrics.inset)
+        .frame(maxWidth: .infinity, minHeight: 62, alignment: .leading)
+        .background(RoundedRectangle(cornerRadius: Quiet.radius).fill(hovering ? tokens.tintShade : .clear))
+        .contentShape(Rectangle())
+    }
+
+    private func classic(_ stage: (words: String, tone: NotionTone), _ next: String) -> some View {
             HStack(alignment: .center, spacing: M.rowGap) {
                 HomeProjectIcon(projectID: workspace.projectID.isEmpty ? nil : workspace.projectID, state: workspace.mark)
                     .id(workspace.projectID)
@@ -107,13 +142,6 @@ private struct HomeWorkspaceRow: View {
             .frame(maxWidth: .infinity, alignment: .leading)
             .background(hovering ? tokens.tintShade : .clear)
             .contentShape(Rectangle())
-        }
-        .buttonStyle(.plain)
-        .onHover { hovering = $0 }
-        .animation(Motion.moves ? .easeOut(duration: M.hoverTime) : nil, value: hovering)
-        .help(workspace.project.isEmpty ? "On \(workspace.hostName)" : "\(workspace.project), on \(workspace.hostName)")
-        .accessibilityLabel("\(workspace.name), \(stage.words)")
-        .accessibilityIdentifier(HomeOverviewID.workspace(workspace.id))
     }
 }
 
@@ -145,7 +173,7 @@ struct HomeProjectIcon: NSViewRepresentable {
 
     private func show(in box: Box) {
         box.subviews.forEach { $0.removeFromSuperview() }
-        let icon = ProjectIconView(projectID: projectID, state: state)
+        let icon = ProjectIconView(projectID: projectID, state: state, dotOnly: Quiet.on && projectID == nil)
         icon.frame = box.bounds
         icon.autoresizingMask = [.width, .height]
         box.addSubview(icon)
@@ -174,7 +202,7 @@ struct HomeRunning: View {
         // With workspaces on several Macs, each card says which.
         let hosts = Set(projects.flatMap(\.workspaces).map(\.hostID)).count > 1
         VStack(alignment: .leading, spacing: 0) {
-            NotionHeading("Running", count: ports)
+            NotionHeading(Quiet.on ? "Dev servers" : "Running", count: ports)
             if projects.isEmpty {
                 Text(Self.empty)
                     .font(tokens.ui(NotionMetrics.bodyFont))
@@ -272,12 +300,12 @@ private struct HomeRunningCard: View {
                     .padding(.bottom, M.cardInsetBottom)
             }
         }
-        .padding(.horizontal, M.cardInsetX)
+        .padding(.horizontal, Quiet.on ? 0 : M.cardInsetX)
         .padding(.top, M.cardInsetTop)
         .padding(.bottom, M.cardInsetBottom)
         .frame(maxWidth: .infinity, alignment: .leading)
-        .background(RoundedRectangle(cornerRadius: M.cardRadius).fill(NotionTone.default.wash.color))
-        .overlay(RoundedRectangle(cornerRadius: M.cardRadius).strokeBorder(tokens.lineShade, lineWidth: 1))
+        .background(RoundedRectangle(cornerRadius: M.cardRadius).fill(Quiet.on ? Color.clear : NotionTone.default.wash.color))
+        .overlay(RoundedRectangle(cornerRadius: M.cardRadius).strokeBorder(Quiet.on ? Color.clear : tokens.lineShade, lineWidth: 1))
     }
 
     /// The server's page in the browser, through the forward of its port, as a test item's link opens it.

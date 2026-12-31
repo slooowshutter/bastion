@@ -57,7 +57,7 @@ extension Fixture {
         }
 
         let tools = reviewHost.panels + [search.panel]
-        let layout = DockLayout.standard(left: [workShell.panel.id], middle: chats.map(\.id), right: tools.map(\.id), bottom: terminals.map(\.id))
+        let layout = DockLayout.standard(left: [workShell.panel.id], middle: chats.map(\.id), right: tools.map(\.id), bottom: terminals.map(\.id)).sizingSidebar()
         let window = DockWindowController(
             title: workspace?.name ?? chatWorkspaceID, branch: workspace?.branch ?? "", workspaceID: chatWorkspaceID,
             panels: [workShell.panel] + chats + tools + terminals, layout: layout, style: style)

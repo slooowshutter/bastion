@@ -380,9 +380,10 @@ private struct DashboardMachinesTile: View {
     let look: DashboardLook
 
     var body: some View {
-        glyph.view(size: DashboardMachinesMetrics.glyph, color: look.strong)
+        // The quiet design: the glyph alone, as a line icon of a row.
+        glyph.view(size: DashboardMachinesMetrics.glyph, color: Quiet.on ? look.soft : look.strong)
             .frame(width: DashboardMachinesMetrics.tile, height: DashboardMachinesMetrics.tile)
-            .background(RoundedRectangle(cornerRadius: look.innerRadius - 2, style: .continuous).fill(look.tint))
+            .background(RoundedRectangle(cornerRadius: look.innerRadius - 2, style: .continuous).fill(Quiet.on ? .clear : look.tint))
             .accessibilityHidden(true)
     }
 }
@@ -533,7 +534,7 @@ private struct DashboardMachineCard: View {
         .dashboardCard(look, lifted: hovering && !selected)
         .overlay {
             if selected {
-                RoundedRectangle(cornerRadius: look.cardRadius, style: .continuous).strokeBorder(look.accent, lineWidth: DashboardMachinesMetrics.selectedRing)
+                RoundedRectangle(cornerRadius: look.cardRadius, style: .continuous).strokeBorder(look.ring, lineWidth: DashboardMachinesMetrics.selectedRing)
             }
         }
         .onHover { hovering = $0 }
@@ -864,13 +865,17 @@ private struct DashboardMachinesStateBadge: View {
 
     var body: some View {
         let tone = Color(nsColor: StatusBarLook.toneColor(state.tone))
-        Text(state.word)
-            .font(look.ui(DashboardMetrics.badgeFont))
-            .foregroundStyle(tone)
-            .padding(.horizontal, 7)
-            .frame(height: DashboardMetrics.badgeHeight)
-            .background(RoundedRectangle(cornerRadius: 6, style: .continuous).fill(tone.opacity(0.15)))
-            .fixedSize()
+        HStack(spacing: 6) {
+            // The quiet design: the tone is a dot, and the word is quiet.
+            if Quiet.on { Circle().fill(tone).frame(width: Quiet.dot, height: Quiet.dot) }
+            Text(state.word)
+                .font(look.ui(DashboardMetrics.badgeFont))
+                .foregroundStyle(Quiet.on ? look.soft : tone)
+        }
+        .padding(.horizontal, Quiet.on ? 0 : 7)
+        .frame(height: DashboardMetrics.badgeHeight)
+        .background(RoundedRectangle(cornerRadius: 6, style: .continuous).fill(tone.opacity(Quiet.on ? 0 : 0.15)))
+        .fixedSize()
     }
 }
 
@@ -962,7 +967,7 @@ private struct DashboardMachinesWork: View {
                 }
                 .frame(maxWidth: .infinity, alignment: .leading)
                 VStack(alignment: .trailing, spacing: 2) {
-                    Text(verbatim: agent.status.word).foregroundStyle(look.tone(agent.status).text)
+                    Text(verbatim: agent.status.word).foregroundStyle(Quiet.on ? look.soft : look.tone(agent.status).text)
                     if let turn {
                         Text(verbatim: "Turn \(turn.elapsed)").foregroundStyle(look.soft)
                             .accessibilityLabel(turn.label).help(turn.label)
@@ -1007,7 +1012,13 @@ private struct DashboardMachinesWorkspaceRow: View {
                 }
                 .font(look.ui(DashboardMetrics.bodyFont))
                 .frame(maxWidth: .infinity, alignment: .leading)
-                Text(word).font(look.ui(DashboardMetrics.smallFont)).foregroundStyle(tone).lineLimit(1).fixedSize()
+                HStack(spacing: 6) {
+                    // The quiet design: a dot for a state that asks or runs, and the word quiet.
+                    if Quiet.on, let dot = workspace.status.flatMap(look.dot), workspace.status != .done {
+                        Circle().fill(dot).frame(width: Quiet.dot, height: Quiet.dot)
+                    }
+                    Text(word).font(look.ui(DashboardMetrics.smallFont)).foregroundStyle(Quiet.on ? look.soft : tone).lineLimit(1).fixedSize()
+                }
             }
             .padding(.horizontal, 8)
             .padding(.vertical, 4)

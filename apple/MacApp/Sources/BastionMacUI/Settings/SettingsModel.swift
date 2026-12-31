@@ -80,7 +80,7 @@ final class SettingsModel: NSObject, ObservableObject {
         query = ""
         self.page = page
         if page == .theme, let row, let split = ThemeRow.theme.first(where: { $0.id == row })?.onlyWhen,
-           split != style.settings.look.split {
+           split != tokens.split {
             revealedThemeRow = row
         }
         flashes += 1
@@ -126,7 +126,7 @@ final class SettingsModel: NSObject, ObservableObject {
     /// The rows of the theme in front on the Theme page, in the web's order, but for Gap and Corners while the
     /// panels are flush.
     var rows: [ThemeRow] {
-        let split = style.settings.look.split
+        let split = tokens.split
         return ThemeRow.theme.filter { $0.onlyWhen == nil || $0.onlyWhen == split || $0.id == revealedThemeRow }
     }
 
@@ -229,7 +229,7 @@ final class SettingsModel: NSObject, ObservableObject {
         let look = style.settings.look
         switch field {
         case .preset: return look.theme.id
-        case .split: return look.split.rawValue
+        case .split: return tokens.split.rawValue
         case .depth: return Self.number(look.depth)
         case .gap: return Self.number(look.gap)
         case .radius: return Self.number(look.radius)
@@ -305,7 +305,7 @@ final class SettingsModel: NSObject, ObservableObject {
             custom.split = nil
             if let text {
                 guard let split = PanelSplit(rawValue: text) else { return false }
-                if split != ThemeLook(theme, custom: custom).split { custom.split = split }
+                if split != Quiet.look(for: theme, custom: custom).split { custom.split = split }
             }
             taken = true
         case .depth: taken = number(\.depth, \.depth)

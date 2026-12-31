@@ -24,6 +24,9 @@ enum SidebarID {
     static func group(_ id: String) -> String { "sidebar.group.\(id)" }
     static func groupCount(_ id: String) -> String { "sidebar.groupCount.\(id)" }
     static func row(_ workspaceID: String) -> String { "sidebar.row.\(workspaceID)" }
+    static func conversations(_ workspaceID: String) -> String { "sidebar.conversations.\(workspaceID)" }
+    static func chat(_ workspaceID: String, _ chatID: String) -> String { "sidebar.chat.\(workspaceID).\(chatID)" }
+    static func project(_ projectID: String) -> String { "p:" + projectID }
     static func rowIcon(_ workspaceID: String) -> String { "sidebar.rowIcon.\(workspaceID)" }
     static func rowName(_ workspaceID: String) -> String { "sidebar.rowName.\(workspaceID)" }
     static func rowDetail(_ workspaceID: String) -> String { "sidebar.rowDetail.\(workspaceID)" }
@@ -31,6 +34,8 @@ enum SidebarID {
     static func rowRemoved(_ workspaceID: String) -> String { "sidebar.rowRemoved.\(workspaceID)" }
     static func rowReview(_ workspaceID: String) -> String { "sidebar.rowReview.\(workspaceID)" }
     static func rowRetrying(_ workspaceID: String) -> String { "sidebar.rowRetrying.\(workspaceID)" }
+    static func rowArchive(_ workspaceID: String) -> String { "sidebar.rowArchive.\(workspaceID)" }
+    static func projectFace(_ projectID: String) -> String { "sidebar.projectFace.\(projectID)" }
     static func retry(_ workspaceID: String) -> String { "sidebar.retry.\(workspaceID)" }
     static func discard(_ workspaceID: String) -> String { "sidebar.discard.\(workspaceID)" }
     static func archived(_ workspaceID: String) -> String { "sidebar.archived.\(workspaceID)" }
@@ -65,6 +70,7 @@ final class SidebarView: FlippedView {
             projectID = nil
             groupUndo.clear()
             foldedGroups.removeAll()
+            expandedChats.removeAll()
             pinsFolded = false
             pinnedProjects = [:]
             createdWorkspaceID = nil
@@ -135,6 +141,9 @@ final class SidebarView: FlippedView {
         }
     }
     private var foldedGroups = Set<String>()
+    /// The quiet design: the projects the owner folded.
+    private var foldedProjects = Set<String>()
+    private var expandedChats = Set<String>()
     var creatingGroupID: String?
     var createdGroupID: String? {
         didSet {
@@ -212,6 +221,7 @@ final class SidebarView: FlippedView {
         }
     }
     let groupUndo = SidebarGroupUndoView()
+    let archiveUndo = SidebarUndoBar(title: "sidebar.archive.title", detail: "sidebar.archive.detail", action: "sidebar.archive.undo")
     private let grouping = SidebarOwnerHeading()
     private let ownerMessage = shellLabel("", font: SidebarColors.font(M.headingSize), color: SidebarColors.red)
 
@@ -247,12 +257,15 @@ final class SidebarView: FlippedView {
         didSet {
             guard selectedWorkspaceID != oldValue else { return }
             workspaceVisit += 1
-            if revealingCreation != selectedWorkspaceID { revealingCreation = nil }
+            if let revealingCreation, revealingCreation != selectedWorkspaceID {
+                self.revealingCreation = nil
+                invalidate()
+            }
             if selectedWorkspaceID != createdWorkspaceID {
                 createdWorkspaceID = nil
                 if let selectedWorkspaceID { reveal(selectedWorkspaceID) }
             }
-            invalidate()
+            updateSelection()
         }
     }
     /// The progress of the workspaces that show a stage (`WorkspaceStages.shown`): their group and their lines.
@@ -267,6 +280,19 @@ final class SidebarView: FlippedView {
     var agentDots: [String: AgentDot] = [:] {
         didSet { if agentDots != oldValue { invalidate() } }
     }
+    /// The quiet design: the chats of each workspace, in the order of their tabs, and the one the workspace in front
+    /// shows. A click on a chat calls `onChat` before the workspace is picked.
+    var chats: [String: [SidebarChat]] = [:] {
+        didSet {
+            guard chats != oldValue else { return }
+            expandedChats.formIntersection(chats.keys)
+            invalidate()
+        }
+    }
+    var shownChatID: String? {
+        didSet { if shownChatID != oldValue { updateSelection() } }
+    }
+    var onChat: ((_ workspaceID: String, _ chatID: String) -> Void)?
     /// The workspaces with an agent that retries a request.
     var retrying: Set<String> = [] {
         didSet { if retrying != oldValue { invalidate() } }
@@ -312,6 +338,10 @@ final class SidebarView: FlippedView {
     var onArchivedAction: ((ArchivedListAction) -> Void)?
     /// The menu of a row: the old list's items, before "Project settings…".
     var rowMenu: ((String) -> NSMenu?)?
+    /// What opens the archive of a workspace. `nil`: it cannot be archived now, and its row shows no box.
+    var archive: ((String) -> (@MainActor () -> Void)?)? {
+        didSet { invalidate() }
+    }
     /// CONTRACTS-2.md 6.7: the field of a workspace renamed from its row.
     let renamer = WorkspaceRenamer()
 
@@ -327,6 +357,10 @@ final class SidebarView: FlippedView {
     let chiefRow: SidebarNavRow
     let needsYouRow = SidebarNavRow(symbol: "tray", title: "Needs you", id: SidebarID.needsYou, countID: SidebarID.needsYouCount)
     let newRow = SidebarNavRow(symbol: "plus", title: "New workspace", id: SidebarID.newWorkspace)
+    /// The quiet design: Home's other pages, in a menu.
+    let moreRow = SidebarNavRow(symbol: "ellipsis", title: "More", id: "sidebar.more")
+    /// The page of Home in front, as its page says it.
+    private var homeWord = DashboardPageFocus.page(.overview)
     let footer = SidebarFooter()
     private let scroll = NSScrollView()
     private let content = SidebarListView()
@@ -359,6 +393,9 @@ final class SidebarView: FlippedView {
         chiefRow.toolTip = ChiefText.rowTip
         needsYouRow.onClick = { [weak self] in self?.ask(#selector(HomeActions.showNeedsYou(_:))) }
         newRow.onClick = { [weak self] in self?.showNewWorkspaceMenu() }
+        moreRow.onClick = { [weak self] in self.map { _ = $0.tryToPerform(#selector(HomePageActions.showHomePages(_:)), with: $0.moreRow) } }
+        moreRow.toolTip = "Agents, Projects, Machines and the other pages"
+        moreRow.isHidden = !Quiet.on
         newRow.toolTip = "New workspace in a project"
         footer.onClick = { [weak self] in self?.showProjectMenu() }
         grouping.contextMenu = { [weak self] in self?.groupingMenu() }
@@ -374,7 +411,7 @@ final class SidebarView: FlippedView {
         content.identifier = NSUserInterfaceItemIdentifier(SidebarID.list)
         content.setAccessibilityLabel("Workspaces")
         content.onLeave = { [weak self] in self?.hover(nil) }
-        [searchRow, homeRow, chiefRow, needsYouRow, newRow, grouping, ownerMessage, scroll, groupUndo, footer].forEach(addSubview)
+        [searchRow, homeRow, chiefRow, needsYouRow, moreRow, newRow, grouping, ownerMessage, scroll, groupUndo, archiveUndo, footer].forEach(addSubview)
         applyColors()
     }
 
@@ -412,6 +449,20 @@ final class SidebarView: FlippedView {
         return faces
     }
 
+    /// Selection alone changes neither the order of the rows nor their controls.
+    private func updateSelection() {
+        guard !needsRebuild else { return }
+        let covered = isHomeOn || isChiefOn
+        for block in blocks {
+            if let row = block.view as? SidebarWorkspaceRow {
+                row.updateSelection(selected: row.item.row.id == selectedWorkspaceID, homeOn: covered)
+            } else if let chat = block.view as? SidebarChatRow {
+                chat.lit = !covered && chat.workspaceID == selectedWorkspaceID && chat.chatID == shownChatID
+            }
+        }
+        needsLayout = true
+    }
+
     /// The views are made again at the next layout.
     private func invalidate() {
         if let workspacePress, !canContinue(workspacePress) { cancelWorkspacePress() }
@@ -423,7 +474,7 @@ final class SidebarView: FlippedView {
     func applyColors() {
         layer?.backgroundColor = SidebarColors.frame.cgColor
         ownerMessage.textColor = SidebarColors.red
-        for part in [searchRow, homeRow, chiefRow, needsYouRow, newRow, grouping, footer] as [SidebarButton] {
+        for part in [searchRow, homeRow, chiefRow, needsYouRow, moreRow, newRow, grouping, footer] as [SidebarButton] {
             part.changed(animated: false)
         }
         invalidate()
@@ -443,7 +494,9 @@ final class SidebarView: FlippedView {
         NotificationCenter.default.removeObserver(self, name: NSWindow.didResignKeyNotification, object: nil)
         NotificationCenter.default.removeObserver(self, name: HomeEvents.didChange, object: nil)
         NotificationCenter.default.removeObserver(self, name: ChiefEvents.didChange, object: nil)
+        NotificationCenter.default.removeObserver(self, name: HomeEvents.pageDidChange, object: nil)
         guard let window else { return }
+        NotificationCenter.default.addObserver(self, selector: #selector(homePageChanged(_:)), name: HomeEvents.pageDidChange, object: window)
         NotificationCenter.default.addObserver(self, selector: #selector(closeOwnerRename(_:)), name: NSWindow.willCloseNotification, object: window)
         NotificationCenter.default.addObserver(self, selector: #selector(cancelWorkspacePress(_:)), name: NSWindow.didResignKeyNotification, object: window)
         NotificationCenter.default.addObserver(self, selector: #selector(homeChanged(_:)), name: HomeEvents.didChange, object: window)
@@ -455,8 +508,24 @@ final class SidebarView: FlippedView {
         guard let on = note.userInfo?[HomeEvents.onKey] as? Bool, on != isHomeOn else { return }
         isHomeOn = on
         workspaceVisit += 1
-        homeRow.isActive = on
-        invalidate()
+        lightHome()
+        updateSelection()
+    }
+
+    @objc private func homePageChanged(_ note: Notification) {
+        guard let word = note.userInfo?[HomeEvents.pageKey] as? DashboardPageFocus else { return }
+        homeWord = word
+        lightHome()
+    }
+
+    /// Home's row is lit while Home is on. The quiet design has no row of pages, so there the row of the page in front
+    /// is lit: Home on Overview, Needs you on its page, More on any other.
+    private func lightHome() {
+        let needs = Quiet.on && homeWord == .page(.needsYou)
+        let more = Quiet.on && !needs && homeWord != .page(.overview)
+        homeRow.isActive = isHomeOn && !needs && !more
+        needsYouRow.isActive = isHomeOn && needs
+        moreRow.isActive = isHomeOn && more
     }
 
     /// Part 30, card A3001. Chief's place lights its row as Home does, and draws the selected workspace lighter:
@@ -466,7 +535,7 @@ final class SidebarView: FlippedView {
         isChiefOn = on
         workspaceVisit += 1
         chiefRow.isActive = on
-        invalidate()
+        updateSelection()
     }
 
     /// Asks the window, through the responder chain: nothing happens while nobody answers.
@@ -696,10 +765,14 @@ final class SidebarView: FlippedView {
         return menu
     }
 
-    private func showNewWorkspaceMenu() {
+    func showNewWorkspaceMenu(at screenPoint: NSPoint? = nil) {
         let menu = newWorkspaceMenu()
         shownMenu = menu
-        menu.popUp(positioning: nil, at: NSPoint(x: M.rowPaddingX, y: newRow.bounds.height + 2), in: newRow)
+        if let screenPoint {
+            menu.popUp(positioning: nil, at: screenPoint, in: nil)
+        } else {
+            menu.popUp(positioning: nil, at: NSPoint(x: M.rowPaddingX, y: newRow.bounds.height + 2), in: newRow)
+        }
         shownMenu = nil
     }
 
@@ -723,10 +796,16 @@ final class SidebarView: FlippedView {
         onAction?(.addProject)
     }
 
-    /// A row's menu: the old list's items (part 8's), then "Project settings…", which the old list has on the
-    /// project's heading.
+    /// A row's menu: the old list's items (part 8's), its archive, then "Project settings…", which the old list has on
+    /// the project's heading.
     func menu(forRow item: SidebarRow) -> NSMenu {
         let menu = rowMenu?(item.row.id) ?? NSMenu()
+        // The menu of the workspace in front has its own (`WorkspaceMenuDetails`).
+        if !menu.items.contains(where: { $0.title.hasPrefix("Archive") }), let archive = archive?(item.row.id) {
+            let entry = DockMenuAction.item(ArchiveController.title) { archive() }
+            entry.attributedTitle = NSAttributedString(string: entry.title, attributes: [.foregroundColor: SidebarColors.red])
+            menu.addItem(entry)
+        }
         if !menu.items.isEmpty { menu.addItem(.separator()) }
         addGroupMenu(to: menu, workspaceID: item.row.id, projectID: item.projectID)
         let settings = NSMenuItem(title: "Project settings…", action: #selector(projectSettings(_:)), keyEquivalent: "")
@@ -798,12 +877,14 @@ final class SidebarView: FlippedView {
             add(create, key: "newGroup", height: M.rowHeight, gap: blocks.isEmpty ? 0 : M.rowGap)
             if buckets[""] != nil || !owner.groups.isEmpty { addGroup(nil) }
         }
+        let byProject = Quiet.on && !byOwner
+        if byProject { addProjects(rows) }
         let groups = byOwner ? [:] : Dictionary(grouping: rows) { SidebarGroup.of($0.progress?.stage) }
         let visibleArchive = archived.filter { projectID == nil || archivedProjects[$0.id] == projectID }
         let folds = SidebarFolds.current
         for group in SidebarGroup.allCases {
             let count = group == .archived ? visibleArchive.count : groups[group]?.count ?? 0
-            guard count > 0 else { continue }
+            guard count > 0, !byProject || group == .archived else { continue }
             let open = !folds.isFolded(group) || groups[group]?.contains(where: { $0.row.id == revealingCreation }) == true
             let heading = SidebarHeading(group: group, count: count, open: open)
             heading.onClick = { [weak self] in self?.fold(group) }
@@ -829,6 +910,31 @@ final class SidebarView: FlippedView {
         if let hoveredKey, !blocks.contains(where: { $0.key == hoveredKey }) { self.hoveredKey = nil }
     }
 
+    /// A project and each of its workspaces fold independently.
+    private func addProjects(_ rows: [SidebarRow]) {
+        let byProject = Dictionary(grouping: rows) { $0.projectID }
+        for organization in sections {
+            for project in organization.projects where projectID == nil || project.id == projectID {
+                guard let items = byProject[project.id], !items.isEmpty else { continue }
+                let key = SidebarID.project(project.id)
+                // ponytail: a fold lasts until the app quits; save it beside `SidebarFolds` if that is missed.
+                let open = !foldedProjects.contains(key) || items.contains { $0.row.id == revealingCreation }
+                let title = project.name.isEmpty ? project.id : project.name
+                let heading = SidebarHeading(key: key, title: title, count: items.count, open: open)
+                heading.showFace(
+                    ProjectFaces.face(of: project.id) ?? ProjectFace.letter(of: project.name), id: SidebarID.projectFace(project.id))
+                heading.onClick = { [weak self] in
+                    guard let self else { return }
+                    if !foldedProjects.insert(key).inserted { foldedProjects.remove(key) }
+                    invalidate()
+                }
+                add(heading, key: "g:" + key, height: M.headingHeight, gap: blocks.isEmpty ? 0 : M.groupGap)
+                guard open else { continue }
+                for item in items { addRow(item) }
+            }
+        }
+    }
+
     private func addRow(_ item: SidebarRow, group: String? = nil) {
         let id = item.row.id
         let moving = moveStates[id]
@@ -847,7 +953,25 @@ final class SidebarView: FlippedView {
             guard let self, self.hostID == hostID else { return nil }
             return self.menu(forRow: item)
         }
+        if let open = archive?(id) { view.showArchive(open) }
         add(view, key: "r:" + id, height: SidebarWorkspaceRow.height(item.row), gap: M.rowGap)
+        guard let conversations = chats[id], !conversations.isEmpty else { return }
+        let expanded = expandedChats.contains(id)
+        view.showDisclosure(expanded: expanded) { [weak self, weak view] in
+            guard let self, view?.superview === content else { return }
+            if !expandedChats.insert(id).inserted { expandedChats.remove(id) }
+            invalidate()
+        }
+        guard expanded else { return }
+        for chat in conversations {
+            let lit = id == selectedWorkspaceID && chat.id == shownChatID && !(isHomeOn || isChiefOn)
+            let row = SidebarChatRow(chat: chat, workspaceID: id, lit: lit)
+            row.onClick = { [weak self, weak row] in
+                guard let self, row?.superview === content else { return }
+                pick(id, chat: chat.id)
+            }
+            add(row, key: "c:" + id + "/" + chat.id, height: SidebarChatRow.height, gap: M.rowGap)
+        }
     }
 
     private func add(_ view: SidebarButton, key: String, height: CGFloat, gap: CGFloat) {
@@ -863,10 +987,15 @@ final class SidebarView: FlippedView {
         blocks.append((view, key, height, gap))
     }
 
-    /// A workspace picked: Home goes first, then the workspace shows (CONTRACTS-22.md 5.1).
-    private func pick(_ workspaceID: String) {
-        leaveHome()
+    /// A workspace picked: Home goes first, then the workspace shows (CONTRACTS-22.md 5.1), on `chat` when one was
+    /// picked. The workspace in front picked again shows its chat again, whose tab can be closed or behind a file.
+    private func pick(_ workspaceID: String, chat: String? = nil) {
+        if let chat = chat ?? (workspaceID == selectedWorkspaceID && !isChiefOn ? shownChatID : nil) { onChat?(workspaceID, chat) }
+        // Selecting replaces Chief in one draw. Leaving first would reopen the workspace behind it.
+        if !isChiefOn { leaveHome() }
         onAction?(.select(workspaceID: workspaceID))
+        // A pending or failed Chief setup has no workspace to replace.
+        if isChiefOn { leaveHome() }
     }
 
     private func fold(_ group: SidebarGroup) {
@@ -905,9 +1034,13 @@ final class SidebarView: FlippedView {
         footer.face = project.map { switcherFace($0) }
         let inner = max(0, bounds.width - 2 * M.inset)
         var y = M.top
-        searchRow.frame = NSRect(x: M.inset, y: y, width: inner, height: M.searchHeight)
-        y += M.searchHeight + M.navTop
-        for row in [homeRow, chiefRow, needsYouRow, newRow] {
+        // The quiet design has the search in the top row.
+        searchRow.isHidden = Quiet.on
+        if !Quiet.on {
+            searchRow.frame = NSRect(x: M.inset, y: y, width: inner, height: M.searchHeight)
+            y += M.searchHeight + M.navTop
+        }
+        for row in Quiet.on ? [homeRow, chiefRow, needsYouRow, moreRow, newRow] : [homeRow, chiefRow, needsYouRow, newRow] {
             row.frame = NSRect(x: M.inset, y: y, width: inner, height: M.rowHeight)
             y += M.rowHeight + M.rowGap
         }
@@ -925,11 +1058,24 @@ final class SidebarView: FlippedView {
         }
         footer.isHidden = footer.name == nil
         let footTop = footer.isHidden ? bounds.height : bounds.height - M.inset - M.footerHeight
-        footer.frame = NSRect(x: M.inset, y: footTop, width: inner, height: M.footerHeight)
-        let listEnd = groupUndo.isHidden ? footTop : footTop - groupUndo.height
-        groupUndo.frame = NSRect(x: M.inset, y: listEnd, width: inner, height: groupUndo.height)
+        // The quiet design keeps the end of the foot for the window's Settings button.
+        footer.frame = NSRect(x: M.inset, y: footTop, width: max(0, inner - (Quiet.on ? Quiet.button + 4 : 0)), height: M.footerHeight)
+        var listEnd = footTop - (Quiet.on && !footer.isHidden ? M.inset : 0)
+        for bar in [archiveUndo, groupUndo] where !bar.isHidden {
+            listEnd -= bar.height
+            bar.frame = NSRect(x: M.inset, y: listEnd, width: inner, height: bar.height)
+        }
         scroll.frame = NSRect(x: 0, y: y, width: bounds.width, height: max(0, listEnd - y))
         placeList()
+    }
+
+    /// The workspace that was archived last, while its archive can be undone. `nil`: the line goes.
+    func showArchiveUndo(_ held: ArchiveController.Held?, onUndo: @escaping @MainActor () -> Void) {
+        guard let held else { return archiveUndo.clear() }
+        let name = "“\(held.name)”", running = held.runningChats
+        archiveUndo.show(
+            "Archived \(name)", detail: running == 0 ? "Restore it from Archived" : "Stops \(running) running chat\(running == 1 ? "" : "s")",
+            label: "Undo the archive of \(name)", onUndo: onUndo)
     }
 
     /// The list's views from the top, `px-2`, and the background on the row under the pointer.

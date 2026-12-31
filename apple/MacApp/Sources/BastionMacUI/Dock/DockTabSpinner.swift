@@ -57,7 +57,7 @@ final class DockTabSpinner: NSView {
     override func hitTest(_ point: NSPoint) -> NSView? { nil }
 
     private func applyColors() {
-        let soft = tokens.soft.color()
+        let soft = Quiet.on ? Quiet.run : tokens.soft.color()
         track.strokeColor = soft.withAlphaComponent(Theme.List.arcTrackAlpha).cgColor
         head.strokeColor = soft.cgColor
     }

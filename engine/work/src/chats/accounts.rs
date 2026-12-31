@@ -199,7 +199,7 @@ fn is_full(sample: &LimitSampleRow) -> bool {
 
 /// An account can take a chat when no fresh window of it is full (9.2,
 /// 9.3). An account with no fresh sample at all qualifies.
-pub(super) fn qualifies(fresh: &[LimitSampleRow]) -> bool {
+pub(crate) fn qualifies(fresh: &[LimitSampleRow]) -> bool {
     !fresh.iter().any(is_full)
 }
 

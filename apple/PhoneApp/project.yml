@@ -55,10 +55,9 @@ targets:
         # testflight.sh gives each upload the time of its build as its number.
         CFBundleShortVersionString: $(MARKETING_VERSION)
         CFBundleVersion: $(CURRENT_PROJECT_VERSION)
-        # Graphite's window color, so the launch opens into the app's own background.
+        # The launch color follows the system appearance like the first screen.
         UILaunchScreen:
           UIColorName: LaunchBackground
-        UIUserInterfaceStyle: Dark
         UISupportedInterfaceOrientations:
           - UIInterfaceOrientationPortrait
         # CONTRACTS-7.md 9.3, "The app bundle".
@@ -132,7 +131,6 @@ targets:
         # The same version and build as the app, as the App Store asks.
         CFBundleShortVersionString: $(MARKETING_VERSION)
         CFBundleVersion: $(CURRENT_PROJECT_VERSION)
-        UIUserInterfaceStyle: Dark
         # As the app: WebSocketDialer.isPlainAllowed, TailnetCheck and the
         # address rule are the checks that hold.
         NSAppTransportSecurity:
@@ -203,3 +201,14 @@ schemes:
       targets:
         - BastionPhoneUITests
         - BastionPhoneSimTests
+  # Match the Release app's static linkage for the launch regression.
+  # The hosted Keychain tests make Xcode link BastionKit as a framework.
+  BastionPhoneLaunch:
+    build:
+      targets:
+        BastionPhone: all
+        BastionPhoneUITests: [test]
+    test:
+      config: Release
+      targets:
+        - BastionPhoneUITests
