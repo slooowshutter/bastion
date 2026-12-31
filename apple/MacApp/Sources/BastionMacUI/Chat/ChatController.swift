@@ -867,7 +867,11 @@ public final class ChatController {
             let visible: [ChatRow]
             if thread && !full {
                 let quiet = QuietChief(state)
-                visible = rows.filter { !quiet.hides($0) }
+                visible = rows.filter { row in
+                    // Keep the summary disclosure available after the turn ends.
+                    if case .reasoning(let thought) = row, !thought.redacted, !thought.text.isEmpty { return true }
+                    return !quiet.hides(row)
+                }
             } else {
                 visible = rows
             }
@@ -1745,6 +1749,7 @@ public final class ChatController {
             guard let scheme = url.scheme?.lowercased(), ["http", "https", "mailto"].contains(scheme) else { return }
             openLink(url)
         case .toggle(let key):
+            if slot.pane.list.toggleLiveReasoning(key) { return }
             var open = expanded[shown.chatID] ?? []
             if open.contains(key) { open.remove(key) } else { open.insert(key) }
             expanded[shown.chatID] = open

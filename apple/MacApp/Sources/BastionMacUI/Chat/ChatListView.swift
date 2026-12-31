@@ -382,6 +382,7 @@ public final class ChatListView: NSView {
             pendingArtifacts = [:]
             pendingDataChips = [:]
             currentChatID = newValue
+            foldedLiveReasoningID = nil
             chatChanged = true
             if tableRows.isEmpty { needsLayout = true }
             hostDirty = true
@@ -581,6 +582,7 @@ public final class ChatListView: NSView {
     private var chatChanged = false
     private let agentMark = ChatAgentMark()
     private var currentExpanded: Set<String> = []
+    private var foldedLiveReasoningID: String?
     private var hostDirty = false
     private var currentOffReason: String?
     private var offDirty = false
@@ -824,6 +826,7 @@ public final class ChatListView: NSView {
 
         let oldRows = tableRows
         let newRows = shown(pendingRows)
+        if foldedLiveReasoningID != pendingRows.last?.liveSummaryID { foldedLiveReasoningID = nil }
         let wasAtBottom = isAtBottom
         let anchor = currentAnchor()
         let oldDecisions = tableDecisions
@@ -837,6 +840,7 @@ public final class ChatListView: NSView {
         /// The rows of a part that the owner opened or closed in this pass.
         var toggleIDs = Set<String>()
         var fadeIn = false
+        var arrivals = IndexSet()
         let clicked = clickedToggle
         clickedToggle = false
 
@@ -859,20 +863,23 @@ public final class ChatListView: NSView {
             var inserted = IndexSet()
             for (i, row) in newRows.enumerated() where oldIndex[row.id] == nil { inserted.insert(i) }
 
-            // A pending request can replace a group, then return its ID with a different height.
-            for i in removed where oldDecisions[oldRows[i].id] != nil || oldArtifacts[oldRows[i].id] != nil
-                || oldDataChips[oldRows[i].id] != nil {
+            // A late summary can split a group again under its original ID.
+            for i in removed {
                 heightCache.removeValue(forKey: cacheKey(oldRows[i].id))
             }
-            for i in inserted where tableDecisions[newRows[i].id] != nil || tableArtifacts[newRows[i].id] != nil
-                || tableDataChips[newRows[i].id] != nil {
-                heightCache.removeValue(forKey: cacheKey(newRows[i].id))
+            if !inserted.isEmpty, wasAtBottom, !lookDirty, !chatChanged, !isCatchingUp, window != nil, Motion.moves,
+               let lastKept = newRows.lastIndex(where: { oldIndex[$0.id] != nil && $0.id != "working" }) {
+                for i in inserted where i > lastKept { arrivals.insert(i) }
             }
             tableRows = newRows
             if !removed.isEmpty { table.removeRows(at: removed, withAnimation: []) }
             if !inserted.isEmpty { table.insertRows(at: inserted, withAnimation: []) }
 
             var reloadIDs = Set<String>()
+            if oldRows.last?.liveSummaryID != newRows.last?.liveSummaryID {
+                if let id = oldRows.last?.liveSummaryID, newIDSet.contains(id) { reloadIDs.insert(id) }
+                if let id = newRows.last?.liveSummaryID, oldIndex[id] != nil { reloadIDs.insert(id) }
+            }
             if lookDirty { reloadIDs.formUnion(newRows.map(\.id)) }
             if startDirty {
                 for row in newRows { if case .working(let working) = row, working.start?.done == false { reloadIDs.insert(row.id) } }
@@ -980,6 +987,10 @@ public final class ChatListView: NSView {
         }
 
         _ = measureVisibleRows()
+        for index in arrivals {
+            guard let cell = table.view(atColumn: 0, row: index, makeIfNecessary: false) as? ChatRowCell else { continue }
+            cell.animateArrival()
+        }
         maybeLoadOlder()
         if !change.inserted.isEmpty { onRowsApplied?(tableRows) }
         // On the layer only: the view is whole at once (a picture taken now has every row).
@@ -1357,6 +1368,12 @@ public final class ChatListView: NSView {
     /// a turn's end with no times reduced to its status. `rows` itself when
     /// nothing is hidden.
     private func shown(_ rows: [ChatRow]) -> [ChatRow] {
+        var rows = rows
+        // Running tools show progress on their own row. Keep retry and startup details.
+        if case .working(let work) = rows.last, work.start == nil, work.retry == nil, work.text == "Working",
+           case .tools(let tools) = rows.dropLast().last, tools.running {
+            rows.removeLast()
+        }
         guard !look.showsThinking || !look.showsTimes else { return rows }
         var shown: [ChatRow] = []
         shown.reserveCapacity(rows.count)
@@ -1384,6 +1401,9 @@ public final class ChatListView: NSView {
                 if larger != row.gapAbove { row = row.withGap(larger) }
             }
             shown.append(row)
+        }
+        if !look.showsThinking, case .reasoning(let thought) = rows.last, thought.isStreaming {
+            shown.append(.working(WorkingRow(id: "working", gapAbove: shown.isEmpty ? .none : .message, text: "Working")))
         }
         return shown
     }
@@ -1416,9 +1436,20 @@ public final class ChatListView: NSView {
         return (host.id, chatID)
     }
 
-    /// What `ChatBlockViews` gets as open for a row: `expanded`, with the
-    /// key of a tool group turned over while groups open by default.
+    /// A fold during streaming belongs only to that live summary. It must
+    /// never turn into a request to expand the completed item.
+    func toggleLiveReasoning(_ key: String) -> Bool {
+        guard tableRows.last?.liveSummaryID == key else { return false }
+        foldedLiveReasoningID = foldedLiveReasoningID == key ? nil : key
+        expandDirty.insert(key)
+        scheduleFrame()
+        return true
+    }
+
     private func shownExpanded(for row: ChatRow) -> Set<String> {
+        if let id = row.liveSummaryID, foldedLiveReasoningID != id, tableRows.last?.id == id {
+            return currentExpanded.union([id])
+        }
         guard look.opensTools, case .tools(let tools) = row else { return currentExpanded }
         return currentExpanded.symmetricDifference([tools.id])
     }
@@ -2442,6 +2473,7 @@ public final class ChatListView: NSView {
             label.toolTip = working.text
         }
         container.addSubview(label)
+        ChatBlockViews.animateActivity(label)
         return container
     }
 
@@ -2803,6 +2835,11 @@ private struct RowLook: Equatable {
 }
 
 extension ChatRow {
+    fileprivate var liveSummaryID: String? {
+        guard case .reasoning(let thought) = self, thought.isStreaming, !thought.redacted, !thought.text.isEmpty else { return nil }
+        return thought.id
+    }
+
     /// The same row with another gap above it.
     fileprivate func withGap(_ gap: ChatGap) -> ChatRow {
         switch self {
@@ -2890,6 +2927,25 @@ private final class ChatRowCell: NSView {
     private var content: NSView?
 
     override var isFlipped: Bool { true }
+
+    /// Only the presentation moves. The scroll anchor and hit targets keep
+    /// their final positions even when a new row arrives mid-animation.
+    func animateArrival() {
+        wantsLayer = true
+        let rise = CABasicAnimation(keyPath: "transform.translation.y")
+        rise.fromValue = Theme.Chat.gapListItem
+        rise.toValue = 0
+        rise.duration = Theme.Chat.toggleDuration
+        let fade = CABasicAnimation(keyPath: "opacity")
+        fade.fromValue = 0
+        fade.toValue = 1
+        fade.duration = Theme.Chat.fadeInDuration
+        let group = CAAnimationGroup()
+        group.animations = [rise, fade]
+        group.duration = rise.duration
+        group.timingFunction = CAMediaTimingFunction(name: .easeOut)
+        layer?.add(group, forKey: "chatArrival")
+    }
 
     func install(_ view: NSView, gap: CGFloat, contentHeight: CGFloat) {
         content?.removeFromSuperview()

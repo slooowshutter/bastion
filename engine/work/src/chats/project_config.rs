@@ -1648,6 +1648,39 @@ fn folders_above(folder: &Path, homes: &[PathBuf]) -> Vec<PathBuf> {
     Vec::new()
 }
 
+/// A command-line default wins over project configuration. Leave Codex
+/// in charge if a project chose a summary mode or has non-plain settings.
+pub(super) fn codex_summary_unset(folder: &Path, home: &Path, above: bool) -> bool {
+    let unset = |path: &Path| {
+        let checked = walk(path, pb::AgentKind::Codex);
+        checked.plain()
+            && !checked.stopped
+            && !checked.found.iter().any(|found| {
+                found
+                    .entry
+                    .content
+                    .split(|byte| *byte == b'\n')
+                    .any(|line| line.starts_with(b"model_reasoning_summary"))
+            })
+    };
+    if !unset(folder) {
+        return false;
+    }
+    if !above {
+        return true;
+    }
+    let resolved = match std::fs::canonicalize(home) {
+        Ok(path) => path,
+        Err(error) => {
+            tracing::warn!(%error, "could not determine the project config boundary for Codex summaries");
+            return false;
+        }
+    };
+    folders_above(folder, &[home.to_path_buf(), resolved])
+        .iter()
+        .all(|path| unset(path))
+}
+
 /// The first place above a `FOLDER` project that is not plain (rule 8),
 /// as a path relative to the folder of the project (`../../.codex`), or
 /// every place of the kind in a folder whose walk stopped at the limit.

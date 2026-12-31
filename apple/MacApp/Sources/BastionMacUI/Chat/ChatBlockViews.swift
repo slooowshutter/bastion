@@ -14,7 +14,8 @@ public enum ChatBlockID {
     /// One line of an open group (the ID of the `ToolLine`).
     public static func toolLine(_ id: String) -> String { "chat.toolLine.\(id)" }
     static func decision(_ id: String) -> String { "chat.decision.\(id)" }
-    /// The text under an open line: its command and its output.
+    static func toolInput(_ id: String) -> String { "chat.toolInput.\(id)" }
+    /// The output of an open tool. Classic includes the command above it.
     public static func toolOutput(_ id: String) -> String { "chat.toolOutput.\(id)" }
     /// "Show all <n> lines" under an output.
     public static func showAll(_ id: String) -> String { "chat.showAll.\(id)" }
@@ -129,18 +130,9 @@ public enum ChatBlockID {
 ///
 /// **A reasoning** (`ReasoningRow`).
 ///
-/// One line of the height `reasoningLineHeight`, which is one control with
-/// the identifier `reasoningToggle(row.id)`: the title with a "." at its
-/// end ("Thought.", `Theme.Font.ui(reasoningSize)`, `soft`),
-/// `reasoningGap`, the preview in the same font in `mute`, cut with "…"
-/// when it does not fit. A click
-/// sends `.toggle(row.id)`. The control is not enabled when the row is
-/// `redacted` or its text is empty. It is open when `expanded` holds
-/// `row.id` and it is enabled: then the preview is not shown, and the whole
-/// text is under the line, in `Theme.Font.ui(reasoningSize)`, `mute`, with
-/// the line height `reasoningTextLineHeight`, as wide as the row, wrapped,
-/// in an `NSTextView` that is not editable and can be selected. The height
-/// is `reasoningLineHeight`, plus the height of that text when it is open.
+/// A disclosure and first-line preview when there is text. The open
+/// summary wraps under the title and is selectable. A hidden or empty
+/// thought has no disclosure and never supplies text to accessibility.
 ///
 /// **An approval card** (`ApprovalRow`).
 ///
@@ -334,7 +326,7 @@ public enum ChatBlockViews {
     public static func height(for row: ChatRow, width: CGFloat, expanded: Set<String>, chatSize: CGFloat = Theme.Chat.textSize) -> CGFloat {
         switch row {
         case .tools(let tools):
-            return toolsHeight(tools, expanded: expanded)
+            return toolsHeight(tools, width: width, expanded: expanded)
         case .reasoning(let reasoning):
             return reasoningHeight(reasoning, width: width, expanded: expanded, scale: chatSize / Theme.Chat.textSize)
         case .approval(let approval):
@@ -346,11 +338,18 @@ public enum ChatBlockViews {
 
     // MARK: - Tool calls
 
-    private static func toolsHeight(_ tools: ToolsRow, expanded: Set<String>) -> CGFloat {
-        guard expanded.contains(tools.id) else { return Theme.Chat.toolHeadHeight }
-        var height = Theme.Chat.toolHeadHeight + Theme.Chat.toolLinesTop + 2 * Theme.Chat.toolBoxPaddingY + CGFloat(tools.lines.count) * Theme.Chat.toolLineHeight
+    private static func toolsHeight(_ tools: ToolsRow, width: CGFloat, expanded: Set<String>) -> CGFloat {
+        let single = Quiet.on && tools.lines.count == 1
+        guard single || expanded.contains(tools.id) else { return Theme.Chat.toolHeadHeight }
+        let header = single ? 0 : Theme.Chat.toolHeadHeight + Theme.Chat.toolLinesTop + 2 * Theme.Chat.toolBoxPaddingY
+        var height = header + CGFloat(tools.lines.count) * Theme.Chat.toolLineHeight
         for line in tools.lines where isLineOpen(line, expanded) {
-            height += detailHeight(line, expanded)
+            if Quiet.on {
+                let inset = single ? 0 : Theme.Chat.toolBoxPaddingX
+                height += toolSections(line, width: width - 2 * inset, expanded: expanded).height
+            } else {
+                height += detailHeight(line, expanded)
+            }
         }
         return height
     }
@@ -361,20 +360,7 @@ public enum ChatBlockViews {
         showsTimes: Bool = false,
         onAction: @escaping @MainActor (ChatListAction) -> Void
     ) -> NSView {
-        let view = BlockFlipView(frame: NSRect(x: 0, y: 0, width: width, height: toolsHeight(tools, expanded: expanded)))
-        let open = expanded.contains(tools.id)
-
-        let head = HeadControl(id: ChatBlockID.toolsToggle(tools.id))
-        head.onClick = { onAction(.toggle(tools.id)) }
-        // Card A912. In the web's look the head reaches out of the column at
-        // its left, and its chevron stands in line with the text (456).
-        let inset = Theme.Chat.toolHeadInset
-        head.frame = NSRect(x: -inset, y: 0, width: width + inset, height: Theme.Chat.toolHeadHeight)
-        head.wantsLayer = true
-        head.layer?.cornerRadius = Theme.Chat.toolHeadRadius
-        layoutHead(head, tools: tools, open: open, scale: scale, notion: notion)
-        view.addSubview(head)
-
+        let view = BlockFlipView(frame: NSRect(x: 0, y: 0, width: width, height: toolsHeight(tools, width: width, expanded: expanded)))
         defer {
             if let decisions {
                 for line in tools.lines {
@@ -382,28 +368,44 @@ public enum ChatBlockViews {
                 }
             }
         }
-        guard open else { return view }
 
-        // The web's open group: its lines in a soft box (470).
-        var linesTop = Theme.Chat.toolHeadHeight + Theme.Chat.toolLinesTop
-        let box = BlockFlipView(frame: NSRect(x: 0, y: linesTop, width: width, height: view.frame.height - linesTop))
-        box.wantsLayer = true
-        box.layer?.backgroundColor = Theme.Chat.toolBox.cgColor
-        box.layer?.cornerRadius = Theme.Chat.toolBoxRadius
-        view.addSubview(box)
-        let lineX = Theme.Chat.toolBoxPaddingX
-        linesTop += Theme.Chat.toolBoxPaddingY
-        let lineWidth = width - 2 * lineX
+        // A single call opens its details directly. Groups retain the
+        // existing disclosure and independent per-call expansion keys.
+        let single = Quiet.on && tools.lines.count == 1
+        var linesTop: CGFloat = 0
+        if !single {
+            let open = expanded.contains(tools.id)
+            let head = HeadControl(id: ChatBlockID.toolsToggle(tools.id))
+            head.onClick = { onAction(.toggle(tools.id)) }
+            // Card A912. In the web's look the head reaches out of the column at
+            // its left, and its chevron stands in line with the text (456).
+            let inset = Theme.Chat.toolHeadInset
+            head.frame = NSRect(x: -inset, y: 0, width: width + inset, height: Theme.Chat.toolHeadHeight)
+            head.wantsLayer = true
+            head.layer?.cornerRadius = Theme.Chat.toolHeadRadius
+            layoutHead(head, tools: tools, open: open, scale: scale, notion: notion)
+            view.addSubview(head)
 
+            guard open else { return view }
+            linesTop = Theme.Chat.toolHeadHeight + Theme.Chat.toolLinesTop
+            let box = BlockFlipView(frame: NSRect(x: 0, y: linesTop, width: width, height: view.frame.height - linesTop))
+            box.wantsLayer = true
+            box.layer?.backgroundColor = Theme.Chat.toolBox.cgColor
+            box.layer?.cornerRadius = Theme.Chat.toolBoxRadius
+            view.addSubview(box)
+            linesTop += Theme.Chat.toolBoxPaddingY
+        }
+        let lineX = single ? 0 : Theme.Chat.toolBoxPaddingX
+        let lineWidth = max(0, width - 2 * lineX)
         let column = verbColumn(tools.lines)
         var y = linesTop
         for line in tools.lines {
-            let (row, name) = makeToolLine(line, column: column, width: lineWidth, notion: notion, showsTimes: showsTimes, onAction: onAction)
+            let (row, name) = makeToolLine(line, column: column, width: lineWidth, open: isLineOpen(line, expanded), notion: notion, showsTimes: showsTimes, onAction: onAction)
             row.frame.origin = NSPoint(x: lineX, y: y)
             view.addSubview(row)
             // The name is a sibling of the disclosure button so it works even
             // on a step without output, where the disclosure is disabled.
-            if let source = line.fileReference, let fileView {
+            if let source = line.fileReference, let fileView, !Quiet.on || !ToolCallText.sensitive(source) {
                 let link = fileView(source, name)
                 link.frame.origin = NSPoint(x: lineX + name.frame.minX, y: y + name.frame.minY)
                 name.removeFromSuperview()
@@ -411,7 +413,9 @@ public enum ChatBlockViews {
             }
             y += Theme.Chat.toolLineHeight
             if isLineOpen(line, expanded) {
-                let detail = makeToolDetail(line, width: lineWidth, expanded: expanded, onAction: onAction)
+                let detail = Quiet.on
+                    ? makeToolSections(line, width: lineWidth, expanded: expanded, onAction: onAction)
+                    : makeToolDetail(line, width: lineWidth, expanded: expanded, onAction: onAction)
                 detail.frame.origin = NSPoint(x: lineX, y: y)
                 view.addSubview(detail)
                 y += detail.frame.height
@@ -457,7 +461,7 @@ public enum ChatBlockViews {
 
         // The web's title is `soft` (456), `text` under the pointer. Card
         // A951: its size follows the chat text size.
-        let rest = Theme.Color.soft
+        let rest = tools.running ? Theme.Color.text : Theme.Color.soft
         let font = Theme.Font.ui(Theme.Chat.toolSize * scale)
         let title = oneLineLabel(tools.title, font: font, color: rest, truncating: true)
         let titleX = inset + Theme.Chat.toolChevron + Theme.Chat.toolGap
@@ -473,6 +477,13 @@ public enum ChatBlockViews {
         head.addSubview(title)
         head.hoverTitle = title
         head.restColor = rest
+        head.setAccessibilityExpanded(open)
+        var spoken = [tools.title]
+        if tools.running { spoken.append("Running") }
+        if tools.failed > 0 { spoken.append("\(tools.failed) failed") }
+        else if tools.lines.count == 1, let line = tools.lines.first, !tools.running { spoken.append(line.status.label) }
+        head.setAccessibilityLabel(spoken.joined(separator: ", "))
+        if tools.running { animateActivity(title) }
 
         if let status {
             status.frame.origin = NSPoint(x: head.frame.width - status.frame.width, y: (height - status.frame.height) / 2)
@@ -522,6 +533,10 @@ public enum ChatBlockViews {
                 add(word(tools.lines[0].status.label, Theme.Color.orange))
             }
         } else if tools.failed > 0 {
+            if tools.running && room >= Theme.Chat.toolSpinner + Theme.Chat.toolGap + Theme.Chat.toolVerbWidth {
+                add(spinner(Theme.Chat.toolSpinner))
+                x += Theme.Chat.toolGap
+            }
             add(word("\(tools.failed) failed", Theme.Color.del))
         } else if tools.running {
             add(spinner(Theme.Chat.toolSpinner))
@@ -540,35 +555,59 @@ public enum ChatBlockViews {
     }
 
     private static func makeToolLine(
-        _ line: ToolLine, column: CGFloat, width: CGFloat, notion: Bool, showsTimes: Bool, onAction: @escaping @MainActor (ChatListAction) -> Void
+        _ line: ToolLine, column: CGFloat, width: CGFloat, open: Bool, notion: Bool, showsTimes: Bool, onAction: @escaping @MainActor (ChatListAction) -> Void
     ) -> (NSView, NSTextField) {
         let height = Theme.Chat.toolLineHeight
-        let control = BlockControl(id: ChatBlockID.toolLine(line.id))
+        let control = HeadControl(id: ChatBlockID.toolLine(line.id))
         control.isEnabled = hasDetail(line)
         control.onClick = { onAction(.toggle("\(line.id)#output")) }
         control.frame = NSRect(x: 0, y: 0, width: width, height: height)
         control.wantsLayer = true
 
+        if control.isEnabled {
+            control.setAccessibilityExpanded(open)
+            control.layer?.cornerRadius = Theme.Chat.toolHeadRadius
+        }
+        let nameText = Quiet.on ? ToolCallText.safe(line.name) : line.name
+        let state = line.status == .running ? "running" : line.status.label
+        control.setAccessibilityLabel("\(line.verb) \(nameText), \(state)")
         var status = lineStatus(line)
         let markWidth = Theme.Chat.toolChevron + Theme.Chat.toolGap
         let available = width - column - 2 * Theme.Chat.toolLineGap - (status?.frame.width ?? 0)
         // The extra glyph gives way before a file name or its edit count.
-        let showMark = notion && available >= markWidth + Theme.Chat.toolVerbWidth
+        let showMark = Quiet.on || (notion && available >= markWidth + Theme.Chat.toolVerbWidth)
         let verbX = showMark ? markWidth : 0
-        if showMark {
+        if Quiet.on {
+            control.addSubview(disclosure(open: open, notion: false, inset: 0, height: height))
+        } else if showMark {
             let kind = line.hubCall.map { AgentsToolKind.server($0.server) } ?? AgentsToolKind(verb: line.verb, name: line.name)
             let icon = symbol(kind.symbol, size: Theme.Chat.toolChevron, color: Theme.Color.soft)
             icon.setAccessibilityElement(false)
             icon.frame.origin.y = (height - icon.frame.height) / 2
             control.addSubview(icon)
         }
-        let verb = oneLineLabel(line.verb, font: Theme.Font.ui(Theme.Chat.toolSize), color: Theme.Color.mute)
+        let failed = line.status == .failed || line.status == .declined
+        let verbText: String
+        if Quiet.on {
+            let kind = line.hubCall.map { AgentsToolKind.server($0.server) } ?? AgentsToolKind(verb: line.verb, name: nameText)
+            switch kind {
+            case .server, .other: verbText = "Tool"
+            default: verbText = kind.name
+            }
+        } else {
+            verbText = line.verb
+        }
+        let verbColor = Quiet.on && failed ? Theme.Color.del : Theme.Color.soft
+        let verb = oneLineLabel(verbText, font: Theme.Font.ui(Theme.Chat.toolSize), color: verbColor)
         verb.frame = NSRect(x: verbX, y: (height - verb.fittingSize.height) / 2, width: verb.fittingSize.width, height: verb.fittingSize.height)
         control.addSubview(verb)
+        control.hoverTitle = verb
+        control.restColor = verbColor
+        if line.status == .running { animateActivity(verb) }
 
-        let nameX = verbX + column + Theme.Chat.toolLineGap
+        let nameX = verbX + (Quiet.on ? verb.frame.width : column) + Theme.Chat.toolLineGap
         if line.status == .done, let result = line.editCount?.accessibilityLabel ?? line.recordedResult {
-            control.setAccessibilityLabel("\(line.verb) \(line.name), \(result)")
+            control.setAccessibilityLabel("\(line.verb) \(nameText), \(result)")
             // Keep the file link usable when there is no room for both.
             if width - nameX - (status?.frame.width ?? 0) - Theme.Chat.toolLineGap < Theme.Chat.toolVerbWidth {
                 status = nil
@@ -578,8 +617,8 @@ public enum ChatBlockViews {
         let name: NSTextField
         if line.isPath {
             // The web names a file by its name, in the interface font (418).
-            let file = (line.name as NSString).lastPathComponent
-            name = oneLineLabel(file.isEmpty ? line.name : file, font: Theme.Font.ui(Theme.Chat.toolPathSize), color: Theme.Color.text, truncating: true, tooltip: line.name)
+            let file = (nameText as NSString).lastPathComponent
+            name = oneLineLabel(file.isEmpty ? nameText : file, font: Theme.Font.ui(Theme.Chat.toolPathSize), color: Theme.Color.text, truncating: true, tooltip: nameText)
         } else if let call = line.hubCall {
             let title = "\(call.server)  ·  \(call.tool)"
             let font = Theme.Font.mono(Theme.Chat.toolNameSize)
@@ -592,9 +631,9 @@ public enum ChatBlockViews {
             name.attributedStringValue = text
             name.lineBreakMode = style.lineBreakMode
             control.toolTip = title
-            control.setAccessibilityLabel("\(line.verb) \(call.server), \(call.tool), \(line.status.label)")
+            control.setAccessibilityLabel("\(line.verb) \(call.server), \(call.tool), \(state)")
         } else {
-            name = oneLineLabel(line.name, font: Theme.Font.mono(Theme.Chat.toolNameSize), color: Theme.Color.text, truncating: true)
+            name = oneLineLabel(nameText, font: Theme.Font.mono(Theme.Chat.toolNameSize), color: Quiet.on && failed ? Theme.Color.del : Theme.Color.text, truncating: true)
         }
         var right = width
         if showsTimes, let duration = line.recordedDuration {
@@ -649,6 +688,107 @@ public enum ChatBlockViews {
         case .waiting: return Theme.Color.orange
         case .running: return Theme.Color.mute
         }
+    }
+
+    /// Quiet uses two independently selectable fields. Measure wrapped
+    /// lines with the same container as the text view, including long JSON.
+    private struct ToolSections {
+        var input: NSAttributedString
+        var output: NSAttributedString
+        var inputHeight: CGFloat
+        var outputHeight: CGFloat
+        var more: Bool
+        var height: CGFloat
+    }
+
+    private static func toolSections(_ line: ToolLine, width: CGFloat, expanded: Set<String>) -> ToolSections {
+        let call = LoadedToolCall(line: line, when: 0, inputCut: false, pending: line.status == .running && line.inputJSON.isEmpty && line.command.isEmpty)
+        let input: String
+        if line.inputJSON.isEmpty && !line.command.isEmpty {
+            input = ToolCallText.safe(line.command)
+        } else {
+            let value = call.input
+            input = value == "{}" ? "No arguments." : value
+        }
+        let output: String
+        if line.outputCut {
+            output = "Output was cut by the host."
+        } else if line.output.isEmpty {
+            output = call.output
+        } else if line.output.first(where: { !$0.isWhitespace }).map({ $0 == "{" || $0 == "[" }) == true {
+            output = ToolCallText.safe(line.output)
+        } else {
+            // A transcript can contain a long plain-text log or a local server URL.
+            output = ToolCallText.hasPrivateContent(line.output) ? "Sensitive content hidden." : line.output
+        }
+        let room = max(1, width - summaryIndent - Theme.Chat.toolBoxPaddingX)
+        let lineHeight = Theme.Chat.outputLineHeight
+        let all = showsAll(line, expanded)
+        var more = false
+        func field(_ value: String, tail: Bool = false) -> (NSAttributedString, CGFloat) {
+            let style = paragraphStyle(lineHeight: lineHeight)
+            let attr = NSAttributedString(string: value, attributes: [
+                .font: Theme.Font.mono(Theme.Chat.outputSize), .foregroundColor: Theme.Color.body, .paragraphStyle: style,
+            ])
+            let height = wrappedHeight(attr, width: room)
+            let preview = CGFloat(Theme.Chat.outputPreviewLines) * lineHeight
+            guard height > preview else { return (attr, height) }
+            more = true
+            guard !all else { return (attr, height) }
+            let short = withTextKit(attr, width: room) { layout, container in
+                layout.ensureLayout(for: container)
+                let rect = NSRect(x: 0, y: tail ? height - preview : 0, width: room, height: preview)
+                let glyphs = layout.glyphRange(forBoundingRect: rect, in: container)
+                return attr.attributedSubstring(from: layout.characterRange(forGlyphRange: glyphs, actualGlyphRange: nil))
+            }
+            return (short, wrappedHeight(short, width: room))
+        }
+        let (request, requestHeight) = field(input)
+        let (response, responseHeight) = field(output, tail: line.status == .running)
+        let height = 4 * Theme.Chat.outputSpace + requestHeight + responseHeight + (more ? 3 : 2) * lineHeight
+        return ToolSections(input: request, output: response, inputHeight: requestHeight, outputHeight: responseHeight, more: more, height: height)
+    }
+
+    private static func makeToolSections(
+        _ line: ToolLine, width: CGFloat, expanded: Set<String>, onAction: @escaping @MainActor (ChatListAction) -> Void
+    ) -> NSView {
+        let fields = toolSections(line, width: width, expanded: expanded)
+        let container = BlockFlipView(frame: NSRect(x: 0, y: 0, width: width, height: fields.height))
+        let x = summaryIndent
+        let room = max(1, width - x - Theme.Chat.toolBoxPaddingX)
+        let gap = Theme.Chat.outputSpace
+        let lineHeight = Theme.Chat.outputLineHeight
+        container.addSubview(activityRule(y: 0, height: fields.height - gap))
+
+        var y = gap
+        func section(_ title: String, _ id: String, _ value: NSAttributedString, _ height: CGFloat) {
+            let label = oneLineLabel(title, font: Theme.Font.ui(Theme.Chat.outputNoteSize, .medium), color: Theme.Color.soft, truncating: true)
+            label.frame = NSRect(x: x, y: y, width: room, height: lineHeight)
+            label.setAccessibilityElement(false)
+            container.addSubview(label)
+            y += lineHeight
+            let text = selectableText(value, frame: NSRect(x: x, y: y, width: room, height: height))
+            text.identifier = NSUserInterfaceItemIdentifier(id)
+            text.setAccessibilityLabel(title)
+            container.addSubview(text)
+            y += height + gap
+        }
+        section("Input", ChatBlockID.toolInput(line.id), fields.input, fields.inputHeight)
+        y += gap
+        let outputTitle = line.status == .running ? "Output · Running" : "Output"
+        section(outputTitle, ChatBlockID.toolOutput(line.id), fields.output, fields.outputHeight)
+        if fields.more {
+            let button = BlockControl(id: ChatBlockID.showAll(line.id))
+            let title = showsAll(line, expanded) ? "Show less" : "Show all"
+            button.attributedTitle = NSAttributedString(string: title, attributes: [
+                .font: Theme.Font.ui(Theme.Chat.outputNoteSize, .medium), .foregroundColor: Theme.Color.blue,
+            ])
+            button.setAccessibilityLabel(title)
+            button.onClick = { onAction(.toggle("\(line.id)#all")) }
+            button.frame = NSRect(x: x, y: y, width: min(room, button.fittingSize.width), height: lineHeight)
+            container.addSubview(button)
+        }
+        return container
     }
 
     private static func detailHeight(_ line: ToolLine, _ expanded: Set<String>) -> CGFloat {
@@ -720,7 +860,7 @@ public enum ChatBlockViews {
         return attr
     }
 
-    private static func hasDetail(_ line: ToolLine) -> Bool { !line.command.isEmpty || !line.output.isEmpty }
+    private static func hasDetail(_ line: ToolLine) -> Bool { Quiet.on || !line.command.isEmpty || !line.output.isEmpty }
 
     private static func isLineOpen(_ line: ToolLine, _ expanded: Set<String>) -> Bool {
         expanded.contains("\(line.id)#output") && hasDetail(line)
@@ -759,12 +899,20 @@ public enum ChatBlockViews {
 
     // MARK: - Reasoning
 
-    // Card A951: the line of what the agent thought follows the chat text
-    // size (the web's `calc(var(--chat-size) - 0.5px)`, here its ratio).
+    private static func activityRule(y: CGFloat, height: CGFloat) -> NSView {
+        let rule = BlockFlipView(frame: NSRect(x: Theme.Chat.toolChevron / 2, y: y, width: 1, height: height))
+        rule.wantsLayer = true
+        rule.layer?.backgroundColor = Theme.Color.lineStrong.cgColor
+        rule.setAccessibilityElement(false)
+        return rule
+    }
+
+    private static var summaryIndent: CGFloat { Theme.Chat.toolChevron + Theme.Chat.toolGap }
+
     private static func reasoningHeight(_ reasoning: ReasoningRow, width: CGFloat, expanded: Set<String>, scale: CGFloat) -> CGFloat {
         let line = Theme.Chat.reasoningLineHeight * scale
         guard expanded.contains(reasoning.id), !reasoning.redacted, !reasoning.text.isEmpty else { return line }
-        return line + wrappedHeight(reasoningAttributed(reasoning.text, scale: scale), width: width)
+        return line + wrappedHeight(reasoningAttributed(reasoning.text, scale: scale), width: max(1, width - summaryIndent))
     }
 
     private static func makeReasoning(
@@ -774,56 +922,98 @@ public enum ChatBlockViews {
         let font = Theme.Font.ui(Theme.Chat.reasoningSize * scale)
         let view = BlockFlipView(
             frame: NSRect(x: 0, y: 0, width: width, height: reasoningHeight(reasoning, width: width, expanded: expanded, scale: scale)))
-        let open = expanded.contains(reasoning.id) && !reasoning.redacted && !reasoning.text.isEmpty
-
-        let toggle = BlockControl(id: ChatBlockID.reasoningToggle(reasoning.id))
-        toggle.isEnabled = !reasoning.redacted && !reasoning.text.isEmpty
+        let enabled = !reasoning.redacted && !reasoning.text.isEmpty
+        let open = enabled && expanded.contains(reasoning.id)
+        let live = reasoning.isStreaming && !reasoning.redacted
+        let toggle = HeadControl(id: ChatBlockID.reasoningToggle(reasoning.id))
+        toggle.isEnabled = enabled
         toggle.onClick = { onAction(.toggle(reasoning.id)) }
         toggle.frame = NSRect(x: 0, y: 0, width: width, height: height)
-
-        let showsCaret = notion && toggle.isEnabled
-        if showsCaret {
-            toggle.addSubview(disclosure(open: open, notion: true, inset: 0, height: height))
+        toggle.wantsLayer = true
+        toggle.layer?.cornerRadius = Theme.Chat.toolHeadRadius
+        if enabled {
+            toggle.addSubview(disclosure(open: open, notion: notion, inset: 0, height: height))
+            toggle.setAccessibilityExpanded(open)
+        } else if live {
+            let progress = spinner(Theme.Chat.toolSpinner)
+            progress.frame.origin = NSPoint(x: (Theme.Chat.toolChevron - progress.frame.width) / 2, y: (height - progress.frame.height) / 2)
+            progress.setAccessibilityElement(false)
+            toggle.addSubview(progress)
         }
-        let titleX = showsCaret ? Theme.Chat.toolChevron + Theme.Chat.toolGap : 0
-        let titleText = reasoning.title.hasSuffix(".") ? reasoning.title : reasoning.title + "."
-        let title = oneLineLabel(titleText, font: font, color: Theme.Color.soft)
-        let titleWidth = title.fittingSize.width
-        title.frame = NSRect(x: titleX, y: (height - title.fittingSize.height) / 2, width: titleWidth, height: title.fittingSize.height)
+        let titleText = !enabled && !live && !reasoning.redacted ? "No summary provided" : reasoning.title
+        let color = live ? Theme.Color.text : Theme.Color.soft
+        let title = oneLineLabel(titleText, font: font, color: color, truncating: true)
+        let titleX = enabled || live ? summaryIndent : 0
+        title.frame = NSRect(x: titleX, y: (height - title.fittingSize.height) / 2,
+                             width: max(0, min(title.fittingSize.width, width - titleX)), height: title.fittingSize.height)
         toggle.addSubview(title)
-
-        if !open && !reasoning.redacted {
-            let preview = oneLineLabel(reasoning.preview, font: font, color: Theme.Color.mute, truncating: true)
+        toggle.hoverTitle = title
+        toggle.restColor = color
+        if live { animateActivity(title) }
+        toggle.setAccessibilityLabel(titleText)
+        if enabled && !open {
+            let preview = oneLineLabel(reasoning.preview, font: font, color: Theme.Color.soft, truncating: true)
             let previewX = title.frame.maxX + Theme.Chat.reasoningGap
             preview.frame = NSRect(x: previewX, y: (height - preview.fittingSize.height) / 2, width: max(0, width - previewX), height: preview.fittingSize.height)
             toggle.addSubview(preview)
+            toggle.setAccessibilityLabel(titleText + ", " + reasoning.preview)
         }
         view.addSubview(toggle)
 
         if open {
+            view.addSubview(activityRule(y: height, height: view.frame.height - height))
             let attr = reasoningAttributed(reasoning.text, scale: scale)
-            let textHeight = wrappedHeight(attr, width: width)
-            let text = NSTextView(frame: NSRect(x: 0, y: height, width: width, height: textHeight))
-            text.isEditable = false
-            text.isSelectable = true
-            text.drawsBackground = false
-            text.textContainerInset = .zero
-            text.textContainer?.lineFragmentPadding = 0
-            text.textContainer?.widthTracksTextView = true
-            text.isHorizontallyResizable = false
-            text.isVerticallyResizable = false
-            text.textStorage?.setAttributedString(attr)
+            let frame = NSRect(x: summaryIndent, y: height, width: max(1, width - summaryIndent), height: view.frame.height - height)
+            let text = selectableText(attr, frame: frame)
             view.addSubview(text)
         }
         return view
     }
 
+    private static func selectableText(_ value: NSAttributedString, frame: NSRect) -> NSTextView {
+        let text = NSTextView(frame: frame)
+        text.isEditable = false
+        text.isSelectable = true
+        text.drawsBackground = false
+        text.textContainerInset = .zero
+        text.textContainer?.lineFragmentPadding = 0
+        text.textContainer?.widthTracksTextView = true
+        text.isHorizontallyResizable = false
+        text.isVerticallyResizable = false
+        text.textStorage?.setAttributedString(value)
+        return text
+    }
+
     private static func reasoningAttributed(_ text: String, scale: CGFloat) -> NSAttributedString {
         NSAttributedString(string: text, attributes: [
             .font: Theme.Font.ui(Theme.Chat.reasoningSize * scale),
-            .foregroundColor: Theme.Color.mute,
+            .foregroundColor: Theme.Color.soft,
             .paragraphStyle: paragraphStyle(lineHeight: Theme.Chat.reasoningTextLineHeight * scale),
         ])
+    }
+
+    /// The table replaces a streaming label on each delta. Synchronize its
+    /// highlight to the media clock so typing never restarts the sweep.
+    static func animateActivity(_ title: NSTextField) {
+        let width = title.bounds.width
+        guard Motion.moves, width > 0 else { return }
+        title.wantsLayer = true
+        let mask = CAGradientLayer()
+        let dim = NSColor.white.withAlphaComponent(0.58).cgColor
+        mask.colors = [dim, NSColor.white.cgColor, dim]
+        mask.locations = [0.35, 0.5, 0.65]
+        mask.startPoint = CGPoint(x: 0, y: 0.5)
+        mask.endPoint = CGPoint(x: 1, y: 0.5)
+        mask.frame = title.bounds.insetBy(dx: -width, dy: 0)
+        title.layer?.mask = mask
+        let sweep = CABasicAnimation(keyPath: "transform.translation.x")
+        sweep.fromValue = -width
+        sweep.toValue = width
+        sweep.duration = ChatAgentMark.turnDuration
+        let now = CACurrentMediaTime()
+        sweep.beginTime = now - now.truncatingRemainder(dividingBy: sweep.duration)
+        sweep.repeatCount = .infinity
+        mask.add(sweep, forKey: "activity")
     }
 
     // MARK: - Approval
@@ -1389,7 +1579,7 @@ public enum ChatBlockViews {
         indicator.controlSize = .small
         indicator.isIndeterminate = true
         indicator.usesThreadedAnimation = false
-        indicator.startAnimation(nil)
+        if Motion.moves { indicator.startAnimation(nil) }
         return indicator
     }
 }
@@ -1447,7 +1637,11 @@ private final class HeadControl: BlockControl {
         addTrackingArea(NSTrackingArea(rect: bounds, options: [.mouseEnteredAndExited, .activeInActiveApp, .inVisibleRect], owner: self, userInfo: nil))
     }
 
-    override func mouseEntered(with event: NSEvent) { setHover(true) }
+    override func hitTest(_ point: NSPoint) -> NSView? {
+        super.hitTest(point) == nil ? nil : self
+    }
+
+    override func mouseEntered(with event: NSEvent) { setHover(isEnabled) }
     override func mouseExited(with event: NSEvent) { setHover(false) }
 
     private func setHover(_ on: Bool) {

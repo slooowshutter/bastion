@@ -353,8 +353,15 @@ impl Engine {
         if !self.start_holds(chat, &*chat.state.lock().await, token)? {
             return Err(Failed::stopped());
         }
-        let names = match self.side_ask(agent, account, Ask::McpNames).await {
-            Ok(result) => codex_side::parse_mcp_names(&result),
+        let (names, default_summary) = match self.side_ask(agent, account, Ask::McpNames).await {
+            Ok(result) => codex_side::parse_mcp_names(&result).map(|names| {
+                let config = &result["config"];
+                let default_summary = agent.agent_id == "codex"
+                    && agent.model_provider.is_none()
+                    && (config["model_provider"].is_null() || config["model_provider"] == "openai")
+                    && config["model_reasoning_summary"].is_null();
+                (names, default_summary)
+            }),
             Err(cause) => {
                 tracing::warn!(chat = %chat.chat_id, %cause, "the names of the MCP servers of Codex could not be read");
                 None
@@ -421,6 +428,18 @@ impl Engine {
         // flags go before `app-server`, as flags of `codex` itself.
         if let Some(thread) = self.thread_spec(&project, Some(bastion_agent::tools::Family::Codex)) {
             args.splice(rest.len()..rest.len(), thread.args);
+        }
+        if default_summary {
+            let place = folder.clone();
+            let home = self.inner.options.home.clone();
+            let above = project.kind == pb::ProjectKind::Folder;
+            if project.chief
+                || crate::helpers::blocking(move || Ok(super::project_config::codex_summary_unset(&place, &home, above)))
+                    .await
+                    .map_err(Failed::retry)?
+            {
+                args.extend(["-c".to_owned(), r#"model_reasoning_summary="auto""#.to_owned()]);
+            }
         }
         let login = self.login_of(&project.organization_id).map_err(Failed::retry)?;
         let place = workspace_env(self.paths(), &project, &workspace, &login);

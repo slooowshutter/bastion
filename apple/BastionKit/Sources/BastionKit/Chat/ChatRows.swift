@@ -574,7 +574,8 @@ public enum ChatRows {
     ///   (for example "[Request interrupted by user]").
     /// - An item of the kind `assistantText`: one `.text` row for each block
     ///   of `ChatMarkdown.blocks(text)`. No block: no row.
-    /// - An item of the kind `reasoning`: one `.reasoning` row.
+    /// - A reasoning item gives one row. An empty transient start is a
+    ///   progress indicator only until the next item arrives.
     /// - An item of the kind `toolCall`: when an entry of `state.approvals`
     ///   has its `itemID`, one `.approval` row for that approval. Else one
     ///   line of a `.tools` row.
@@ -701,7 +702,8 @@ public enum ChatRows {
             }
         }
 
-        for entry in state.entries {
+        let lastItem = state.entries.lastIndex { if case .item = $0.body { true } else { false } }
+        for (index, entry) in state.entries.enumerated() {
             placeNested(before: entry.tsMs)
             switch entry.body {
             case .item(let item):
@@ -747,6 +749,9 @@ public enum ChatRows {
                         }
                     }
                 case .reasoning:
+                    // Codex can finish with no summary and no stored completion.
+                    // Leave the entry in the store in case a late delta fills it.
+                    if entry.isStreaming, !item.redacted, item.text.isEmpty, index != lastItem { continue }
                     flush()
                     rows.append(.reasoning(reasoningRow(entry: entry, item: item)))
                 default:
@@ -1062,6 +1067,13 @@ public enum ChatRows {
     }
 
     private static func toolLine(_ item: BNItem, recorded: Bool, fileReferences: Bool) -> ToolLine {
+        var item = item
+        if item.redacted {
+            item.inputJson = "Sensitive content hidden."
+            item.output = "Sensitive content hidden."
+        } else if item.inputCut {
+            item.inputJson = #"{"cut":true}"#
+        }
         let input = jsonObject(item.inputJson)
         let isExecute = item.toolKind == .execute
         let command = isExecute ? (input?["command"] as? String ?? "") : ""
