@@ -226,3 +226,44 @@ func chatActivity_arrivalsAndLiveWorkRespectMotion(_ moves: Bool) throws {
     #expect(text(list, input)?.contains("cut") == true && text(list, output)?.contains("cut") == true)
     #expect(!shownText(list).contains("never display"))
 }
+
+@MainActor @Test func chatActivity_foldedSummaryAndTerminalDetailsRemainReachable() throws {
+    _ = NSApplication.shared
+    let previous = Quiet.on
+    Quiet.on = true
+    defer { Quiet.on = previous }
+    let list = ChatListView()
+    list.settings = ChatSettings(defaults: MemoryDefaults())
+    let window = host(list, size: NSSize(width: 336, height: 610))
+    defer { window.orderOut(nil) }
+    list.onAction = { [weak list] action in
+        if case .toggle(let id) = action { list?.expanded.formSymmetricDifference([id]) }
+    }
+    let thought = ReasoningRow(id: "thought", gapAbove: .none, text: "Check the build.\nRun the tests.", redacted: false,
+                               isStreaming: false, title: "Thought", preview: "Check the build.")
+    let line = ToolLine(id: "test", verb: "Ran", name: "swift test", isPath: false, status: .running,
+                        command: "swift test", output: "Building", outputCut: false, inputJSON: #"{"command":"swift test"}"#)
+    let tools = ToolsRow(id: line.id, gapAbove: .block, lines: [line], title: "1 tool", failed: 0, running: true)
+    list.setRows([.reasoning(thought), .tools(tools)], hasOlder: false)
+    func draw() {
+        list.applyPending()
+        list.layoutSubtreeIfNeeded()
+        for index in 0..<list.tableView.numberOfRows {
+            _ = list.tableView.view(atColumn: 0, row: index, makeIfNecessary: true)
+        }
+    }
+    draw()
+    let id = ChatBlockID.toolsToggle("test#activity")
+    let header = try #require(find(list, id) as? NSButton)
+    #expect(header.accessibilityLabel() == "1 tool, 1 summary, running")
+    header.performClick(nil)
+    draw()
+    #expect(press(list, ChatBlockID.reasoningToggle(thought.id)))
+    draw()
+    #expect(shownText(list).contains(thought.text))
+    #expect(press(list, ChatBlockID.toolLine(line.id)))
+    draw()
+    #expect(text(list, ChatBlockID.toolInput(line.id))?.contains(line.command) == true)
+    #expect(text(list, ChatBlockID.toolOutput(line.id)) == "$ swift test\nBuilding")
+    #expect(strays(list).isEmpty)
+}

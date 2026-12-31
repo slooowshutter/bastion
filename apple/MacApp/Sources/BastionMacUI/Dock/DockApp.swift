@@ -123,7 +123,7 @@ public final class DockAppHost: AppHost {
         let tools = DockReviewHost.kinds.map(DockReviewHost.panelID) + [Self.searchID]
         controller = DockWindowController(
             title: model.title, branch: "", workspaceID: "", panels: [workShell.panel] + reviewHost.panels + [search.panel],
-            layout: DockLayout.standard(left: [DockWorkShell.panelID], middle: [], right: tools, bottom: []), style: style)
+            layout: DockLayout.standard(left: [DockWorkShell.panelID], middle: [], right: tools, bottom: []).sizingSidebar(), style: style)
         controller.workShell = workShell
         controller.reviewHost = reviewHost
         controller.search = search
@@ -328,7 +328,7 @@ public final class DockAppHost: AppHost {
         // Card A955: the Dashboard's tab, when this workspace's layout holds it.
         controller.dashboard?.keep(for: stored)
         let saved = stored.flatMap { layout in layout.panels.contains { dock.panel($0) != nil } ? layout : nil }
-        var next = saved ?? fronted(standardLayout(includingFeed: stored == nil))
+        var next = saved?.sizingSidebar() ?? fronted(standardLayout(includingFeed: stored == nil))
         if let dashboard { controller.dashboard?.carry(dashboard, into: &next) }
         dock.use(next)
         controller.projectTab?.refresh()
@@ -487,7 +487,7 @@ public final class DockAppHost: AppHost {
         let terms = shown.tabs.filter { !closing.contains($0.id) }.map { Self.terminalPanelID($0.id) }.filter { dock.panel($0) != nil }
         // Card A940. The tab "Get started" is the first of the chats' group, in its own layout.
         let work = (hasGetStarted ? [GetStartedController.panelID] : []) + chats + files
-        return DockLayout.standard(left: [DockWorkShell.panelID], middle: work.isEmpty ? terms : work, right: tools, bottom: work.isEmpty ? [] : terms)
+        return DockLayout.standard(left: [DockWorkShell.panelID], middle: work.isEmpty ? terms : work, right: tools, bottom: work.isEmpty ? [] : terms).sizingSidebar()
     }
 
     /// `layout` with the chat on the screen and the selected terminal in
@@ -559,6 +559,7 @@ public final class DockAppHost: AppHost {
     /// `alone`: its group fills the window, as the web draws the first start
     /// (a double click on the tab, or closing it, gives the others back).
     public func openGetStarted(_ panel: DockPanel, alone: Bool) {
+        controller.home.leave(restoringKeyboard: false)
         let wasStandard = isStandard
         getStarted = panel
         getStartedKey = layoutKey ?? ""

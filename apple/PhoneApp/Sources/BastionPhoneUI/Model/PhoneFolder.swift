@@ -34,6 +34,26 @@ public struct PhoneFolder: Sendable {
         HostRecordFile(url: url.appendingPathComponent("hosts.json"))
     }
 
+    /// Never replace a deliberate empty list, an unreadable file or an interrupted pairing.
+    /// The extension has a second copy of the public record. The signing key stays on this device.
+    func recoverHosts(from shared: SharedHosts, keys: any DeviceKeys) throws {
+        let saved = try FileManager.default.contentsOfDirectory(atPath: url.path)
+        guard !saved.contains("hosts.json"), !saved.contains("pairing.json") else { return }
+        let copy = try shared.read()
+        guard !copy.isEmpty, Set(copy.map(\.id)).count == copy.count else { return }
+        for item in copy {
+            guard KeyProofs.isValidID(item.id), KeyProofs.isValidID(item.deviceID),
+                  let host = item.firstHostID, KeyProofs.isValidID(host),
+                  let hex = item.hostKey, let pin = KeyProofs.bytes(hex: hex), KeyProofs.isValidKey(pin),
+                  case .webSocket(let url) = item.endpoint, url.scheme == "ws", url.path == "/v1/socket",
+                  url.user == nil, url.password == nil, url.query == nil, url.fragment == nil,
+                  let address = url.host, let ip = TailnetCheck.address(address),
+                  TailnetCheck.isTailnet(ip),
+                  try keys.publicKey(account: item.id) != nil else { return }
+        }
+        try records.save(copy)
+    }
+
     /// The request that waits: `PairingFile` at `<folder>/pairing.json`.
     /// Written by S7e, as `records`.
     public var pairing: PairingFile {

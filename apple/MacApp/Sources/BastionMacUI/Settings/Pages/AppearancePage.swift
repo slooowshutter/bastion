@@ -6,7 +6,7 @@ import SwiftUI
 // Card A941. The Appearance page, the web's `Rows` of the section `appearance` (v11-palette.tsx, with
 // `SettingRow`; the rows in v11-settings.ts), with the rows the Mac can do: "Counts on tabs", which the dock's tab
 // art reads (`DockTabArt`), and "Motion", which every place that moves reads (`Motion`). The web's other rows are
-// left out: every theme is dark ("Light or dark"), and only SF Pro ships ("Interface font").
+// left out: the default palette follows macOS, and only SF Pro ships ("Interface font").
 // Card A951: "Chat text size", which the chat's list and composer read (`chatSize`), in the web's place.
 // Part 22, card A2202: "Layout" (CONTRACTS-22.md 2.1), the first row, which writes `layout`.
 
@@ -92,8 +92,7 @@ final class AppearanceSettings: ObservableObject {
         }
     }
 
-    /// The web's initial chat text size: the chat's own (`Theme.Chat.textSize`), where nothing moves.
-    static let defaultChatSize = Theme.Chat.textSize
+    static var defaultChatSize: CGFloat { Quiet.on ? 14.5 : Theme.Chat.textSize }
 
     /// A size as the page saves it: "13", "13.5".
     static func text(of size: CGFloat) -> String {
@@ -209,10 +208,14 @@ struct AppearanceRow: Identifiable, Sendable {
     ]
 
     /// Card A951. The choices of "Chat text size", as the web names them, in points.
-    static let chatSizes = [
-        ThemeChoice(value: "13", label: "Small"), ThemeChoice(value: "13.5", label: "Default"), ThemeChoice(value: "14.5", label: "Large"),
-        ThemeChoice(value: "15.5", label: "Larger"),
-    ]
+    static var chatSizes: [ThemeChoice] {
+        [
+            ThemeChoice(value: "13", label: "Small"),
+            ThemeChoice(value: "13.5", label: Quiet.on ? "Medium" : "Default"),
+            ThemeChoice(value: "14.5", label: Quiet.on ? "Default" : "Large"),
+            ThemeChoice(value: "15.5", label: "Larger"),
+        ]
+    }
 
     /// In the web's order: "Layout" after "Light or dark", "Chat text size" after "Interface font", the two rows
     /// the Mac leaves out.

@@ -77,19 +77,19 @@ struct PhoneHomeWorkspaces: View {
             } else if !cards.isEmpty {
                 PhoneHomeContinue(cards: cards, now: now, shown: shown, replies: replies, open: open)
             } else {
-                Text("No recent chats to continue.").phoneFont(H.detailSize).foregroundStyle(C.soft)
+                Text("Open All workspaces to start a chat.").phoneFont(H.detailSize).foregroundStyle(C.soft)
             }
         }
     }
 
     private var heading: some View {
-        Text(all ? "Workspaces" : "Continue")
+        Text(all || cards.isEmpty ? "Workspaces" : "Recent workspaces")
             .phoneFont(H.sectionSize, .semibold).foregroundStyle(C.text).accessibilityAddTraits(.isHeader)
     }
 
     @ViewBuilder private func toggle(_ count: Int) -> some View {
         if count > 0 {
-            Button(all ? "Only recent" : "All workspaces (\(count))") {
+            Button(all ? (cards.isEmpty ? "Collapse" : "Only recent") : "All workspaces (\(count))") {
                 interacted()
                 all.toggle()
             }

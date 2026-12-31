@@ -36,7 +36,6 @@ struct PhoneBridgeSheet: View {
         .presentationDragIndicator(.visible)
         .presentationBackground(C.surface)
         .presentationCornerRadius(N.radius)
-        .preferredColorScheme(.dark)
         .task { await bridge.refreshPermissions() }
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier("sheet.phoneBridge")

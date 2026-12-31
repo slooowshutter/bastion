@@ -14,7 +14,7 @@ struct SidebarChat: Equatable {
 /// A chat under its workspace: the state of its agent, then its title, quieter and smaller than the workspace's.
 @MainActor
 final class SidebarChatRow: SidebarButton {
-    static let height: CGFloat = 26
+    static var height: CGFloat { Quiet.on ? 30 : 26 }
     /// How far a chat stands in from its workspace.
     private static let indent: CGFloat = 16
 
@@ -51,7 +51,7 @@ final class SidebarChatRow: SidebarButton {
     override func layout() {
         super.layout()
         let box = SidebarMetrics.iconBox
-        icon.frame = NSRect(x: SidebarMetrics.rowPaddingX + Self.indent, y: ((bounds.height - box) / 2).rounded(), width: box, height: box)
+        icon.frame = NSRect(x: SidebarMetrics.workspaceInset + Self.indent, y: ((bounds.height - box) / 2).rounded(), width: box, height: box)
         let left = icon.frame.maxX + SidebarMetrics.rowInnerGap / 2
         let size = fittedSize(nameField)
         nameField.frame = NSRect(

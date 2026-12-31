@@ -99,6 +99,21 @@ public final class SwiftTermSurface: NSView, TerminalSurface {
     /// and text, and the cursor. The 16 colors of the terminal's palette,
     /// and the colors that the program writes, stay. A surface that is not
     /// given them keeps the colors of `init`.
+    private var usesLightPalette = false
+
+    func useLightPalette(_ light: Bool) {
+        guard light != usesLightPalette else { return }
+        usesLightPalette = light
+        // Default bright ANSI colors have too little contrast on Paper.
+        let ink: [UInt32] = [
+            0x15251f, 0xb24739, 0x1b7355, 0x915e11, 0x2b6591, 0x93548e, 0x176c74, 0x485451,
+            0x65706b, 0xc13e36, 0x177352, 0x91630c, 0x245eac, 0x963c90, 0x126a71, 0x212b28,
+        ]
+        terminalView.installColors(light ? ink.map {
+            SwiftTerm.Color(red8: UInt16($0 >> 16), green8: UInt16(($0 >> 8) & 255), blue8: UInt16($0 & 255))
+        } : SwiftTerm.Color.defaultInstalledColors)
+    }
+
     public func setColors(background: NSColor, text: NSColor, cursor: NSColor) {
         // The opacity rides on the alpha of the background (see `init`).
         let opacity = terminalView.backgroundOpacity

@@ -12,7 +12,7 @@ extension PhoneTheme {
         static let titleSize: CGFloat = 28
         static let summarySize: CGFloat = 15.5
         static let sectionSize: CGFloat = 18
-        static let sectionTop: CGFloat = 28
+        static let sectionTop: CGFloat = 22
         static let cardRadius: CGFloat = 18
         static let continueCount = 6
         static let continueWidth: CGFloat = 214
@@ -167,6 +167,7 @@ struct PhoneHomeScreen: View {
     }
 
     var values: PhoneHomeValues
+    var connection: PhoneHomeConnection?
     var actions = PhoneHomeActions()
     var shown = true
     var approvalSource: LocalNotifier?
@@ -200,7 +201,7 @@ struct PhoneHomeScreen: View {
         let failures = PhoneHomeFailedStart.visible(in: values, details: details, controls: controls, available: available)
         VStack(spacing: 0) {
             ViewThatFits(in: .horizontal) {
-                if workspaceStart != nil { header(includingTalk: true) }
+                if workspaceStart != nil && connection == nil { header(includingTalk: true) }
                 header(includingTalk: false)
             }
             .padding(.horizontal, 4)
@@ -216,107 +217,117 @@ struct PhoneHomeScreen: View {
                 VStack(alignment: .leading, spacing: 0) {
                     // The name of the place, as the drawer names it: a greeting said nothing of what the screen is.
                     dashboard
-                    TimelineView(.everyMinute) { context in
-                        // The timeline's minute boundary predates chats updated during this minute.
-                        let now = Date()
-                        let cards = values.continuations(at: now, clocks: clocks)
-                        let summary = values.summary(includingAgents: values.waiting == nil || overview.active == 0,
-                                                     reviewSources: actions.reviewSources)
-                        VStack(alignment: .leading, spacing: 0) {
-                            PhoneHomeOverviewHeader(date: context.date, active: overview.active) {
-                                guard available else { return }
-                                actions.interacted()
-                                guard approvalSource != nil, let controls,
-                                      overview.canShowWorking(in: values, details: controls.details(in: values)) else {
-                                    response = "Working agents have changed. Check the latest count."
-                                    return
-                                }
-                                browser = Browser(page: .agents, workingOnly: true)
+                    if let connection {
+                        if values.machines.isEmpty {
+                            TimelineView(.everyMinute) { context in
+                                PhoneHomeOverviewHeader(date: context.date, active: nil)
                             }
-                            if !summary.isEmpty {
-                                Text(summary)
-                                    .phoneFont(H.summarySize, lineHeight: 22)
-                                    .foregroundStyle(C.soft)
-                                    .padding(.top, 6)
-                            }
-                            PhoneCommandCard()
-                            talk
-                            waitingChats(clear: overview.clear && failures.isEmpty)
-                            additionalFailures(details)
-                            if let controls, !failures.isEmpty {
-                                heading("Couldn’t start")
-                                PhoneHomeFailedStarts(starts: failures, controls: controls) { agent in
+                        }
+                        connection
+                    }
+                    if connection == nil || !values.machines.isEmpty {
+                        TimelineView(.everyMinute) { context in
+                            // The timeline's minute boundary predates chats updated during this minute.
+                            let now = Date()
+                            let cards = values.continuations(at: now, clocks: clocks)
+                            let summary = values.summary(includingAgents: values.waiting == nil || overview.active == 0,
+                                                         reviewSources: actions.reviewSources)
+                            VStack(alignment: .leading, spacing: 0) {
+                                PhoneHomeOverviewHeader(date: context.date, active: overview.active) {
                                     guard available else { return }
-                                    inspect(agent, workingOnly: false)
-                                }
-                            }
-                            if let source = actions.usageSource {
-                                PhoneHomeUsage(
-                                    machines: values.machines, shown: available,
-                                    source: source, settings: {
-                                        guard available else { return }
-                                        actions.openSettings()
-                                    }, spending: spending)
-                                .padding(.top, H.sectionTop)
-                            }
-                            PhoneHomeWorkspaces(
-                                cards: cards, details: details, now: now, shown: shown, replies: continueReplies,
-                                clocks: clocks, open: actions.openAgent,
-                                openWorkspace: { workspace in
-                                    guard available, let live = controls?.details(in: values).current(workspace),
-                                          actions.openAgent(live.row, nil) else {
-                                        response = "This workspace is no longer available."
+                                    actions.interacted()
+                                    guard approvalSource != nil, let controls,
+                                          overview.canShowWorking(in: values, details: controls.details(in: values)) else {
+                                        response = "Working agents have changed. Check the latest count."
                                         return
                                     }
-                                }, interacted: actions.interacted, inspect: { inspect($0, workingOnly: false) })
-                        }
-                    }
-                    if available, let machineHealth {
-                        PhoneHomeRunning(machines: values.machines, link: machineHealth.detailsLink)
-                    }
-                    PhoneHomePipelineCard(pipeline: PhoneHomePipeline(values))
-                    if !values.shipping.isEmpty { section("Ready to ship", rows: values.shipping, shipping: true) }
-                    let listed = Set(values.shipping.map(\.id))
-                    let working = values.working.filter { !listed.contains($0.id) }
-                    if !working.isEmpty { section("Working now", rows: working, details: details) }
-                    if !values.machines.isEmpty { machines(details) }
-                    let hosts = actions.usageSource.flatMap {
-                        PhoneToolActivity.hosts(values, shown: available, source: $0)
-                    }
-                    TimelineView(.everyMinute) { _ in
-                        let now = Date()
-                        VStack(alignment: .leading, spacing: 0) {
-                            if let hosts {
-                                PhoneTodaySection(hosts: hosts, now: now, publish: {
-                                    spending = $0
-                                    actions.measured($0)
-                                })
-                                    .padding(.top, H.sectionTop)
-                                if phase == .active, let memoryModel {
-                                    if available {
-                                        PhoneBranchLinesMenu(home: values, model: memoryModel, now: now)
+                                    browser = Browser(page: .agents, workingOnly: true)
+                                }
+                                if !summary.isEmpty {
+                                    Text(summary)
+                                        .phoneFont(H.summarySize, lineHeight: 22)
+                                        .foregroundStyle(C.soft)
+                                        .padding(.top, 6)
+                                }
+                                waitingChats(clear: overview.clear && failures.isEmpty)
+                                additionalFailures(details)
+                                if let controls, !failures.isEmpty {
+                                    heading("Couldn’t start")
+                                    PhoneHomeFailedStarts(starts: failures, controls: controls) { agent in
+                                        guard available else { return }
+                                        inspect(agent, workingOnly: false)
                                     }
-                                    PhoneProjectMergesMenu(home: values, model: memoryModel, now: now)
+                                }
+                                let listed = Set(values.shipping.map(\.id))
+                                let working = values.working.filter { !listed.contains($0.id) }
+                                if !working.isEmpty { section("Agents at work", rows: working, details: details) }
+                                PhoneHomeWorkspaces(
+                                    cards: cards, details: details, now: now, shown: shown, replies: continueReplies,
+                                    clocks: clocks, open: actions.openAgent,
+                                    openWorkspace: { workspace in
+                                        guard available, let live = controls?.details(in: values).current(workspace),
+                                              actions.openAgent(live.row, nil) else {
+                                            response = "This workspace is no longer available."
+                                            return
+                                        }
+                                    }, interacted: actions.interacted, inspect: { inspect($0, workingOnly: false) })
+                                PhoneCommandCard()
+                                talk
+                                if let source = actions.usageSource {
+                                    PhoneHomeUsage(
+                                        machines: values.machines, shown: available,
+                                        source: source, settings: {
+                                            guard available else { return }
+                                            actions.openSettings()
+                                        }, spending: spending)
+                                    .padding(.top, H.sectionTop)
                                 }
                             }
-                            heading(actions.usageSource == nil ? "Recent activity" : "Last 24 hours")
-                            let activity = PhoneActivity(home: values, now: now, clocks: clocks)
-                            PhoneActivityCard(activity: activity, toolHosts: hosts) {
-                                actions.interacted()
-                                showingActivity = true
-                            }
-                            if activity.count > 0 {
-                                heading("Recent")
-                                PhoneRecent(updates: activity.recent, now: now, open: actions.openAgent)
+                        }
+                        if available, let machineHealth {
+                            PhoneHomeRunning(machines: values.machines, link: machineHealth.detailsLink)
+                        }
+                        PhoneHomePipelineCard(pipeline: PhoneHomePipeline(values))
+                        if !values.shipping.isEmpty { section("Ready to ship", rows: values.shipping, shipping: true) }
+                        if !values.machines.isEmpty { machines(details) }
+                        let hosts = actions.usageSource.flatMap {
+                            PhoneToolActivity.hosts(values, shown: available, source: $0)
+                        }
+                        TimelineView(.everyMinute) { _ in
+                            let now = Date()
+                            VStack(alignment: .leading, spacing: 0) {
+                                if let hosts {
+                                    PhoneTodaySection(hosts: hosts, now: now, publish: {
+                                        spending = $0
+                                        actions.measured($0)
+                                    })
+                                        .padding(.top, H.sectionTop)
+                                    if phase == .active, let memoryModel {
+                                        if available {
+                                            PhoneBranchLinesMenu(home: values, model: memoryModel, now: now)
+                                        }
+                                        PhoneProjectMergesMenu(home: values, model: memoryModel, now: now)
+                                    }
+                                }
+                                heading(actions.usageSource == nil ? "Recent activity" : "Last 24 hours")
+                                let activity = PhoneActivity(home: values, now: now, clocks: clocks)
+                                PhoneActivityCard(activity: activity, toolHosts: hosts) {
+                                    actions.interacted()
+                                    showingActivity = true
+                                }
+                                if activity.count > 0 {
+                                    heading("Recent")
+                                    PhoneRecent(updates: activity.recent, now: now, open: actions.openAgent)
+                                }
                             }
                         }
                     }
                 }
-                .padding(.horizontal, PhoneTheme.Metric.side + 4)
+                .padding(.horizontal, PhoneTheme.Metric.side)
                 .padding(.bottom, H.sectionTop)
             }
             .scrollIndicators(.hidden)
-            if let workspaceStart {
+            if let workspaceStart, connection == nil || !values.machines.isEmpty {
                 ViewThatFits(in: .horizontal) {
                     HStack(spacing: H.gap) {
                         workspaceStart
@@ -333,6 +344,7 @@ struct PhoneHomeScreen: View {
         .background(C.bg.ignoresSafeArea())
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier("screen.home")
+        .tint(C.accent)
         .onChange(of: shown) { if !shown { library = nil } }
         .onChange(of: phase) { if phase != .active && library == .artifacts { library = nil } }
         .onChange(of: tests != nil) { if tests == nil { leaveTests() } }
@@ -408,14 +420,20 @@ struct PhoneHomeScreen: View {
         HStack {
             if let menu {
                 Button { menu() } label: {
-                    Image(systemName: "line.3.horizontal")
-                        .phoneFont(PhoneTheme.ChatsSheet.icon)
-                        .foregroundStyle(C.text)
-                        .frame(width: PhoneTheme.Metric.tap, height: PhoneTheme.Metric.tap)
-                        .contentShape(Rectangle())
+                    ViewThatFits(in: .horizontal) {
+                        Label("Workspaces", systemImage: "sidebar.left")
+                            .font(.subheadline.weight(.medium))
+                            .padding(.leading, H.gap)
+                            .fixedSize()
+                        Image(systemName: "sidebar.left")
+                            .phoneFont(PhoneTheme.ChatsSheet.icon)
+                    }
+                    .foregroundStyle(C.text)
+                    .frame(minWidth: PhoneTheme.Metric.tap, minHeight: PhoneTheme.Metric.tap)
+                    .contentShape(Rectangle())
                 }
                 .buttonStyle(PhonePlainStyle())
-                .accessibilityLabel("Show the drawer")
+                .accessibilityLabel("Show workspaces")
                 .accessibilityIdentifier("home.menu")
             }
             Spacer()
@@ -458,7 +476,7 @@ struct PhoneHomeScreen: View {
     }
 
     @ViewBuilder private var dashboard: some View {
-        let title = Text("Dashboard")
+        let title = Text("Today")
             .phoneFont(H.titleSize, .bold)
             .foregroundStyle(C.text)
             .accessibilityAddTraits(.isHeader)
@@ -498,6 +516,7 @@ struct PhoneHomeScreen: View {
         } label: {
             Label(page.rawValue, systemImage: symbol)
                 .font(.subheadline.weight(.medium))
+                .foregroundStyle(C.soft)
                 .frame(minHeight: PhoneTheme.Metric.tap)
         }
         .disabled(!available)
