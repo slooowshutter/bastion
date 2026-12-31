@@ -424,11 +424,6 @@ impl Engine {
                 "retry",
             )
         })?;
-        // CONTRACTS-30.md 4.3: a thread reads nothing of its folder. Its
-        // flags go before `app-server`, as flags of `codex` itself.
-        if let Some(thread) = self.thread_spec(&project, Some(bastion_agent::tools::Family::Codex)) {
-            args.splice(rest.len()..rest.len(), thread.args);
-        }
         if default_summary {
             let place = folder.clone();
             let home = self.inner.options.home.clone();
@@ -438,8 +433,18 @@ impl Engine {
                     .await
                     .map_err(Failed::retry)?
             {
-                args.extend(["-c".to_owned(), r#"model_reasoning_summary="auto""#.to_owned()]);
+                // Keep the tool and sandbox flags together at the end of the command.
+                let after_server = rest.len() + 1;
+                args.splice(
+                    after_server..after_server,
+                    ["-c".to_owned(), r#"model_reasoning_summary="auto""#.to_owned()],
+                );
             }
+        }
+        // CONTRACTS-30.md 4.3: a thread reads nothing of its folder. Its
+        // flags go before `app-server`, as flags of `codex` itself.
+        if let Some(thread) = self.thread_spec(&project, Some(bastion_agent::tools::Family::Codex)) {
+            args.splice(rest.len()..rest.len(), thread.args);
         }
         let login = self.login_of(&project.organization_id).map_err(Failed::retry)?;
         let place = workspace_env(self.paths(), &project, &workspace, &login);
