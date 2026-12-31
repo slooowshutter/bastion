@@ -10,6 +10,12 @@ Quiet groups tools and intervening assistant activity up to the last call in a s
 
 Verify launch and reconnection, remembered and missing hosts, sidebar placement and hover, chat grouping, toggles, keyboard and accessibility labels, and narrow layouts. Compare Mac fixture screenshots and run the Mac Swift gate.
 
+## Workspace design previews
+
+The five layouts at `testing-ui/app/preview/workspace` use the same sample conversation, workspace list and review data. The development picker switches between Studio, Focus, Ink, Split and Paper. It remembers the design and position locally. Drafts, test messages, archive actions and machine changes live only in browser memory. The preview has no engine connection and does not change native appearance preferences.
+
+Verify the picker with click, drag, keyboard navigation, Escape and reload. Switch layouts with a draft and tool output open. Follow an edit to the file inspector. Check Home, Needs you and the archive action with a pointer and keyboard. Compare full windows and narrow drawers, including reduced motion. Check the three direct links with `show=dashboard:home`, `show=sidebar:workspaces` and `show=chat:tools`.
+
 ## Studio and Paper on Mac and iPhone
 
 Use Studio for dark and Paper for light, following system appearance. Preserve custom Mac themes and Classic. On Home, put review actions and active agents before recent workspaces. Keep direct access to projects, connected sources, limits, servers, and the full agents page. On iPhone the dashboard stacks in reading order and tool disclosures work by touch. Keep approval, connection, and selected-workspace checks in the existing owners.

@@ -642,6 +642,9 @@ public final class PhoneModel {
 
     // What the model keeps for its own work (card A707).
     @ObservationIgnored private var started = false
+    // A user who removed every Mac must not regain access on a path change.
+    @ObservationIgnored var firstLaunchFolder: PhoneFolder?
+    var homeRetry = 0
     /// The connection of each record that has one, by record ID.
     @ObservationIgnored private var links: [String: PhoneLink] = [:]
     /// Part 26 (CONTRACTS-26.md): Phone Bridge manager attached to this model.
