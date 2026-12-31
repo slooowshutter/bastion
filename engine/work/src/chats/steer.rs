@@ -18,7 +18,7 @@ use bastion_protocol::pb::ErrorCode;
 use serde_json::Value;
 
 use super::{Chat, Picture, State, failed, pictures_of, read_picture, user_frame};
-use crate::engine::{Engine, workspace_folder};
+use crate::engine::Engine;
 
 /// 18.4 rule 2: 18.3 does not hold.
 const NO_TURN: &str = "No turn runs that can take it: it waits in the queue.";
@@ -88,9 +88,13 @@ impl Engine {
         if paths.is_empty() {
             return pictures;
         }
-        let folder = self
-            .workspace(&chat.workspace_id)
-            .and_then(|workspace| Ok(workspace_folder(self.paths(), &self.project(&workspace.project_id)?, &workspace)));
+        let folder = self.workspace(&chat.workspace_id).and_then(|workspace| {
+            Ok(super::attachment_root(
+                self.paths(),
+                &self.project(&workspace.project_id)?,
+                &workspace,
+            ))
+        });
         let folder = match folder {
             Ok(folder) => folder,
             Err(error) => {

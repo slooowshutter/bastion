@@ -236,7 +236,17 @@ fn approval_note(request_id: &str, outcome: pb::ApprovalOutcome, choice: &str) -
 const DENY_MESSAGE: &str = "The user denied this tool use.";
 
 /// The media types that the agent takes as a picture.
-const IMAGE_TYPES: [&str; 4] = ["image/png", "image/jpeg", "image/gif", "image/webp"];
+pub(crate) const IMAGE_TYPES: [&str; 4] = ["image/png", "image/jpeg", "image/gif", "image/webp"];
+
+/// The host has one Chief workspace. Its images live with engine state so
+/// an attachment can never create a file in the agent's working directory.
+fn attachment_root(paths: &bastion_core::Paths, project: &ProjectRow, workspace: &pb::Workspace) -> PathBuf {
+    if project.chief {
+        paths.state()
+    } else {
+        workspace_folder(paths, project, workspace)
+    }
+}
 
 /// Every chat of the engine.
 #[derive(Default)]
@@ -3809,7 +3819,11 @@ impl Engine {
                 Some(Block::Text(text)) => text_bytes += text.len(),
                 Some(Block::Attachment(attachment)) => {
                     let workspace = self.workspace(workspace_id)?;
-                    let folder = workspace_folder(self.paths(), &self.project(&workspace.project_id)?, &workspace);
+                    let project = self.project(&workspace.project_id)?;
+                    if project.chief && !crate::attachments::is_chief_image(attachment) {
+                        return Err(EngineError::invalid("Attach a completed image to Chief."));
+                    }
+                    let folder = attachment_root(self.paths(), &project, &workspace);
                     if attachment_file(&folder, &attachment.path).is_none() {
                         return Err(EngineError::invalid(
                             "an attachment is a file .context/attachments/<id>/<name> of the workspace",
