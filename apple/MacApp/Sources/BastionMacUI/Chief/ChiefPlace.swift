@@ -480,7 +480,8 @@ final class ChiefPlace {
             stage?.removeFromSuperview()
             stage = nil
         }
-        owner.root.layoutSubtreeIfNeeded()
+        // For a thread, enter lays out the window once the new workspace is in place.
+        if stage != nil || phase == .off { owner.root.layoutSubtreeIfNeeded() }
         if (before != .off) != isOn {
             NotificationCenter.default.post(name: ChiefEvents.didChange, object: owner.window, userInfo: [ChiefEvents.onKey: isOn])
         }

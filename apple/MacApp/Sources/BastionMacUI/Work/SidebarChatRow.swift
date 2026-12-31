@@ -18,12 +18,22 @@ final class SidebarChatRow: SidebarButton {
     /// How far a chat stands in from its workspace.
     private static let indent: CGFloat = 16
 
-    private let lit: Bool
+    let workspaceID: String
+    let chatID: String
+    var lit: Bool {
+        didSet {
+            guard lit != oldValue else { return }
+            setAccessibilitySelected(lit)
+            changed(animated: false)
+        }
+    }
     private let icon: ProjectIconView
     private let nameField: NSTextField
 
     /// `lit`: its workspace is in front and shows this chat.
     init(chat: SidebarChat, workspaceID: String, lit: Bool) {
+        self.workspaceID = workspaceID
+        chatID = chat.id
         self.lit = lit
         let title = chat.title.isEmpty ? "New chat" : chat.title
         icon = ProjectIconView(projectID: nil, state: chat.dot, dotOnly: true)
