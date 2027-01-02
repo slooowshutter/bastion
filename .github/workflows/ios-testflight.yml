@@ -46,6 +46,14 @@ jobs:
           done
           exit "$missing"
 
+      - name: Check automatic pairing before signing
+        env:
+          BASTION_HOME_ENDPOINT: ${{ secrets.BASTION_HOME_ENDPOINT }}
+          BASTION_HOME_CERTIFICATE_SHA256: ${{ secrets.BASTION_HOME_CERTIFICATE_SHA256 }}
+        run: |
+          python3 .github/scripts/test_testflight_home.py
+          python3 .github/scripts/testflight-home.py
+
       - name: Tools
         run: |
           brew install xcodegen
@@ -79,6 +87,8 @@ jobs:
       - name: Archive
         working-directory: apple/PhoneApp
         env:
+          BASTION_HOME_ENDPOINT: ${{ secrets.BASTION_HOME_ENDPOINT }}
+          BASTION_HOME_CERTIFICATE_SHA256: ${{ secrets.BASTION_HOME_CERTIFICATE_SHA256 }}
           APP_STORE_CONNECT_KEY_ID: ${{ secrets.APP_STORE_CONNECT_KEY_ID }}
           APP_STORE_CONNECT_ISSUER_ID: ${{ secrets.APP_STORE_CONNECT_ISSUER_ID }}
           APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
@@ -94,9 +104,13 @@ jobs:
             -authenticationKeyPath "$ASC_KEY_PATH" -authenticationKeyID "$APP_STORE_CONNECT_KEY_ID" \
             -authenticationKeyIssuerID "$APP_STORE_CONNECT_ISSUER_ID" \
             -skipPackagePluginValidation -skipMacroValidation \
+            BASTION_HOME_ENDPOINT="$BASTION_HOME_ENDPOINT" \
+            BASTION_HOME_CERTIFICATE_SHA256="$BASTION_HOME_CERTIFICATE_SHA256" \
             DEVELOPMENT_TEAM="$APPLE_TEAM_ID" CODE_SIGN_STYLE=Automatic CURRENT_PROJECT_VERSION="$build" \
             archive > "$RUNNER_TEMP/archive.log" 2>&1 \
             || { tail -60 "$RUNNER_TEMP/archive.log"; exit 1; }
+          python3 "$GITHUB_WORKSPACE/.github/scripts/testflight-home.py" \
+            "$RUNNER_TEMP/Bastion.xcarchive/Products/Applications/Bastion.app/Info.plist"
 
       - name: Upload
         env:

@@ -31,6 +31,8 @@ The files in `research/`, `review/`, `notes/`, `conversation/` and `design/explo
 
 ## Verification
 
+- Ship iPhone releases through GitHub Actions. Work lands on `develop`. A push to `staging` or `main` runs `.github/workflows/ios-testflight.yml`, including signing, export and TestFlight upload. For a requested build before promotion, use that workflow's manual dispatch on the requested branch. Check the run and report its link and build number.
+- Use the Simulator or an unsigned Release build for local checks. A local Xcode account, signing certificate and manual export are unnecessary for TestFlight. Only troubleshoot local signing when the user explicitly needs a direct device install. If an upload failed, check the failing GitHub step first. Keep Apple credentials in GitHub.
 - Add behavioral regressions for new work. Existing scaffolds may have `not_built` or `notBuilt` bodies. Preserve the published signatures and replace the assigned placeholders.
 - Use the existing card prefix when assigned, for example `e01_` or `a02_`. Use the real store and runner where relevant. Never mock the behavior under test.
 - Run focused checks while building. Run the affected language gates for a scoped change. For coordinated work the lead may run a single combined gate for all assigned IDs. Run the full gate before merge. Check generated files, protocol compatibility and both Apple clients for shared changes. Verify accessibility and the actual interaction when changing UI.

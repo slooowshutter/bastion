@@ -90,6 +90,10 @@ targets:
           NSAllowsArbitraryLoads: true
         # Push through Apple, on since 21 Nov (CONTRACTS-7.md 16.2 point 3).
         BastionPush: true
+        # Only a preauthorized deployment supplies the temporary issuer and its public pin.
+        BastionHome:
+          Endpoint: "$(BASTION_HOME_ENDPOINT)"
+          CertificateSHA256: "$(BASTION_HOME_CERTIFICATE_SHA256)"
         # Only exempt encryption: TLS of the system and signatures for
         # pairing. No export question at each TestFlight upload.
         ITSAppUsesNonExemptEncryption: false

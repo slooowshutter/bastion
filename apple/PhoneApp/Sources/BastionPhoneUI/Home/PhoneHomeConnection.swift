@@ -10,7 +10,7 @@ enum PhoneHomeStatus: Equatable {
         case .offline: "Tailscale isn’t connected"
         case .unreachable: "Can’t reach your Mac"
         case .refused: "Your Mac didn’t allow access"
-        case .unavailable: "No Mac available"
+        case .unavailable: "This iPhone isn’t paired yet"
         case .storage: "Can’t open secure storage"
         case .unverified: "Couldn’t verify your Mac"
         }
@@ -22,7 +22,7 @@ enum PhoneHomeStatus: Equatable {
         case .offline: "Turn on Tailscale on this iPhone. If another VPN is active, it may be blocking the connection."
         case .unreachable: "Check that your Mac is awake and connected to Tailscale. Another VPN may be blocking the connection."
         case .refused: "Make sure this iPhone is using the same Tailscale account as your Mac and has access."
-        case .unavailable: "Tailscale is on. Your Mac hasn’t enabled access for this iPhone."
+        case .unavailable: "Tailscale is on. To pair manually, choose Add a phone in Bastion on your Mac."
         case .storage: "Unlock this iPhone and try again."
         case .unverified: "Check that you’re on the right Tailscale network."
         }
