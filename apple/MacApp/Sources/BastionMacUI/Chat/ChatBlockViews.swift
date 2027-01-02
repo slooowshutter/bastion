@@ -453,7 +453,7 @@ public enum ChatBlockViews {
         head.onClick = { onAction(.toggle(tools.id)) }
         head.frame = view.bounds
         head.wantsLayer = true
-        head.layer?.cornerRadius = Quiet.radius
+        head.drawsHoverBackground = false
         head.focusRingType = .exterior
         head.setAccessibilityExpanded(open)
         view.addSubview(head)
@@ -1789,6 +1789,7 @@ private class BlockControl: NSButton {
 /// The head of a group: the title is `text` while the pointer is over it.
 @MainActor
 private final class HeadControl: BlockControl {
+    var drawsHoverBackground = true
     var hoverTitle: NSTextField?
     var hoverSymbol: NSImageView?
     var restingImage: NSImage?
@@ -1811,7 +1812,9 @@ private final class HeadControl: BlockControl {
     override func mouseExited(with event: NSEvent) { setHover(false) }
 
     private func setHover(_ on: Bool) {
-        layer?.backgroundColor = on ? Theme.Chat.toolHeadHover.cgColor : NSColor.clear.cgColor
+        if drawsHoverBackground {
+            layer?.backgroundColor = on ? Theme.Chat.toolHeadHover.cgColor : NSColor.clear.cgColor
+        }
         hoverTitle?.textColor = on ? Theme.Color.text : restColor
         hoverSymbol?.image = on ? hoveringImage : restingImage
     }
