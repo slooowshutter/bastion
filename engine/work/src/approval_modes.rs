@@ -5,6 +5,7 @@ use std::collections::HashSet;
 use bastion_core::EngineError;
 use bastion_protocol::pb;
 
+use crate::chats::family_of;
 use crate::engine::{Engine, now_ms};
 use crate::tool_memory::ChatFacts;
 
@@ -19,6 +20,7 @@ impl Engine {
                 .map(|agent| {
                     let mode = modes.get(&agent.agent_id).copied().unwrap_or(pb::ApprovalMode::Auto);
                     pb::AgentApprovalMode {
+                        supports_approve_all: family_of(&agent).is_some(),
                         agent: agent.agent_id,
                         mode: mode as i32,
                     }
@@ -33,12 +35,15 @@ impl Engine {
     /// sent right after the answer never goes to a process of the old mode.
     pub(crate) async fn set_approval_mode(&self, set: pb::SetApprovalMode) -> Result<pb::ApprovalModes, EngineError> {
         let mode = match pb::ApprovalMode::try_from(set.mode) {
-            Ok(mode @ (pb::ApprovalMode::Auto | pb::ApprovalMode::Ask)) => mode,
-            _ => return Err(EngineError::invalid("an approval mode is AUTO or ASK")),
+            Ok(mode @ (pb::ApprovalMode::Auto | pb::ApprovalMode::Ask | pb::ApprovalMode::ApproveAll)) => mode,
+            _ => return Err(EngineError::invalid("unknown approval mode")),
         };
         self.store(|s| {
-            if s.agent(&set.agent)?.is_none() {
+            let Some(agent) = s.agent(&set.agent)? else {
                 return Err(bastion_store::StoreError::NotFound(format!("no agent {}", set.agent)));
+            };
+            if mode == pb::ApprovalMode::ApproveAll && family_of(&agent).is_none() {
+                return Err(bastion_store::StoreError::Refused("This agent manages its own permissions.".into()));
             }
             s.set_approval_mode(&set.agent, mode, now_ms())
         })?;
@@ -61,32 +66,34 @@ impl Engine {
             let mut mode = s.approval_mode(agent)?;
             let mut seen = HashSet::from([chat_id.to_string()]);
             let mut parent = s.parent_chat_id(chat_id)?;
-            // `ASK` is the stricter: once there, no caller changes it.
-            while mode == pb::ApprovalMode::Auto && !parent.is_empty() && seen.insert(parent.clone()) {
+            while mode.is_automatic() && !parent.is_empty() {
+                if !seen.insert(parent.clone()) {
+                    return Ok(pb::ApprovalMode::Ask);
+                }
                 let Some(caller) = s.chat(&parent)? else {
                     return Ok(pb::ApprovalMode::Ask);
                 };
-                mode = s.approval_mode(&caller.agent)?;
+                // Approve all requires every ancestor to have opted in.
+                let caller_mode = s.approval_mode(&caller.agent)?;
+                if caller_mode != pb::ApprovalMode::ApproveAll {
+                    mode = caller_mode;
+                }
                 parent = s.parent_chat_id(&parent)?;
             }
             Ok(mode)
         })
     }
 
-    /// True when an outside tool in state `ON` of the chat runs with no
-    /// question of the engine (9.6, the hub): its agent is of one of the
-    /// three known families (`facts.family`; a plain ACP agent keeps the
-    /// engine's question) and the chat runs in `AUTO`. A mode that cannot
-    /// be read asks: the cause is logged.
-    pub(crate) fn runs_unasked(&self, facts: &ChatFacts, agent: &str) -> bool {
+    /// Unknown families and failed lookups keep the hub's question.
+    pub(crate) fn hub_approval_mode(&self, facts: &ChatFacts, agent: &str) -> pb::ApprovalMode {
         if facts.family.is_none() {
-            return false;
+            return pb::ApprovalMode::Ask;
         }
         match self.chat_approval_mode(&facts.chat_id, agent) {
-            Ok(mode) => mode == pb::ApprovalMode::Auto,
+            Ok(mode) => mode,
             Err(error) => {
                 tracing::error!(%error, chat = %facts.chat_id, "the approval mode of a chat could not be read: the engine asks");
-                false
+                pb::ApprovalMode::Ask
             }
         }
     }

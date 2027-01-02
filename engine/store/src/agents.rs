@@ -488,7 +488,16 @@ impl Store {
                         return Err(StoreError::Refused("a built-in entry may change only its name".into()));
                     }
                 }
+                let tx = self.conn().unchecked_transaction()?;
+                if kept.command != candidate.command
+                    || kept.env != candidate.env
+                    || kept.flavor != candidate.flavor
+                    || kept.model_provider != candidate.model_provider
+                {
+                    self.revoke_approve_all(&candidate.agent_id)?;
+                }
                 self.update_agent(&candidate)?;
+                tx.commit()?;
                 Ok(candidate)
             }
         }
@@ -510,7 +519,10 @@ impl Store {
         if used > 0 {
             return Err(StoreError::Refused(format!("used by {used} chats")));
         }
-        self.conn().execute("DELETE FROM agent WHERE agent_id = ?1", [agent_id])?;
+        let tx = self.conn().unchecked_transaction()?;
+        self.revoke_approve_all(agent_id)?;
+        tx.execute("DELETE FROM agent WHERE agent_id = ?1", [agent_id])?;
+        tx.commit()?;
         Ok(())
     }
 

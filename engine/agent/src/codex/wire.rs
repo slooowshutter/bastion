@@ -377,7 +377,7 @@ pub fn thread_resume_with_mode(
 /// `UNSPECIFIED`; should one come here, Codex asks.
 pub fn approval_policy(mode: pb::ApprovalMode) -> &'static str {
     match mode {
-        pb::ApprovalMode::Auto => "never",
+        pb::ApprovalMode::Auto | pb::ApprovalMode::ApproveAll => "never",
         pb::ApprovalMode::Ask | pb::ApprovalMode::Unspecified => "on-request",
     }
 }

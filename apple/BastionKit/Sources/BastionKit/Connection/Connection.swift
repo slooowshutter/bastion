@@ -656,6 +656,17 @@ public actor Connection {
     /// A Dashboard action or a first message belongs to the connection that showed it.
     public var chatActionGeneration: Int? { state == .ready ? generation : nil }
 
+    /// A lost reply must never replay a grant over a later revocation.
+    public func runApprovalModes(_ command: BNCommand.OneOf_Body, generation: Int) async throws -> BNCommandResult {
+        switch command {
+        case .listApprovalModes, .setApprovalMode: break
+        default: throw CommandError(code: .invalidArgument, message: "Choose an approval mode command.")
+        }
+        let reply = try await enqueue(command, id: BastionID.make(), boundTo: generation)
+        guard chatActionGeneration == generation else { throw ConnectionError.stopped }
+        return reply
+    }
+
     /// Settings passes the pinned remote identity, or nil for the local socket.
     /// A draft belongs to the ready connection that supplied its list.
     public func runVaultCommand(
@@ -2799,6 +2810,9 @@ public actor Connection {
     /// `command_id`: a caller that follows the command's live steps (part 17,
     /// `HostState.commandSteps`) makes it first.
     public func run(_ command: BNCommand.OneOf_Body, id: String = BastionID.make()) async throws -> BNCommandResult {
+        if case .setApprovalMode(let change) = command, change.mode == .approveAll {
+            throw CommandError(code: .failedPrecondition, message: "Approve all requires the connection that showed this agent.")
+        }
         if case .deleteIdea = command {
             throw CommandError(code: .failedPrecondition, message: "Deleting a saved idea requires its current connection.")
         }

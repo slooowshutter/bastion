@@ -35,8 +35,7 @@ const OPENCODE_PLACEHOLDER: &str = "An OpenCode sub-agent cannot hold {env: or {
 impl Engine {
     /// `list_chat_tools` (10.4): `tools::chat_tools` of the input that
     /// `ToolMemory::input_for` gives for the chat. `NOT_FOUND` for no chat.
-    /// An outside tool that runs with no question in the mode `AUTO` of the
-    /// chat (CONTRACTS-12.md 9.6, `runs_unasked`) has `asks` false.
+    /// Mark tools that run without a hub question (CONTRACTS-12.md 9.6).
     pub(crate) async fn list_chat_tools(&self, chat_id: &str) -> Result<pb::ChatTools, EngineError> {
         let chat = self
             .store(|s| s.chat(chat_id))?
@@ -45,8 +44,11 @@ impl Engine {
         let facts = self.tool_facts(chat_id, &chat.workspace_id, &chat.agent)?;
         let input = self.tool_memory().await?.input_for(&facts);
         let mut list = tools::chat_tools(&input);
-        if self.runs_unasked(&facts, &chat.agent) {
-            for entry in list.tools.iter_mut().filter(|entry| entry.origin() == pb::ToolOrigin::Outside) {
+        let mode = self.hub_approval_mode(&facts, &chat.agent);
+        if mode.is_automatic() {
+            for entry in list.tools.iter_mut().filter(|entry| {
+                entry.origin() == pb::ToolOrigin::Outside || (mode == pb::ApprovalMode::ApproveAll && entry.key == "hub:run_agent")
+            }) {
                 entry.asks = false;
             }
         }

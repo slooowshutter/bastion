@@ -227,16 +227,36 @@ const CONTINUE: &str = "Continue.";
 /// part 5, with the key `choice`: the option ID of an ACP choice, or empty
 /// (CONTRACTS-5.md 9.1 rule 5, section 22).
 fn approval_note(request_id: &str, outcome: pb::ApprovalOutcome, choice: &str) -> Vec<u8> {
-    let mut note: Value = serde_json::from_slice(&notes::approval(request_id, outcome, pb::ApprovalBy::User)).unwrap_or_else(|_| json!({}));
-    note["choice"] = json!(choice);
-    note.to_string().into_bytes()
+    approval_note_by(request_id, outcome, choice, pb::ApprovalBy::User)
+}
+
+fn approval_note_by(request_id: &str, outcome: pb::ApprovalOutcome, choice: &str, by: pb::ApprovalBy) -> Vec<u8> {
+    json!({
+        "bastion": "approval",
+        "request_id": request_id,
+        "outcome": notes::outcome_name(outcome),
+        "by": notes::by_name(by),
+        "choice": choice,
+    })
+    .to_string()
+    .into_bytes()
 }
 
 /// What the agent is told when the owner denies a tool and says nothing.
 const DENY_MESSAGE: &str = "The user denied this tool use.";
 
 /// The media types that the agent takes as a picture.
-const IMAGE_TYPES: [&str; 4] = ["image/png", "image/jpeg", "image/gif", "image/webp"];
+pub(crate) const IMAGE_TYPES: [&str; 4] = ["image/png", "image/jpeg", "image/gif", "image/webp"];
+
+/// The host has one Chief workspace. Its images live with engine state so
+/// an attachment can never create a file in the agent's working directory.
+fn attachment_root(paths: &bastion_core::Paths, project: &ProjectRow, workspace: &pb::Workspace) -> PathBuf {
+    if project.chief {
+        paths.state()
+    } else {
+        workspace_folder(paths, project, workspace)
+    }
+}
 
 /// Every chat of the engine.
 #[derive(Default)]
@@ -2557,6 +2577,14 @@ impl Engine {
             AgentKind::Codex => self.codex_frame(chat, &mut st, &recorded).await,
             AgentKind::Acp => self.acp_frame(chat, &mut st, &recorded).await,
         }
+        if recorded.approval
+            && let Some(at) = recorded.at
+            && st.run.as_ref().is_some_and(|run| run.generation == generation)
+            && self.approve_all_active(chat, &st)
+            && let Err(error) = self.approve_new_permission(chat, &mut st, at).await
+        {
+            tracing::error!(%error, chat = %chat.chat_id, "could not answer the new permission request");
+        }
         // Part 30: how a turn ended, for `ChiefEvent::TurnEnded`.
         let mut ended = None;
         if recorded.turn_completed {
@@ -2726,7 +2754,7 @@ impl Engine {
     /// sent (`toggles_failed`); in `ASK` such an error is logged and the
     /// start goes on, a card still guards each tool.
     async fn send_server_choices(&self, chat: &Arc<Chat>, st: &mut State) -> bool {
-        let Some((generation, auto)) = st.run.as_ref().map(|run| (run.generation, run.mode == pb::ApprovalMode::Auto)) else {
+        let Some((generation, auto)) = st.run.as_ref().map(|run| (run.generation, run.mode.is_automatic())) else {
             return false;
         };
         // Part 30 (CONTRACTS-30.md 4.3): a thread loads no server of its
@@ -2785,7 +2813,7 @@ impl Engine {
         let Some((server, off)) = run.toggles.remove(request_id) else {
             return;
         };
-        let (auto, done) = (run.mode == pb::ApprovalMode::Auto, run.toggles.is_empty());
+        let (auto, done) = (run.mode.is_automatic(), run.toggles.is_empty());
         if subtype != "success" {
             tracing::warn!(chat = %chat.chat_id, %server, off, auto, %subtype, "Claude did not take a server choice of Bastion");
             if auto && off {
@@ -2812,7 +2840,7 @@ impl Engine {
         else {
             return;
         };
-        let auto = run.mode == pb::ApprovalMode::Auto;
+        let auto = run.mode.is_automatic();
         let left = std::mem::take(&mut run.toggles);
         if st.process.is_none() {
             return;
@@ -3809,7 +3837,11 @@ impl Engine {
                 Some(Block::Text(text)) => text_bytes += text.len(),
                 Some(Block::Attachment(attachment)) => {
                     let workspace = self.workspace(workspace_id)?;
-                    let folder = workspace_folder(self.paths(), &self.project(&workspace.project_id)?, &workspace);
+                    let project = self.project(&workspace.project_id)?;
+                    if project.chief && !crate::attachments::is_chief_image(attachment) {
+                        return Err(EngineError::invalid("Attach a completed image to Chief."));
+                    }
+                    let folder = attachment_root(self.paths(), &project, &workspace);
                     if attachment_file(&folder, &attachment.path).is_none() {
                         return Err(EngineError::invalid(
                             "an attachment is a file .context/attachments/<id>/<name> of the workspace",
@@ -4243,6 +4275,60 @@ impl Engine {
         }
     }
 
+    /// A settings change cannot authorize an old turn. Recheck the live
+    /// process and the current policy under the chat lock at each request.
+    fn approve_all_active(&self, chat: &Chat, st: &State) -> bool {
+        st.process.is_some()
+            && chat.stops.load(Ordering::SeqCst) == st.stops_seen
+            && st.next_account.is_none()
+            && st.turn.as_ref().is_some_and(|turn| !turn.interrupted)
+            && st
+                .run
+                .as_ref()
+                .is_some_and(|run| run.mode == pb::ApprovalMode::ApproveAll && run.ready && run.reason.is_none() && !run.config_refused)
+            && !self.chats_stopping()
+            && st.frame_check.is_none()
+            && !self.wants_new_tools(st, None)
+    }
+
+    /// Only the permission just emitted by the agent can be answered.
+    /// Never pick a persistent ACP choice or invent an answer to a question.
+    async fn approve_new_permission(&self, chat: &Arc<Chat>, st: &mut State, at: RecordRef) -> Result<(), EngineError> {
+        let Some(pending) = st.pending.last() else { return Ok(()) };
+        let Some(EventBody::ApprovalRequested(request)) = &pending.event.body else {
+            return Ok(());
+        };
+        if pending.event.raw_ref != Some(at.into())
+            || request.request_id.is_empty()
+            || request.request_id.starts_with("hub-")
+            || !request.server.is_empty()
+            || request.input_cut
+            || crate::chief::is_question(st.decoder.kind(), &request.tool_name)
+            || !request.options.contains(&(pb::ApprovalOption::AllowOnce as i32))
+            || st.pending.iter().filter(|p| p.request_id == pending.request_id).count() != 1
+        {
+            return Ok(());
+        }
+        let tools = self.tool_start(&st.row).await?;
+        if tools.mode != pb::ApprovalMode::ApproveAll
+            || chat.stops.load(Ordering::SeqCst) != st.stops_seen
+            || self.chats_stopping()
+            || request.tool_name.is_empty()
+            || tools.disallowed.contains(&request.tool_name)
+            || st.run.as_ref().is_none_or(|run| run.digest != tools.digest())
+        {
+            return Ok(());
+        }
+        let answer = pb::AnswerApproval {
+            chat_id: chat.chat_id.clone(),
+            request_id: pending.request_id.clone(),
+            decision: pb::ApprovalOption::AllowOnce as i32,
+            ..Default::default()
+        };
+        self.answer_agent_permission(chat, st, &answer, pb::ApprovalBy::Agent).await?;
+        Ok(())
+    }
+
     /// `answer_approval` (CONTRACTS-3.md section 8, CONTRACTS-5.md section
     /// 9). The decision must be one that the kind of the chat offers:
     /// Claude `ALLOW_ONCE` and `DENY`; Codex these and `DENY_AND_STOP`
@@ -4300,6 +4386,17 @@ impl Engine {
                 return Ok(false);
             }
         }
+        self.answer_agent_permission(&chat, &mut st, &answer, pb::ApprovalBy::User).await
+    }
+
+    async fn answer_agent_permission(
+        &self,
+        chat: &Arc<Chat>,
+        st: &mut State,
+        answer: &pb::AnswerApproval,
+        by: pb::ApprovalBy,
+    ) -> Result<bool, EngineError> {
+        let decision = answer.decision();
         // Not pending: another device was first, or the request is over.
         let Some(index) = st.pending.iter().position(|pending| pending.request_id == answer.request_id) else {
             return Ok(false);
@@ -4309,7 +4406,7 @@ impl Engine {
             true => answer.message.as_str(),
             false => "",
         };
-        match kind {
+        match st.decoder.kind() {
             AgentKind::Claude => {
                 let (outcome, response) = match decision {
                     pb::ApprovalOption::AllowOnce => (
@@ -4326,8 +4423,8 @@ impl Engine {
                 // The note first, then the line (section 8 rule 2), with the
                 // key `choice`, empty, as for every kind (9.1 rule 5,
                 // section 22; lead decision of E61 round 2).
-                self.record(&chat, &mut st, Source::Engine, &approval_note(&answer.request_id, outcome, ""))?;
-                self.send_line(&chat, &mut st, line.to_string().as_bytes(), None).await?;
+                self.record(chat, st, Source::Engine, &approval_note_by(&answer.request_id, outcome, "", by))?;
+                self.send_line(chat, st, line.to_string().as_bytes(), None).await?;
             }
             AgentKind::Codex => {
                 let outcome = match decision {
@@ -4336,8 +4433,8 @@ impl Engine {
                     _ => pb::ApprovalOutcome::Deny,
                 };
                 let line = codex::codex_answer_line(&request, decision)?;
-                self.record(&chat, &mut st, Source::Engine, &approval_note(&answer.request_id, outcome, ""))?;
-                self.codex_answer(&chat, &mut st, &line).await?;
+                self.record(chat, st, Source::Engine, &approval_note_by(&answer.request_id, outcome, "", by))?;
+                self.codex_answer(chat, st, &line).await?;
             }
             AgentKind::Acp => {
                 let choices = match &st.pending[index].event.body {
@@ -4348,11 +4445,16 @@ impl Engine {
                 // the agent cannot carry writes nothing, and the card stays.
                 let (option, outcome) = acp::acp_choice(&request, &choices, &answer.choice_id, decision)?;
                 let choice = option.clone().unwrap_or_default();
-                self.record(&chat, &mut st, Source::Engine, &approval_note(&answer.request_id, outcome, &choice))?;
-                self.acp_answer(&chat, &mut st, &request, option.as_deref()).await?;
+                self.record(
+                    chat,
+                    st,
+                    Source::Engine,
+                    &approval_note_by(&answer.request_id, outcome, &choice, by),
+                )?;
+                self.acp_answer(chat, st, &request, option.as_deref()).await?;
             }
         }
-        self.publish_chat(&mut st);
+        self.publish_chat(st);
         Ok(true)
     }
 

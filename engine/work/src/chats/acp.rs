@@ -474,7 +474,7 @@ impl Engine {
         st.acp.change_waits = false;
         let (generation, first) = self.run_program(chat, st, &program, st.row.model.clone()).await?;
         // The line of 7.1 says that his servers are off: `ASK` only (9.6).
-        if first && opencode && program.mode != pb::ApprovalMode::Auto {
+        if first && opencode && !program.mode.is_automatic() {
             self.notice(chat, st, pb::NoticeLevel::Info, process::SERVERS_OFF);
         }
         if subagents_cut {

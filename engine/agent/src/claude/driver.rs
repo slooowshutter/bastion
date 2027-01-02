@@ -78,10 +78,10 @@ pub fn arguments(spec: &Spec) -> Vec<String> {
         .map(|arg| arg.to_string())
         .collect();
     // CONTRACTS-12.md 9.6: right after `--permission-prompt-tool stdio`,
-    // which stays, so a question that Claude still asks is a card. Only
-    // `AUTO` runs unasked.
+    // which stays for questions that need an answer.
     let mode = match spec.approval_mode {
         pb::ApprovalMode::Auto => "auto",
+        pb::ApprovalMode::ApproveAll => "bypassPermissions",
         pb::ApprovalMode::Ask | pb::ApprovalMode::Unspecified => "default",
     };
     args.extend(["--permission-mode".to_string(), mode.to_string()]);

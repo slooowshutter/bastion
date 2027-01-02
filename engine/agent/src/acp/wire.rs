@@ -264,7 +264,7 @@ pub fn opencode_mode_config(
     mode: pb::ApprovalMode,
     servers_off: &[String],
 ) -> ToolsConfig {
-    let ask = mode != pb::ApprovalMode::Auto;
+    let ask = !mode.is_automatic();
     let builtins = Family::OpenCode.builtins();
     let off: Vec<&str> = builtins
         .iter()
