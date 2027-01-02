@@ -19,8 +19,7 @@
 //! `Engine::refuse_thread_entry` where the entry of its agent changes).
 //!
 //! Card E3010: a thread reads nothing of its folder (`folder_args`,
-//! `folder_env`, through `thread_spec`), and `write_file` and
-//! `upload_attachment` refuse Chief's project (`refuse_own`).
+//! `folder_env`, through `thread_spec`). Owner images stay outside it.
 
 use std::path::{Path, PathBuf};
 
@@ -83,7 +82,7 @@ pub(crate) struct ThreadSpec {
 }
 
 /// The refusal of 4.2.
-fn own() -> EngineError {
+pub(crate) fn own() -> EngineError {
     EngineError::new(ErrorCode::FailedPrecondition, "This is Chief's own project.")
 }
 
@@ -98,7 +97,7 @@ fn not_chiefs_agent() -> EngineError {
 /// any other. Called, before anything changes and before any other check
 /// of the project, by `remove_project`, `update_project`,
 /// `create_workspace`, `discard_workspace`, `delete_workspace`,
-/// `start_build`, `write_file`, `upload_attachment`, and `archivable`: the
+/// `start_build`, `write_file`, and `archivable`: the
 /// check of `archive_workspace`, `preview_archive`, `preview_move` and
 /// `move_out_prepare` (the move to another host).
 pub(crate) fn refuse_own(project: &ProjectRow) -> Result<(), EngineError> {
@@ -416,7 +415,7 @@ impl Engine {
     /// command line device may not send, since it touches a thread or
     /// Chief's workspace: `send_prompt`, `answer_approval`,
     /// `interrupt_chat`, `stop_chat`, `cancel_prompt`, `retry_chat` and
-    /// `update_chat` naming a thread, and `create_chat` naming Chief's
+    /// `update_chat` naming a thread, and `create_chat` or `upload_attachment` naming Chief's
     /// workspace. The guard of the engine refuses each with "Use the app.":
     /// what an agent of a workspace sends with the `bastion` command line
     /// would else reach Chief as the owner's. Every other command, and
@@ -444,6 +443,7 @@ impl Engine {
             Body::RetryChat(retry) => &retry.chat_id,
             Body::UpdateChat(update) => &update.chat_id,
             Body::CreateChat(create) => return self.chiefs_workspace_by_id(&create.workspace_id),
+            Body::UploadAttachment(part) => return self.chiefs_workspace_by_id(&part.workspace_id),
             _ => return Ok(false),
         };
         self.thread_by_id(chat_id)

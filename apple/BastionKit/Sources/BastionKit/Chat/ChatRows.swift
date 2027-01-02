@@ -281,6 +281,23 @@ public struct ToolLine: Equatable, Sendable, Identifiable {
     /// `input_json` of the item, as it is. `ChatStore` keeps the input that
     /// a call had when a newer item has none (CONTRACTS-3.md 5.10 rule 1).
     public var inputJSON: String
+    fileprivate var inputCut = false
+    fileprivate var redacted = false
+
+    /// Keep the recorded bytes intact for matching evidence. Mask the copy that goes to the UI.
+    public var forDisplay: ToolLine {
+        guard redacted || inputCut else { return self }
+        var copy = self
+        copy.command = ""
+        if redacted {
+            copy.inputJSON = "Sensitive content hidden."
+            copy.output = "Sensitive content hidden."
+        } else {
+            copy.inputJSON = #"{"cut":true}"#
+        }
+        return copy
+    }
+
     /// Changes confirmed by this call, independent of the workspace's diff.
     public fileprivate(set) var editCount: EditCount?
     /// The recorded outside server and tool, independent of the agent's title.
@@ -574,7 +591,8 @@ public enum ChatRows {
     ///   (for example "[Request interrupted by user]").
     /// - An item of the kind `assistantText`: one `.text` row for each block
     ///   of `ChatMarkdown.blocks(text)`. No block: no row.
-    /// - An item of the kind `reasoning`: one `.reasoning` row.
+    /// - A reasoning item gives one row. An empty transient start is a
+    ///   progress indicator only until the next item arrives.
     /// - An item of the kind `toolCall`: when an entry of `state.approvals`
     ///   has its `itemID`, one `.approval` row for that approval. Else one
     ///   line of a `.tools` row.
@@ -680,6 +698,8 @@ public enum ChatRows {
             let title: String
             if group.count > 1 {
                 title = "\(group.count) tool calls"
+            } else if first.item.redacted && first.item.title.isEmpty {
+                title = lines[0].verb
             } else if first.item.toolKind == .execute && !first.item.title.isEmpty {
                 title = first.item.title
             } else {
@@ -701,7 +721,8 @@ public enum ChatRows {
             }
         }
 
-        for entry in state.entries {
+        let lastItem = state.entries.lastIndex { if case .item = $0.body { true } else { false } }
+        for (index, entry) in state.entries.enumerated() {
             placeNested(before: entry.tsMs)
             switch entry.body {
             case .item(let item):
@@ -747,6 +768,9 @@ public enum ChatRows {
                         }
                     }
                 case .reasoning:
+                    // Codex can finish with no summary and no stored completion.
+                    // Leave the entry in the store in case a late delta fills it.
+                    if entry.isStreaming, !item.redacted, item.text.isEmpty, index != lastItem { continue }
                     flush()
                     rows.append(.reasoning(reasoningRow(entry: entry, item: item)))
                 default:
@@ -1062,12 +1086,14 @@ public enum ChatRows {
     }
 
     private static func toolLine(_ item: BNItem, recorded: Bool, fileReferences: Bool) -> ToolLine {
-        let input = jsonObject(item.inputJson)
+        let input = item.redacted || item.inputCut ? nil : jsonObject(item.inputJson)
         let isExecute = item.toolKind == .execute
         let command = isExecute ? (input?["command"] as? String ?? "") : ""
         var line = ToolLine(
             id: item.itemID, verb: verb(item.toolKind), name: toolName(item: item, input: input), isPath: item.toolKind == .read || item.toolKind == .edit,
             status: status(item.status), command: command, output: item.output, outputCut: item.outputCut, inputJSON: item.inputJson)
+        line.inputCut = item.inputCut
+        line.redacted = item.redacted
         if recorded, item.toolKind != .edit, let input {
             line.recordedResult = ToolCallResult.summary(item, input: input)
         }
@@ -1084,6 +1110,8 @@ public enum ChatRows {
     }
 
     private static func toolName(item: BNItem, input: [String: Any]?) -> String {
+        // Keep the supplied title, without deriving a label from hidden arguments or a server name.
+        if item.redacted { return item.title }
         if item.toolKind == .execute {
             let command = input?["command"] as? String ?? ""
             let firstLine = command.split(separator: "\n", omittingEmptySubsequences: false).first.map(String.init) ?? ""

@@ -242,7 +242,7 @@ struct PhoneStepGroup {
         running = running || row.running
         failed = failed || row.failed > 0
         for line in row.lines {
-            var step = PhoneStep(line)
+            var step = PhoneStep(line.forDisplay)
             if let call = observed?[line] {
                 step.observed = true
                 step.duration = call.duration

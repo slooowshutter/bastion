@@ -3047,6 +3047,9 @@ public nonisolated enum BNApprovalMode: SwiftProtobuf.Enum, Swift.CaseIterable {
 
   /// Bastion shows a card before each one.
   case ask // = 2
+
+  /// Explicit per-agent opt-in, including Chief's privileged actions.
+  case approveAll // = 3
   case UNRECOGNIZED(Int)
 
   public init() {
@@ -3058,6 +3061,7 @@ public nonisolated enum BNApprovalMode: SwiftProtobuf.Enum, Swift.CaseIterable {
     case 0: self = .unspecified
     case 1: self = .auto
     case 2: self = .ask
+    case 3: self = .approveAll
     default: self = .UNRECOGNIZED(rawValue)
     }
   }
@@ -3067,6 +3071,7 @@ public nonisolated enum BNApprovalMode: SwiftProtobuf.Enum, Swift.CaseIterable {
     case .unspecified: return 0
     case .auto: return 1
     case .ask: return 2
+    case .approveAll: return 3
     case .UNRECOGNIZED(let i): return i
     }
   }
@@ -3076,6 +3081,7 @@ public nonisolated enum BNApprovalMode: SwiftProtobuf.Enum, Swift.CaseIterable {
     .unspecified,
     .auto,
     .ask,
+    .approveAll,
   ]
 
 }
@@ -19080,6 +19086,9 @@ public nonisolated struct BNAgentApprovalMode: Sendable {
 
   public var mode: BNApprovalMode = .unspecified
 
+  /// Absent on older hosts and false for agents that manage their own permissions.
+  public var supportsApproveAll: Bool = false
+
   public var unknownFields = SwiftProtobuf.UnknownStorage()
 
   public init() {}
@@ -23880,7 +23889,7 @@ nonisolated extension BNStartStepState: SwiftProtobuf._ProtoNameProviding {
 }
 
 nonisolated extension BNApprovalMode: SwiftProtobuf._ProtoNameProviding {
-  public static let _protobuf_nameMap = SwiftProtobuf._NameMap(bytecode: "\0\u{2}\0APPROVAL_MODE_UNSPECIFIED\0\u{1}APPROVAL_MODE_AUTO\0\u{1}APPROVAL_MODE_ASK\0")
+  public static let _protobuf_nameMap = SwiftProtobuf._NameMap(bytecode: "\0\u{2}\0APPROVAL_MODE_UNSPECIFIED\0\u{1}APPROVAL_MODE_AUTO\0\u{1}APPROVAL_MODE_ASK\0\u{1}APPROVAL_MODE_APPROVE_ALL\0")
 }
 
 nonisolated extension BNWorkspaceStage: SwiftProtobuf._ProtoNameProviding {
@@ -50471,7 +50480,7 @@ nonisolated extension BNFinishAgentSignIn: SwiftProtobuf.Message, SwiftProtobuf.
 
 nonisolated extension BNAgentApprovalMode: SwiftProtobuf.Message, SwiftProtobuf._MessageImplementationBase, SwiftProtobuf._ProtoNameProviding {
   public static let protoMessageName: String = _protobuf_package + ".AgentApprovalMode"
-  public static let _protobuf_nameMap = SwiftProtobuf._NameMap(bytecode: "\0\u{1}agent\0\u{1}mode\0")
+  public static let _protobuf_nameMap = SwiftProtobuf._NameMap(bytecode: "\0\u{1}agent\0\u{1}mode\0\u{3}supports_approve_all\0")
 
   public mutating func decodeMessage<D: SwiftProtobuf.Decoder>(decoder: inout D) throws {
     while let fieldNumber = try decoder.nextFieldNumber() {
@@ -50481,6 +50490,7 @@ nonisolated extension BNAgentApprovalMode: SwiftProtobuf.Message, SwiftProtobuf.
       switch fieldNumber {
       case 1: try { try decoder.decodeSingularStringField(value: &self.agent) }()
       case 2: try { try decoder.decodeSingularEnumField(value: &self.mode) }()
+      case 3: try { try decoder.decodeSingularBoolField(value: &self.supportsApproveAll) }()
       default: break
       }
     }
@@ -50493,12 +50503,16 @@ nonisolated extension BNAgentApprovalMode: SwiftProtobuf.Message, SwiftProtobuf.
     if self.mode != .unspecified {
       try visitor.visitSingularEnumField(value: self.mode, fieldNumber: 2)
     }
+    if self.supportsApproveAll != false {
+      try visitor.visitSingularBoolField(value: self.supportsApproveAll, fieldNumber: 3)
+    }
     try unknownFields.traverse(visitor: &visitor)
   }
 
   public static func ==(lhs: BNAgentApprovalMode, rhs: BNAgentApprovalMode) -> Bool {
     if lhs.agent != rhs.agent {return false}
     if lhs.mode != rhs.mode {return false}
+    if lhs.supportsApproveAll != rhs.supportsApproveAll {return false}
     if lhs.unknownFields != rhs.unknownFields {return false}
     return true
   }

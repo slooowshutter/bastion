@@ -1,3 +1,4 @@
+import AppKit
 import Foundation
 import BastionKit
 import os
@@ -38,6 +39,7 @@ struct ApprovalModesFacts: Equatable {
         /// A plain ACP agent (not OpenCode): the mode changes nothing for it (CONTRACTS-12.md 9.6), so the row shows
         /// no control.
         var ownSettings = false
+        var supportsApproveAll = false
 
         var id: String { "\(hostID)/\(agentID)" }
     }
@@ -83,6 +85,10 @@ final class ApprovalModesFeed: ObservableObject {
     /// The host's last answer, by agent, and the order of its entries. Nil: none came yet for this showing.
     private var modes: [String: BNApprovalMode]?
     private var answered: [String] = []
+    private var supportsApproveAll: Set<String> = []
+    private weak var listedConnection: Connection?
+    private var listedGeneration: Int?
+    var confirm: @MainActor (NSAlert) -> Bool = { $0.runModal() == .alertSecondButtonReturn }
     /// The mode each row sends now, and why the host refused a row's last change.
     private var sending: [String: BNApprovalMode] = [:]
     private var refusals: [String: String] = [:]
@@ -93,7 +99,7 @@ final class ApprovalModesFeed: ObservableObject {
     private var lastRead = 0
     private var applied = 0
     /// The registry's entries when the modes were last read: a change reads them again.
-    private var readFor: [String] = []
+    private var readFor: [BNAgent] = []
     private var wasReady = false
     /// The pages that show the section now (the page, the results of a search).
     private var pages = 0
@@ -149,10 +155,26 @@ final class ApprovalModesFeed: ObservableObject {
     /// A row's control: `mode` for the agent `agentID` of the machine `hostID` that the row was drawn for. A row of
     /// a machine that the section no longer shows sends nothing; so does a row that waits for its answer.
     func setMode(_ mode: BNApprovalMode, agentID: String, hostID: String) {
-        guard hostID == facts.hostID, mode == .auto || mode == .ask, sending[agentID] == nil,
+        guard hostID == facts.hostID, sending[agentID] == nil,
             let row = facts.rows.first(where: { $0.agentID == agentID }), row.mode != mode,
-            isReady(hostID), let connection = app?.work.connection(hostID)
+            isReady(hostID), let connection = app?.work.connection(hostID),
+            connection === listedConnection, let socket = listedGeneration
         else { return }
+        if mode == .approveAll {
+            let generation = showing
+            let machine = facts.hostName
+            guard row.supportsApproveAll, !row.ownSettings,
+                let agent = readFor.first(where: { $0.agentID == agentID }),
+                confirm(ApprovalModeChoice.warning(agent: row.name, host: machine)),
+                showing == generation, hostID == facts.hostID, machine == facts.hostName, isReady(hostID),
+                listedGeneration == socket, connection === listedConnection,
+                registry(of: hostID).first(where: { $0.agentID == agentID }) == agent,
+                facts.rows.first(where: { $0.agentID == agentID }) == row,
+                app?.work.connection(hostID) === connection
+            else { return }
+        } else if mode != .auto && mode != .ask {
+            return
+        }
         refusals[agentID] = nil
         sending[agentID] = mode
         sent += 1
@@ -162,7 +184,7 @@ final class ApprovalModesFeed: ObservableObject {
         set.agent = agentID
         set.mode = mode
         Task { @MainActor [weak self] in
-            let answer = await Self.run(.setApprovalMode(set), on: connection)
+            let answer = await Self.run(.setApprovalMode(set), on: connection, generation: socket)
             self?.took(answer, of: agentID, number: number, showing: showing, hostName: name)
         }
     }
@@ -185,6 +207,10 @@ final class ApprovalModesFeed: ObservableObject {
             machines = app.machineFacts
         }
         let ready = Self.ready(chosen, in: machines)
+        if !ready {
+            listedGeneration = nil
+            supportsApproveAll = []
+        }
         if ready, !wasReady {
             // Connected (again): the host is read now.
             read()
@@ -206,10 +232,12 @@ final class ApprovalModesFeed: ObservableObject {
         return app.chat.agents(onHost: hostID).map { agent in
             let name = Self.name(of: agent)
             let mode = (modes?[agent.agentID]).map(ApprovalModeChoice.label) ?? ""
+            let all = supportsApproveAll.contains(agent.agentID)
             return SettingsPage.Row(
-                id: ApprovalsPageRows.mode(hostID, agent.agentID), label: "Auto or Ask for \(name)",
+                id: ApprovalsPageRows.mode(hostID, agent.agentID), label: all ? "Auto, Ask or Approve all for \(name)" : "Auto or Ask for \(name)",
                 description: mode.isEmpty ? "On \(hostName)" : "\(mode) on \(hostName)",
-                keywords: "agents ask before they act approval mode auto ask permission commands edits tools \(AgentRegistry.kindText(agent))")
+                keywords: "agents ask before they act approval mode auto ask permission commands edits tools \(AgentRegistry.kindText(agent))"
+                    + (all ? " approve all danger bypass Chief archive push merge" : ""))
         }
     }
 
@@ -239,9 +267,9 @@ final class ApprovalModesFeed: ObservableObject {
         return machines.first { $0.id == hostID }?.connection == .ready
     }
 
-    private func registry(of hostID: String?) -> [String] {
+    private func registry(of hostID: String?) -> [BNAgent] {
         guard let app, let hostID else { return [] }
-        return app.chat.agents(onHost: hostID).map(\.agentID)
+        return app.chat.agents(onHost: hostID)
     }
 
     /// Everything of the host shown before: a reply for it is dropped from now on.
@@ -249,6 +277,9 @@ final class ApprovalModesFeed: ObservableObject {
         showing += 1
         modes = nil
         answered = []
+        supportsApproveAll = []
+        listedConnection = nil
+        listedGeneration = nil
         sending = [:]
         refusals = [:]
         readError = nil
@@ -262,10 +293,19 @@ final class ApprovalModesFeed: ObservableObject {
         guard let hostID = chosen, isReady(hostID), let connection = app?.work.connection(hostID) else { return }
         sent += 1
         lastRead = sent
-        readFor = registry(of: hostID)
+        let agents = registry(of: hostID)
+        if agents != readFor || connection !== listedConnection {
+            supportsApproveAll = []
+        }
+        readFor = agents
         let (number, showing, name) = (sent, showing, hostName(hostID))
         Task { @MainActor [weak self] in
-            let answer = await Self.run(.listApprovalModes(BNListApprovalModes()), on: connection)
+            let socket = await connection.chatActionGeneration
+            let answer = await Self.run(.listApprovalModes(BNListApprovalModes()), on: connection, generation: socket)
+            if let self, showing == self.showing, number == self.lastRead, case .success = answer {
+                self.listedConnection = connection
+                self.listedGeneration = socket
+            }
             self?.read(answer, number: number, showing: showing, hostName: name)
         }
     }
@@ -308,6 +348,7 @@ final class ApprovalModesFeed: ObservableObject {
         applied = number
         modes = Dictionary(list.map { ($0.agent, $0.mode) }, uniquingKeysWith: { _, last in last })
         answered = list.map(\.agent)
+        supportsApproveAll = Set(list.filter(\.supportsApproveAll).map(\.agent))
     }
 
     /// The facts again, from the app and what the host answered; drawn again only when they changed.
@@ -331,7 +372,7 @@ final class ApprovalModesFeed: ObservableObject {
                 now.rows = order.map { id in
                     ApprovalModesFacts.Row(
                         hostID: hostID, agentID: id, name: names[id] ?? id, mode: sending[id] ?? modes[id] ?? .auto, isSending: sending[id] != nil,
-                        error: refusals[id], ownSettings: plain.contains(id))
+                        error: refusals[id], ownSettings: plain.contains(id), supportsApproveAll: supportsApproveAll.contains(id) && names[id] != nil)
                 }
                 now.status = .shown
             } else if let readError {
@@ -345,9 +386,12 @@ final class ApprovalModesFeed: ObservableObject {
     }
 
     /// One command on a connection: the list of modes of its answer, or why there is none.
-    private static func run(_ command: BNCommand.OneOf_Body, on connection: Connection) async -> Result<[BNAgentApprovalMode], ApprovalModesFailure> {
+    private static func run(
+        _ command: BNCommand.OneOf_Body, on connection: Connection, generation: Int?
+    ) async -> Result<[BNAgentApprovalMode], ApprovalModesFailure> {
         do {
-            switch try await connection.run(command).result {
+            guard let generation else { throw ConnectionError.stopped }
+            switch try await connection.runApprovalModes(command, generation: generation).result {
             case .approvalModes(let answer)?: return .success(answer.modes)
             case .error(let error)?: return .failure(ApprovalModesFailure(code: error.code, message: error.message))
             default: return .failure(ApprovalModesFailure(code: .internal, message: "an answer of another kind"))
@@ -372,16 +416,47 @@ struct ApprovalModesFailure: Error, Equatable {
     }
 }
 
-/// The two choices of a row's control.
+/// Older hosts only understand the original two choices.
 enum ApprovalModeChoice {
     static let auto = "auto"
     static let ask = "ask"
+    static let approveAll = "approveAll"
     static let choices = [ThemeChoice(value: auto, label: "Auto"), ThemeChoice(value: ask, label: "Ask")]
+    static let allChoices = choices + [ThemeChoice(value: approveAll, label: "Approve all")]
 
-    /// The control's value: `ASK` is "ask"; every other value is the engine's default, "auto".
-    static func value(_ mode: BNApprovalMode) -> String { mode == .ask ? ask : auto }
+    static func value(_ mode: BNApprovalMode) -> String {
+        switch mode {
+        case .ask: ask
+        case .approveAll: approveAll
+        default: auto
+        }
+    }
 
-    static func mode(_ value: String) -> BNApprovalMode { value == ask ? .ask : .auto }
+    static func mode(_ value: String) -> BNApprovalMode {
+        switch value {
+        case ask: .ask
+        case approveAll: .approveAll
+        default: .auto
+        }
+    }
 
-    static func label(_ mode: BNApprovalMode) -> String { mode == .ask ? "Ask" : "Auto" }
+    static func label(_ mode: BNApprovalMode) -> String {
+        allChoices.first { $0.value == value(mode) }?.label ?? "Auto"
+    }
+
+    @MainActor static func warning(agent: String, host: String) -> NSAlert {
+        let alert = NSAlert()
+        alert.alertStyle = .warning
+        alert.messageText = "Approve all actions for \(agent) on \(host)?"
+        alert.informativeText = """
+            From the next prompt, \(agent) can run commands, edit files and use enabled tools without asking in any workspace on \(host).
+
+            Chief can also archive workspaces, push branches, and open or merge pull requests without confirmation. These actions can remove files or publish changes.
+
+            This stays on until you select Auto or Ask. Device permissions and project trust still apply.
+            """
+        alert.addButton(withTitle: "Cancel").keyEquivalent = "\r"
+        alert.addButton(withTitle: "Approve all").hasDestructiveAction = true
+        return alert
+    }
 }

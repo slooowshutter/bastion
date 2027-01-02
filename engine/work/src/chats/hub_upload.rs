@@ -44,14 +44,16 @@ impl Engine {
             return Err(failed(ErrorCode::FailedPrecondition, "this workspace is not ready"));
         }
         let project = self.project(&workspace.project_id)?;
-        // Part 30 (CONTRACTS-30.md 4.2): nothing is written where Chief reads.
-        crate::chief::home::refuse_own(&project)?;
-        let folder = workspace_folder(self.paths(), &project, &workspace);
+        let folder = super::attachment_root(self.paths(), &project, &workspace);
         // ponytail: one lock for every upload. A part is at most 512 KiB, so a
         // second upload waits a few milliseconds. Locks by upload if two
         // devices ever send big files at the same time.
         let _one = self.chats().uploads.lock().await;
-        attachments::upload(&folder, &part).await
+        if project.chief {
+            attachments::upload_chief_image(&folder, part).await
+        } else {
+            attachments::upload(&folder, &part).await
+        }
     }
 
     /// Section 16.2 of CONTRACTS-3.md. Card E420 switched this body to the
@@ -65,9 +67,9 @@ impl Engine {
     pub(crate) async fn hub_call_steps(&self, call: pb::HubCall, caller: &Caller) -> Result<pb::HubReply, EngineError> {
         let empty = || pb::HubReply { reply: String::new() };
         // (1) The size check and the context of part 3.
-        let (chat, context) = self.hub_context(&call)?;
+        let (live, context) = self.hub_context(&call)?;
         let (chat, starting) = {
-            let state = chat.state.lock().await;
+            let state = live.state.lock().await;
             let starting = state
                 .queue
                 .first()
@@ -120,9 +122,21 @@ impl Engine {
         // (6) The engine question (section 9). In the mode `AUTO` of the
         // chat (CONTRACTS-12.md 9.6), an outside tool in state `ON` runs as
         // one in state `ALWAYS`; the agent of the snapshot of (1).
-        let unasked = matches!(tool.kind, HubToolKind::Outside { .. }) && self.runs_unasked(&chat_facts, &chat.agent);
-        if tool.asks && !unasked {
-            match hub_approval::ask(self, &chat.chat_id, &tool, &arguments, &guard).await {
+        if tool.asks {
+            let unasked = match self.hub_approval_mode(&chat_facts, &chat.agent) {
+                pb::ApprovalMode::Auto => matches!(tool.kind, HubToolKind::Outside { .. }),
+                pb::ApprovalMode::ApproveAll if self.is_chat_or_engine_caller(caller, &chat.chat_id).await => {
+                    let state = live.state.lock().await;
+                    self.approve_all_active(&live, &state)
+                }
+                _ => false,
+            };
+            let decision = if unasked {
+                Asked::Run
+            } else {
+                hub_approval::ask(self, &chat.chat_id, &tool, &arguments, &guard).await
+            };
+            match decision {
                 // An end that came while the answer was handed over wins: the tool does not run.
                 Asked::Run if guard.is_ended() => return Ok(empty()),
                 Asked::Run => {}
@@ -173,12 +187,12 @@ impl Engine {
     /// connection without one). A refusal is logged once for each
     /// connection, with the pid and the chat, never the arguments.
     pub(crate) async fn chief_answers(&self, caller: &Caller, chat_id: &str) -> bool {
-        let Some(ProcessIdentity { pid, .. }) = caller.peer_pid else {
-            return caller.local;
-        };
-        if self.call_is_from_chat(caller, chat_id).await {
+        if self.is_chat_or_engine_caller(caller, chat_id).await {
             return true;
         }
+        let Some(ProcessIdentity { pid, .. }) = caller.peer_pid else {
+            return false;
+        };
         if lock(&REFUSED).insert(caller.connection) {
             tracing::warn!(
                 pid,
@@ -188,6 +202,10 @@ impl Engine {
             );
         }
         false
+    }
+
+    async fn is_chat_or_engine_caller(&self, caller: &Caller, chat_id: &str) -> bool {
+        caller.local && (caller.peer_pid.is_none() || self.call_is_from_chat(caller, chat_id).await)
     }
 
     /// CONTRACTS-30.md 4.3: true when the process at the other end of the

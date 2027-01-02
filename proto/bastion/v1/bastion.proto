@@ -5376,12 +5376,16 @@ enum ApprovalMode {
   APPROVAL_MODE_AUTO = 1;
   // Bastion shows a card before each one.
   APPROVAL_MODE_ASK = 2;
+  // Explicit per-agent opt-in, including Chief's privileged actions.
+  APPROVAL_MODE_APPROVE_ALL = 3;
 }
 
 message AgentApprovalMode {
   // An agent entry ID.
   string agent = 1;
   ApprovalMode mode = 2;
+  // Absent on older hosts and false for agents that manage their own permissions.
+  bool supports_approve_all = 3;
 }
 
 message ListApprovalModes {}

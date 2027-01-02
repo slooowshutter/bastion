@@ -8,6 +8,13 @@ pub mod pb {
     include!(concat!(env!("OUT_DIR"), "/bastion.v1.rs"));
 }
 
+impl pb::ApprovalMode {
+    /// Both automatic modes use the owner's enabled servers and honor disabled tools.
+    pub fn is_automatic(self) -> bool {
+        matches!(self, Self::Auto | Self::ApproveAll)
+    }
+}
+
 /// Prints the value of `SetMcpSecret` as its length only: it is a secret
 /// (CONTRACTS-4.md section 3).
 impl std::fmt::Debug for pb::SetMcpSecret {
