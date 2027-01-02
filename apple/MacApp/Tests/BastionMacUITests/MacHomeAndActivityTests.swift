@@ -133,6 +133,28 @@ private func activityRows() -> [ChatRow] {
     return ChatRows.make(state, nestedRuns: [], timeZone: chatTimeZone, locale: chatLocale, agents: [], fileReferences: true)
 }
 
+@MainActor @Test(arguments: [false, true])
+func macHome_activityHeaderHoverOnlyChangesTitleColor(_ open: Bool) throws {
+    _ = NSApplication.shared
+    let previous = Quiet.on
+    Quiet.on = true
+    defer { Quiet.on = previous }
+    let rows = ChatActivity.rows(activityRows(), expanded: [], opensTools: false, decisions: [:], artifacts: [:])
+    guard case .tools(let summary) = rows.first else { Issue.record("Missing activity summary"); return }
+    let view = ChatBlockViews.makeTools(summary, width: 510, expanded: open ? [summary.id] : [], scale: 1) { _ in }
+    let header = try #require(find(view, ChatBlockID.toolsToggle(summary.id)) as? NSButton)
+    let title = try #require(header.subviews.compactMap { $0 as? NSTextField }.first { $0.stringValue == summary.title })
+    let background = header.layer?.backgroundColor
+    #expect(title.textColor == Theme.Color.soft)
+    header.mouseEntered(with: NSEvent())
+    #expect(title.textColor == Theme.Color.text)
+    #expect(header.layer?.backgroundColor == background)
+    #expect(header.isAccessibilityExpanded() == open)
+    header.mouseExited(with: NSEvent())
+    #expect(title.textColor == Theme.Color.soft)
+    #expect(header.layer?.backgroundColor == background)
+}
+
 @MainActor @Test func macHome_activityOpensInOrderAndKeepsFileLinksAndOutput() throws {
     _ = NSApplication.shared
     let previous = Quiet.on
