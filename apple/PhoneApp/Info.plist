@@ -68,6 +68,13 @@
 	<string>Bastion lets your Mac agents check whether Focus mode is active when you turn Focus Status on in Phone Bridge.</string>
 	<key>BastionPush</key>
 	<true/>
+	<key>BastionHome</key>
+	<dict>
+		<key>CertificateSHA256</key>
+		<string>$(BASTION_HOME_CERTIFICATE_SHA256)</string>
+		<key>Endpoint</key>
+		<string>$(BASTION_HOME_ENDPOINT)</string>
+	</dict>
 	<key>UIBackgroundModes</key>
 	<array>
 		<string>audio</string>
